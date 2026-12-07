@@ -82,6 +82,7 @@ export const SETTING_CATEGORY_LABELS: Record<string, string> = {
   monitoring: '시장 모니터링',
   notification: '알림',
   automation: '자동화',
+  collaboration: '공동 작업',
   general: '일반',
 };
 

@@ -6,19 +6,24 @@ import { Panel } from '../../components/ui/Panel';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_LABELS, ROLE_RANK, SETTING_CATEGORY_LABELS, label } from '../../lib/labels';
 import { DataError, toDataError } from '../../services/errors';
-import { listSettingHistory, listSettings, restoreSetting, updateSetting } from '../../services/settingsService';
+import { listSettingHistory, listSettingRefs, listSettings, restoreSetting, updateSetting } from '../../services/settingsService';
 import { fetchServerStatus, type ServerStatus } from '../../services/systemService';
 import type { Json, SettingHistoryEntry, SystemSetting } from '../../types/settings';
 import { MODULES, STATUS_LABELS } from '../registry';
+import { SettingForm, type FormRefs } from './SettingForm';
 import { parseSettingInput } from './settingInput';
+import { diffPaths, hasTypedEditor, validateSettingValue } from './settingSchema';
 
 export function SettingsPage() {
   const [settings, setSettings] = useState<SystemSetting[] | null>(null);
   const [error, setError] = useState<DataError | null>(null);
+  const [refs, setRefs] = useState<FormRefs>({ platforms: [], models: [] });
 
   const load = useCallback(async () => {
     try {
-      setSettings(await listSettings());
+      const [list, r] = await Promise.all([listSettings(), listSettingRefs().catch(() => ({ platforms: [], models: [] }))]);
+      setSettings(list);
+      setRefs(r);
       setError(null);
     } catch (e) {
       setError(e instanceof DataError ? e : toDataError(e));
@@ -40,7 +45,7 @@ export function SettingsPage() {
         <div>
           <h1>운영 설정</h1>
           <p className="muted">
-            모든 변경은 이력으로 남고 이전 버전으로 복원할 수 있습니다. 실제 자동화가 연결되지 않은 설정은 <b>미연동</b>으로 표시되며 값을
+            항목별 입력 화면(숫자·선택·스위치·목록)으로 변경합니다. 모든 변경은 사유와 함께 이력으로 남고 이전 버전으로 복원할 수 있으며, 다른 관리자가 먼저 바꾼 경우 저장이 거부됩니다. 실제 자동화가 연결되지 않은 설정은 <b>미연동</b>으로 표시되며 값을
             바꿔도 동작에 영향을 주지 않습니다.
           </p>
         </div>
@@ -54,7 +59,7 @@ export function SettingsPage() {
 
       {settings == null && !error && <div className="loading">불러오는 중…</div>}
       {settings && settings.length === 0 && <EmptyState title="설정 항목 없음">마이그레이션의 기본값이 적용되지 않았습니다.</EmptyState>}
-      {settings && settings.map((s) => <SettingCard key={s.key} setting={s} onSaved={onSaved} />)}
+      {settings && settings.map((s) => <SettingCard key={s.key} setting={s} onSaved={onSaved} refs={refs} />)}
 
       <ServerStatusPanel />
       <ModuleStatusPanel />
@@ -62,11 +67,14 @@ export function SettingsPage() {
   );
 }
 
-function SettingCard({ setting, onSaved }: { setting: SystemSetting; onSaved: (s: SystemSetting) => void }) {
+function SettingCard({ setting, onSaved, refs }: { setting: SystemSetting; onSaved: (s: SystemSetting) => void; refs: FormRefs }) {
   const { profile } = useAuth();
   const canEdit = hasMinRole(profile, ROLE_RANK[setting.min_role] ?? 999);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [draftValue, setDraftValue] = useState<Json>(setting.value);
+  const typed = hasTypedEditor(setting.key);
+  const [jsonMode, setJsonMode] = useState(!typed);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null);
@@ -83,15 +91,45 @@ function SettingCard({ setting, onSaved }: { setting: SystemSetting; onSaved: (s
 
   function startEdit() {
     setDraft(JSON.stringify(setting.value, null, 2));
+    setDraftValue(setting.value);
+    setJsonMode(!typed);
     setReason('');
     setMsg(null);
     setEditing(true);
   }
 
-  async function save() {
+  function switchMode(toJson: boolean) {
+    if (toJson) {
+      setDraft(JSON.stringify(draftValue, null, 2));
+      setJsonMode(true);
+      return;
+    }
     const parsed = parseSettingInput(draft, setting.value);
     if (!parsed.ok) {
       setMsg({ kind: 'error', text: parsed.error });
+      return;
+    }
+    setDraftValue(parsed.value);
+    setMsg(null);
+    setJsonMode(false);
+  }
+
+  const currentDraft = (): { ok: true; value: Json } | { ok: false; error: string } =>
+    jsonMode ? parseSettingInput(draft, setting.value) : parseSettingInput(JSON.stringify(draftValue), setting.value);
+
+  async function save() {
+    const parsed = currentDraft();
+    if (!parsed.ok) {
+      setMsg({ kind: 'error', text: parsed.error });
+      return;
+    }
+    const invalid = validateSettingValue(setting.key, parsed.value);
+    if (invalid) {
+      setMsg({ kind: 'error', text: invalid });
+      return;
+    }
+    if (diffPaths(setting.value, parsed.value).length === 0) {
+      setMsg({ kind: 'error', text: '변경된 항목이 없습니다.' });
       return;
     }
     if (!reason.trim()) {
@@ -162,10 +200,27 @@ function SettingCard({ setting, onSaved }: { setting: SystemSetting; onSaved: (s
 
       {editing ? (
         <div className="setting-editor">
-          <label>
-            값 (JSON)
-            <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={Math.min(16, draft.split('\n').length + 1)} spellCheck={false} />
-          </label>
+          {typed && (
+            <div className="row-gap">
+              <div className="seg seg-sm" role="radiogroup" aria-label="편집 방식">
+                <button type="button" role="radio" aria-checked={!jsonMode} className={`seg-btn ${!jsonMode ? 'on' : ''}`} onClick={() => switchMode(false)}>
+                  입력 화면
+                </button>
+                <button type="button" role="radio" aria-checked={jsonMode} className={`seg-btn ${jsonMode ? 'on' : ''}`} onClick={() => switchMode(true)}>
+                  JSON (고급)
+                </button>
+              </div>
+            </div>
+          )}
+          {jsonMode ? (
+            <label>
+              값 (JSON)
+              <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={Math.min(16, draft.split('\n').length + 1)} spellCheck={false} />
+            </label>
+          ) : (
+            <SettingForm settingKey={setting.key} value={draftValue} onChange={setDraftValue} refs={refs} />
+          )}
+          {!jsonMode && <ChangedSummary before={setting.value} after={draftValue} />}
           <label>
             변경 사유 (필수)
             <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} placeholder="예: 3월 카드뉴스 목표 상향" />
@@ -229,6 +284,17 @@ function SettingCard({ setting, onSaved }: { setting: SystemSetting; onSaved: (s
         </div>
       )}
     </Panel>
+  );
+}
+
+function ChangedSummary({ before, after }: { before: Json; after: Json }) {
+  const changed = diffPaths(before, after);
+  if (changed.length === 0) return <p className="muted small">변경된 항목 없음</p>;
+  return (
+    <p className="small">
+      변경 항목 {changed.length}개: <code>{changed.slice(0, 8).join(', ')}</code>
+      {changed.length > 8 ? ' …' : ''}
+    </p>
   );
 }
 

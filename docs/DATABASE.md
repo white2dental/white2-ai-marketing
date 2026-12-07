@@ -7,6 +7,7 @@ Supabase PostgreSQL (Seoul, ap-northeast-2). 마이그레이션: `supabase/migra
 | `20261207000100_core_schema.sql` | Enum, 22개 테이블, 인덱스, updated_at 트리거 |
 | `20261207000200_security_rls.sql` | 권한 초기화, private 헬퍼, 감사 트리거, RLS 정책, GRANT |
 | `20261207000300_rpc_and_reference_data.sql` | RPC 함수, 운영 설정 기본값, AI 플랫폼/에이전트/연동 기준 데이터(모두 미연동) |
+| `20261208000100_collab_engine.sql` | Phase 2-A 공동 작업 엔진: 테이블 확장, `collab.policy` 설정, agent_*/collab_* 함수, 직접 쓰기 권한 회수, 보안 검토 반영, 대시보드 테스트 작업 제외 |
 
 > 마이그레이션에는 운영 실적성 테스트 데이터가 없습니다. 기준 데이터(역할, 설정 기본값, "미연동" 플랫폼 2개, 에이전트 2개, 전문칼럼 연동 정의)만 포함합니다.
 
@@ -39,14 +40,14 @@ notifications · system_settings ─ setting_history · integration_connections 
 | AI | `ai_platforms` | 공급사, 분류(llm/image/video/voice…), 연동 상태, 키 **환경변수 이름** | admin 이상 작성·수정 |
 | | `ai_models` | 모델 ID, 모달리티, 단가(jsonb), 활성 여부 | admin 이상 |
 | | `ai_agents` | 에이전트 역할·기본 모델·상태·heartbeat | admin 이상 |
-| 공동 작업 큐 | `work_tasks` | 작업, 상태, 우선순위, 배정 에이전트, 입력/출력, 재시도, 잠금 | editor 이상 |
-| | `task_messages` | 에이전트·관리자 간 지시/결과/피드백/질문 | editor 이상 |
+| 공동 작업 큐 | `work_tasks` | 작업, 상태, 우선순위, 배정 에이전트, 입력/출력, 재시도, 잠금 | 조회만 (쓰기는 `collab_*` 함수, editor/admin) |
+| | `task_messages` | 에이전트·관리자 간 지시/결과/피드백/질문/답변 | 조회만 (쓰기는 함수) |
 | 실행 기록 | `task_runs` | 시도별 실행 상태·소요·오류·로그 | 조회만 (서버 기록) |
 | 콘텐츠 | `contents` | 유형, 상태, 채널, 출처 시스템(internal/white2-column) | editor 이상 |
 | | `content_versions` | 버전별 본문(jsonb)·작성 주체 | editor 이상 |
 | 결과물 | `content_assets` | 이미지/영상/음성/자막 파일 경로, 생성 플랫폼·모델·파라미터 | editor 이상 |
 | 품질 | `quality_reviews` | 총점(0~100), 통과 여부, 항목별 점수, 이슈 | editor 이상 |
-| 승인·평가 | `approvals` | 승인 요청/결정, 평점(1~5), 코멘트 | 요청 editor / 결정 admin |
+| 승인·평가 | `approvals` | 승인 요청/결정, 평점(1~5), 코멘트 (콘텐츠 또는 작업 단위) | 조회만 (결정은 `collab_decide_approval`, admin) |
 | 비용 | `api_usage` | 플랫폼·모델·에이전트별 요청 수, 단위, 비용(KRW/USD), 추정 여부 | 조회만 (서버 기록) |
 | 시장 | `market_sources` | 경쟁 치과/대행사/타 업종/AI 기술 출처, 지역, 주기 | editor 이상 |
 | | `market_findings` | 발견 사항, 출처 URL, 분석, 적용성 점수, 예상 비용, 중요도, 상태 | editor 이상 |
@@ -75,13 +76,13 @@ notifications · system_settings ─ setting_history · integration_connections 
 |---|---|---|
 | `private.current_admin_rank()` / `has_min_role(role)` / `is_admin()` | private, definer | RLS 판정 헬퍼 |
 | `private.write_audit(...)`, `private.audit_row_change()` | private, definer | 감사 로그 기록 (admin_users, ai_*, approvals, integration_connections, market_sources 변경 시 자동) |
-| `public.get_my_admin_profile()` | definer, 본인 행만 | 로그인 후 승인 상태 확인 |
+| `public.get_my_admin_profile()` | **invoker**(Phase 2-A), 본인 행만 | 로그인 후 승인 상태 확인 |
 | `public.get_dashboard_overview(from, to, bucket)` | **invoker** (RLS 적용) | 대시보드 집계. 기간 검증(역전/400일 초과/잘못된 단위 거부) |
 | `public.update_setting(key, value, expected_version, reason)` | definer + 역할 검사 | 설정 변경. 타입 유지, 낙관적 잠금(버전 충돌 시 40001), 이력+감사 |
 | `public.restore_setting(key, version, expected_version, reason)` | definer + 역할 검사 | 이력의 특정 버전 값으로 복원(새 버전으로 기록) |
 | `public.mark_notifications_read(ids)` | invoker | 알림 읽음 처리 |
 
-## 5. 운영 설정 기본값 (모두 `is_integrated = false`)
+## 5. 운영 설정 기본값 (`collab.policy` 외 모두 `is_integrated = false`)
 
 | key | 내용 | 변경 권한 |
 |---|---|---|
@@ -94,7 +95,18 @@ notifications · system_settings ─ setting_history · integration_connections 
 | `notification.policy` | 최소 중요도, 요약 주기, 채널 | admin |
 | `automation.switches` | 모듈별 자동화 on/off (모두 off) | owner |
 
+## 5-1. Phase 2-A 추가 사항
+
+- `work_tasks` 추가 컬럼: `is_test`, `progress_pct`, `requires_approval`, `created_by_actor`, `idempotency_key`(부분 유니크), `lock_expires_at`, `hold_reason`, `status_before_hold`, `result_summary`
+- `task_messages`: `reply_to_id`(질문-답변), `run_id`, `channel`; 유형에 `question`, `answer`, `system` 추가
+- `task_runs`: `channel`, `executor_ref`, `output_summary`; 작업당 running 1개 유니크 인덱스
+- `quality_reviews.task_id`, `approvals.task_id` 로 작업 단위 검수·승인 연결 (`content_id` 는 선택)
+- 설정 `collab.policy`(공동 작업 정책, 실제 엔진이 읽으므로 `is_integrated = true`)
+- 브라우저의 `work_tasks / task_messages / approvals` 직접 쓰기 권한 제거 (함수 경유)
+- 함수 목록과 상태 흐름: docs/COLLABORATION.md
+
 ## 6. 테스트
 
 `./scripts/test-db.sh` — 로컬 PostgreSQL 에 Supabase 최소 스텁(`supabase/tests/local_supabase_stub.sql`)을 만들고 마이그레이션 적용 후 `supabase/tests/rls_test.sql` 실행:
+그리고 `supabase/tests/collab_test.sql`(GPT 등록 → Claude 실행 → 결과 → GPT 검수 → 관리자 승인, 중복 실행·자기 검수·미승인·anon 차단, 잠금 만료, 실패/재시도, 반려 반복 보류, 설정 값 검증) 실행:
 anon 차단, 미승인/비활성 계정 0건, viewer 읽기 전용, editor 범위, owner 설정 변경·충돌·타입·복원·이력·감사, 대시보드 버킷/기간 검증, 전 테이블 RLS 및 anon 무권한 확인.

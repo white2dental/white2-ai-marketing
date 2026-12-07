@@ -47,6 +47,7 @@ npm run dev
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phase 별 개발 계획과 현재 상태 |
 | [docs/DATABASE.md](docs/DATABASE.md) | 테이블 설계와 관계 |
 | [docs/SECURITY.md](docs/SECURITY.md) | 인증·권한·비밀정보 관리 |
+| [docs/COLLABORATION.md](docs/COLLABORATION.md) | GPT·Claude 공동 작업 엔진: 프로토콜, 실행 방식(수동/자동), 첫 공동 작업 테스트 |
 | [docs/SETUP.md](docs/SETUP.md) | Supabase·Netlify 설정 절차 |
 | [docs/QUALITY_POLICY.md](docs/QUALITY_POLICY.md) | 콘텐츠 품질 기준 |
 | [docs/OPERATIONS.md](docs/OPERATIONS.md) | 운영 절차 |

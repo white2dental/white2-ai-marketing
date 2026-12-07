@@ -50,7 +50,7 @@ end $$;
 -- 4) viewer: 조회 가능, 쓰기/설정 변경 불가, 감사로그 조회 불가
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000002', false);
 do $$ begin
-  if (select count(*) from public.system_settings) <> 8 then raise exception 'FAIL viewer settings count'; end if;
+  if (select count(*) from public.system_settings) <> 9 then raise exception 'FAIL viewer settings count'; end if;
   perform public.get_dashboard_overview(now() - interval '30 days', now(), 'week');
   if (select count(*) from public.audit_logs) <> 0 then raise exception 'FAIL viewer sees audit'; end if;
   if (select count(*) from public.admin_users) <> 1 then raise exception 'FAIL viewer sees other admins'; end if;
@@ -71,8 +71,9 @@ do $$ begin
   insert into public.contents (content_type, title, status) values ('card_news', '테스트', 'completed');
   -- 감사 트리거가 걸린 테이블에도 editor 쓰기가 정상 동작해야 함
   insert into public.market_sources (name, source_type) values ('테스트 출처', 'competitor_dental');
-  insert into public.approvals (content_id) select id from public.contents limit 1;
-  begin update public.approvals set status = 'approved'; if found then raise exception 'FAIL editor approved'; end if; end;
+  -- Phase 2-A: 승인 요청·결정은 감사 로그가 남는 함수로만 (직접 쓰기 권한 회수)
+  begin insert into public.approvals (content_id) select id from public.contents limit 1; raise exception 'FAIL editor direct approval insert';
+  exception when insufficient_privilege then raise notice 'ok: direct approval insert blocked'; end;
   begin perform public.update_setting('generation.limits', '{"max_retries":1}'::jsonb, 1, 't'); raise exception 'FAIL editor setting';
   exception when insufficient_privilege then raise notice 'ok: editor admin-setting blocked'; end;
   update public.ai_platforms set notes = 'x';

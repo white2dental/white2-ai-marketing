@@ -37,10 +37,10 @@ export const MODULES: ModuleDef[] = [
   },
   {
     id: 'collaboration', no: 2, path: '/collaboration', name: 'AI Collaboration Engine', nameKo: 'GPT·Claude 공동 작업실', group: 'operations',
-    status: 'planned', phase: 2,
-    summary: '공동 작업 큐를 통해 GPT와 Claude가 지시·결과·피드백을 직접 주고받습니다. 관리자의 수동 전달을 대체합니다.',
-    plannedFeatures: ['작업 큐 등록/배정', '에이전트 간 메시지 스레드', '작업 잠금(lock)과 재시도', '관리자 개입/승인 지점'],
-    tables: ['work_tasks', 'task_messages', 'task_runs', 'ai_agents'],
+    status: 'active', phase: 2,
+    summary: '공동 작업 큐를 통해 GPT와 Claude가 지시·결과·질문·검수를 직접 주고받고, 관리자가 승인합니다. 실행은 현재 수동(관리자가 AI 세션을 열어 확인 지시)입니다.',
+    plannedFeatures: ['자동 실행(서버 워커 또는 Claude Code 예약 실행) — 미연동', '에이전트별 전용 API 토큰'],
+    tables: ['work_tasks', 'task_messages', 'task_runs', 'ai_agents', 'quality_reviews', 'approvals', 'api_usage'],
   },
   {
     id: 'content-studio', no: 3, path: '/content-studio', name: 'Content Studio', nameKo: '이미지·카드뉴스 제작', group: 'production',

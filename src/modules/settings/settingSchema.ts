@@ -1,0 +1,187 @@
+import type { Json } from '../../types/settings';
+
+/** 설정별 입력 화면 정의와 1차 검증 (DB private.validate_setting 과 같은 규칙, 최종 판단은 DB) */
+
+export type JsonObject = { [key: string]: Json };
+
+export const isObject = (v: Json | undefined): v is JsonObject => !!v && typeof v === 'object' && !Array.isArray(v);
+
+export function getPath(obj: Json, path: string[]): Json | undefined {
+  let cur: Json | undefined = obj;
+  for (const p of path) {
+    if (!isObject(cur)) return undefined;
+    cur = cur[p];
+  }
+  return cur;
+}
+
+/** 불변 갱신 */
+export function setPath(obj: Json, path: string[], value: Json): Json {
+  if (path.length === 0) return value;
+  const base: JsonObject = isObject(obj) ? obj : {};
+  const [head, ...rest] = path;
+  return { ...base, [head]: setPath(base[head] ?? {}, rest, value) };
+}
+
+export const TYPED_SETTING_KEYS = [
+  'content.monthly_targets',
+  'platform.model_assignments',
+  'quality.criteria',
+  'budget.monthly_krw',
+  'generation.limits',
+  'monitoring.targets',
+  'notification.policy',
+  'automation.switches',
+  'collab.policy',
+] as const;
+
+export const hasTypedEditor = (key: string) => (TYPED_SETTING_KEYS as readonly string[]).includes(key);
+
+export const STAGE_LABELS: Record<string, string> = {
+  planning: '기획',
+  writing: '글 작성',
+  review: '검수',
+  image: '이미지',
+  video: '영상',
+  voice: '음성',
+};
+
+export const QUALITY_WEIGHT_LABELS: Record<string, string> = {
+  medical_accuracy: '의료 정확성',
+  legal_compliance: '의료광고법 준수',
+  brand_tone: '브랜드 톤',
+  readability: '가독성',
+  visual_quality: '시각 품질',
+};
+
+export const GENERATION_FIELDS: Record<string, { label: string; min: number; max: number; unit: string }> = {
+  max_generations_per_item: { label: '건당 최대 생성 횟수', min: 0, max: 20, unit: '회' },
+  max_retries: { label: '실패 시 재시도 횟수', min: 0, max: 10, unit: '회' },
+  retry_backoff_sec: { label: '재시도 간격', min: 0, max: 86400, unit: '초' },
+};
+
+export const SOURCE_TYPE_OPTIONS: Record<string, string> = {
+  competitor_dental: '경쟁 치과',
+  ad_agency: '광고 대행사',
+  other_industry: '타 업종',
+  ai_technology: 'AI 기술',
+  platform_trend: '플랫폼 트렌드',
+  media: '언론·미디어',
+  other: '기타',
+};
+
+export const FREQUENCY_OPTIONS: Record<string, string> = { daily: '매일', weekly: '매주', monthly: '매월', manual: '수동' };
+export const SEVERITY_OPTIONS: Record<string, string> = { info: '정보', low: '낮음', medium: '보통', high: '높음', critical: '긴급' };
+export const DIGEST_OPTIONS: Record<string, string> = { realtime: '즉시', daily: '매일 요약', weekly: '매주 요약' };
+export const CHANNEL_OPTIONS: Record<string, { label: string; connected: boolean }> = {
+  dashboard: { label: '대시보드', connected: true },
+  email: { label: '이메일', connected: false },
+  slack: { label: 'Slack', connected: false },
+  kakao: { label: '카카오톡', connected: false },
+};
+
+export const AUTOMATION_LABELS: Record<string, string> = {
+  content_generation: '콘텐츠 생성',
+  quality_review: '품질 검수',
+  market_monitoring: '시장 모니터링',
+  publishing: '발행',
+  cost_guard: '비용 가드',
+};
+
+export const COLLAB_FIELDS = {
+  lease_minutes: { label: '실행 잠금 유지 시간', min: 5, max: 1440, unit: '분' },
+  default_max_attempts: { label: '기본 최대 시도 횟수', min: 1, max: 10, unit: '회' },
+} as const;
+
+const num = (v: Json | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** 1차 검증. 오류 메시지(한국어) 또는 null */
+export function validateSettingValue(key: string, value: Json): string | null {
+  if (!isObject(value)) return null;
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === 'number' && v < 0) return `${k}: 0 이상이어야 합니다.`;
+  }
+  switch (key) {
+    case 'content.monthly_targets':
+      for (const [k, v] of Object.entries(value)) {
+        const n = num(v);
+        if (n == null || !Number.isInteger(n) || n > 10000) return `${k}: 0~10000 사이의 정수를 입력하십시오.`;
+      }
+      return null;
+    case 'quality.criteria': {
+      const p = num(value.pass_score);
+      if (p == null || p < 0 || p > 100) return '통과 점수는 0~100 입니다.';
+      if (isObject(value.weights)) {
+        let sum = 0;
+        for (const [k, v] of Object.entries(value.weights)) {
+          const n = num(v);
+          if (n == null || n < 0 || n > 100) return `가중치 ${QUALITY_WEIGHT_LABELS[k] ?? k}: 0~100 입니다.`;
+          sum += n;
+        }
+        if (sum !== 100) return `가중치 합계가 100 이어야 합니다 (현재 ${sum}).`;
+      }
+      return null;
+    }
+    case 'budget.monthly_krw': {
+      if (num(value.total) == null) return '월 총 예산을 입력하십시오.';
+      const t = num(value.alert_threshold_pct);
+      if (t != null && (t < 1 || t > 100)) return '경고 임계치는 1~100% 입니다.';
+      if (isObject(value.by_platform)) {
+        for (const [k, v] of Object.entries(value.by_platform)) {
+          const n = num(v);
+          if (n == null || n < 0) return `${k} 예산은 0 이상이어야 합니다.`;
+        }
+      }
+      return null;
+    }
+    case 'generation.limits':
+      for (const [k, v] of Object.entries(value)) {
+        const n = num(v);
+        const f = GENERATION_FIELDS[k];
+        if (n == null || n > (f?.max ?? 86400)) return `${f?.label ?? k}: ${f?.min ?? 0}~${f?.max ?? 86400} 입니다.`;
+      }
+      return null;
+    case 'monitoring.targets': {
+      const st = value.source_types;
+      if (st !== undefined && (!Array.isArray(st) || st.some((s) => typeof s !== 'string' || !(s in SOURCE_TYPE_OPTIONS))))
+        return '알 수 없는 출처 유형이 있습니다.';
+      const kw = value.keywords;
+      if (kw !== undefined) {
+        if (!Array.isArray(kw) || kw.length > 100) return '키워드는 최대 100개입니다.';
+        if (kw.some((k) => typeof k !== 'string' || k.trim().length === 0 || k.length > 100)) return '키워드는 1~100자입니다.';
+      }
+      if (value.default_frequency !== undefined && !(String(value.default_frequency) in FREQUENCY_OPTIONS)) return '확인 주기 값이 올바르지 않습니다.';
+      return null;
+    }
+    case 'notification.policy': {
+      if (value.min_severity !== undefined && !(String(value.min_severity) in SEVERITY_OPTIONS)) return '최소 중요도 값이 올바르지 않습니다.';
+      if (value.digest !== undefined && !(String(value.digest) in DIGEST_OPTIONS)) return '알림 주기 값이 올바르지 않습니다.';
+      const ch = value.channels;
+      if (ch !== undefined && (!Array.isArray(ch) || ch.some((c) => typeof c !== 'string' || !(c in CHANNEL_OPTIONS)))) return '알 수 없는 채널이 있습니다.';
+      return null;
+    }
+    case 'automation.switches':
+      for (const [k, v] of Object.entries(value)) if (typeof v !== 'boolean') return `${AUTOMATION_LABELS[k] ?? k}: 켜기/끄기 값이어야 합니다.`;
+      return null;
+    case 'collab.policy': {
+      const l = num(value.lease_minutes);
+      if (l == null || l < 5 || l > 1440) return '실행 잠금 유지 시간은 5~1440분 입니다.';
+      const m = num(value.default_max_attempts);
+      if (m == null || m < 1 || m > 10 || !Number.isInteger(m)) return '기본 최대 시도 횟수는 1~10 입니다.';
+      if (typeof value.default_requires_approval !== 'boolean' || typeof value.allow_agent_task_creation !== 'boolean')
+        return '승인 필요 / 에이전트 작업 등록 허용은 켜기/끄기 값이어야 합니다.';
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** 변경된 최상위·하위 항목 요약 (저장 전 확인용) */
+export function diffPaths(before: Json, after: Json, prefix = ''): string[] {
+  if (isObject(before) && isObject(after)) {
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    return [...keys].flatMap((k) => diffPaths(before[k], after[k], prefix ? `${prefix}.${k}` : k));
+  }
+  return JSON.stringify(before) === JSON.stringify(after) ? [] : [prefix || '(값)'];
+}

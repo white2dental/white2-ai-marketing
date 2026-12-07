@@ -56,7 +56,29 @@
 
 키가 노출되었다고 의심되면: 즉시 공급사 콘솔에서 키 폐기(rotate) → Netlify 환경변수 교체 → 재배포 → `audit_logs` 및 공급사 사용 내역 확인.
 
-## 6. 알려진 한계 (Phase 1)
+## 6. 특권 함수 검토 (Security Advisor 대응, Phase 2-A)
+
+Security Advisor 의 "SECURITY DEFINER" 경고는 "함수가 소유자 권한으로 실행된다"는 알림이며, 그 자체가 취약점은 아니다.
+경고를 없애기 위해 인증·권한 구조를 바꾸지 않고, 함수별로 필요성을 검토했다.
+
+| 함수 | 결정 | 근거 |
+|---|---|---|
+| `get_my_admin_profile()` | **INVOKER 로 전환** | 본인 행 조회는 RLS(`admin_users_select`: 본인 행)로 충분 → 권한 상승 불필요. 비활성 계정도 자기 상태를 볼 수 있도록 `roles` 조회 정책을 로그인 사용자 전체로 완화(역할 정의는 민감정보 아님) |
+| `update_setting(...)` | **DEFINER 유지** + 값 검증 추가 | 브라우저는 `system_settings` 쓰기 권한이 없음(최소 권한). 함수 내부에서 `auth.uid()` 필수 → 설정별 `min_role` 재검사 → 낙관적 잠금(40001) → 이력·감사 기록. `search_path=''`, anon 실행 불가. 신규 `private.validate_setting` 으로 범위·허용값 검사 |
+| `restore_setting(...)` | **DEFINER 유지** (변경 없음) | 위와 동일한 사용자 식별·역할·버전 검사. 복원 값은 이력 테이블의 기존 값만 사용 |
+| `collab_*` (관리자 화면) | DEFINER + 역할 검사 | `private.collab_require(role)`: 미로그인/미승인/비활성/역할 부족 시 42501. 모든 변경 `audit_logs` 기록 |
+| `agent_*` (에이전트) | DEFINER, **service_role·소유자만 실행** | authenticated/anon 실행 권한 없음(테스트로 확인). 비활성 에이전트는 모든 호출 거부 |
+| `collab_list_tasks / summary / get_task` | INVOKER | RLS 적용 + 승인 관리자 검사 |
+
+최소 권한 변경: `work_tasks`, `task_messages`, `approvals` 의 브라우저 직접 INSERT/UPDATE 권한과 정책을 제거 — 등록·수정은 감사 로그가 남는 함수로만 가능.
+
+### Leaked Password Protection
+Supabase Auth 설정(대시보드 → Authentication → Sign In / Providers → Email 의 비밀번호 보안 옵션)에서 켠다. SQL 로는 바꿀 수 없으며, **Pro 플랜 이상에서만 제공**될 수 있다. 사용할 수 없는 플랜이면 강한 비밀번호(16자 이상)·공개 가입 OFF·MFA 로 보완한다.
+
+### Supabase 공식 연동(MCP)의 권한
+ChatGPT 등 AI 의 Supabase 연동은 DB 소유자 권한으로 SQL 을 실행하므로 RLS 를 우회할 수 있다. 에이전트 신원은 자기 신고이며 감사 로그로 추적한다. 가능하면 연동을 읽기 전용으로 두고, 쓰기는 `agent_*` 함수만 쓰도록 지침을 둔다 (docs/COLLABORATION.md 7절).
+
+## 7. 알려진 한계 (Phase 1)
 
 - 클라이언트의 역할 기반 버튼 표시는 편의 기능이며, 실제 권한은 DB 가 최종 판단합니다.
 - 세션은 Supabase 기본값(localStorage)에 저장됩니다. 공용 PC 사용 시 반드시 로그아웃하십시오.

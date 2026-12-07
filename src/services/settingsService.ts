@@ -3,7 +3,7 @@ import type { Json, SettingHistoryEntry, SystemSetting } from '../types/settings
 import { toDataError } from './errors';
 
 /** 화면 표시 순서 (운영 흐름 순) */
-const CATEGORY_ORDER = ['content', 'platform', 'quality', 'budget', 'generation', 'monitoring', 'notification', 'automation', 'general'];
+const CATEGORY_ORDER = ['content', 'platform', 'quality', 'budget', 'generation', 'monitoring', 'notification', 'automation', 'collaboration', 'general'];
 const categoryRank = (c: string) => {
   const i = CATEGORY_ORDER.indexOf(c);
   return i === -1 ? CATEGORY_ORDER.length : i;
@@ -55,4 +55,31 @@ export async function restoreSetting(key: string, version: number, expectedVersi
   });
   if (error) throw toDataError(error);
   return data as SystemSetting;
+}
+
+export interface PlatformOption {
+  code: string;
+  name: string;
+}
+export interface ModelOption {
+  model_code: string;
+  display_name: string;
+  is_enabled: boolean;
+  platform_code: string | null;
+}
+
+/** 설정 입력 화면의 선택 메뉴용 (실패해도 설정 편집은 가능하도록 빈 목록 반환) */
+export async function listSettingRefs(): Promise<{ platforms: PlatformOption[]; models: ModelOption[] }> {
+  const sb = requireSupabase();
+  const [p, m] = await Promise.all([
+    sb.from('ai_platforms').select('code, name').order('name'),
+    sb.from('ai_models').select('model_code, display_name, is_enabled, ai_platforms(code)').order('display_name'),
+  ]);
+  const platforms = p.error ? [] : ((p.data ?? []) as PlatformOption[]);
+  const models = m.error
+    ? []
+    : ((m.data ?? []) as unknown as { model_code: string; display_name: string; is_enabled: boolean; ai_platforms: { code: string } | null }[]).map(
+        (r) => ({ model_code: r.model_code, display_name: r.display_name, is_enabled: r.is_enabled, platform_code: r.ai_platforms?.code ?? null }),
+      );
+  return { platforms, models };
 }

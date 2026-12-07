@@ -28,6 +28,15 @@ export function toDataError(err: unknown): DataError {
   if (code === '40001') {
     return new DataError('conflict', '다른 관리자가 먼저 변경했습니다. 새로고침 후 다시 시도하십시오.');
   }
+  if (code === '55P03') {
+    return new DataError('conflict', '다른 에이전트가 이미 실행 중입니다 (중복 실행 차단).');
+  }
+  if (code === '55000') {
+    return new DataError('invalid', `현재 상태에서는 할 수 없는 작업입니다: ${msg}`);
+  }
+  if (code === 'P0002') {
+    return new DataError('invalid', `대상을 찾을 수 없습니다: ${msg}`);
+  }
   if (code === '22023' || code === '22004') {
     return new DataError('invalid', `입력값 오류: ${msg}`);
   }

@@ -12,5 +12,8 @@ for f in "$ROOT"/supabase/migrations/*.sql; do
   echo "apply: $(basename "$f")"
   psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$f"
 done
-psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/rls_test.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
+for t in rls_test collab_test; do
+  echo "test: $t"
+  psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/$t.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
+done
 dropdb "$DB"
