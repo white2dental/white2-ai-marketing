@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# 로컬 PostgreSQL(16+)에 임시 DB를 만들어 마이그레이션과 RLS 테스트를 실행합니다.
+# 실제 Supabase 프로젝트에는 접속하지 않습니다.
+# 사용: PGUSER=postgres ./scripts/test-db.sh   (sudo -u postgres 로 실행해도 됨)
+set -euo pipefail
+DB="${TEST_DB_NAME:-w2_ai_marketing_test}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+dropdb --if-exists "$DB"
+createdb "$DB"
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/local_supabase_stub.sql"
+for f in "$ROOT"/supabase/migrations/*.sql; do
+  echo "apply: $(basename "$f")"
+  psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$f"
+done
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/rls_test.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
+dropdb "$DB"

@@ -1,0 +1,24 @@
+import { requireSupabase } from '../lib/supabase';
+
+export interface ServerStatus {
+  ok: boolean;
+  checked_at: string;
+  /** 값이 아니라 "설정 여부"만 반환됨 */
+  server_env: Record<string, boolean>;
+}
+
+/**
+ * Netlify Function(/api/system-status) 호출. 로그인 토큰을 전달하며,
+ * 함수는 토큰과 관리자 여부를 확인한 뒤 서버 환경변수 "설정 여부"만 반환합니다.
+ */
+export async function fetchServerStatus(): Promise<ServerStatus> {
+  const { data } = await requireSupabase().auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new Error('로그인이 필요합니다.');
+  const res = await fetch('/api/system-status', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) throw new Error('서버 함수가 배포되지 않았습니다(로컬 vite 개발 서버에서는 netlify dev 필요).');
+  if (!res.ok) throw new Error(`서버 상태 확인 실패 (HTTP ${res.status})`);
+  return (await res.json()) as ServerStatus;
+}

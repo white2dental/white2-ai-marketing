@@ -1,0 +1,58 @@
+# ROADMAP — 개발 계획과 현재 상태
+
+> 단일 기준: 모듈 상태는 `src/modules/registry.ts` 와 이 문서가 일치해야 합니다.
+
+## 현재 상태 요약 (2026-12-07)
+
+| No | 모듈 | 상태 | Phase |
+|---|---|---|---|
+| 1 | Overview Dashboard — 종합 운영 현황 | **운영(구현)** | 1 |
+| 2 | AI Collaboration Engine — GPT·Claude 공동 작업실 | 개발 예정 (DB 준비됨) | 2 |
+| 3 | Content Studio — 이미지·카드뉴스 | 개발 예정 | 3 |
+| 4 | Character Studio — 3D 캐릭터 라이브러리 | 개발 예정 | 4 |
+| 5 | Video Studio — 영상·음성·자막·편집 | 개발 예정 | 4 |
+| 6 | Content Library — 콘텐츠·결과물 | 개발 예정 (DB 준비됨) | 2 |
+| 7 | Quality Control — 품질 검수·관리자 평가 | 개발 예정 (DB 준비됨) | 2 |
+| 8 | Market Radar — 경쟁업체·사례 분석 | 개발 예정 (DB 준비됨) | 3 |
+| 9 | AI Platform Hub — 외부 AI 플랫폼·신기술 | 개발 예정 (DB 준비됨) | 3 |
+| 10 | Publishing Center — SNS 발행 | 개발 예정 | 5 |
+| 11 | Advertising Center — 광고 소재·성과 | 개발 예정 | 5 |
+| 12 | Intelligence Center — SEO·GEO·광고·CRM | 개발 예정 | 6 |
+| 13 | Notification Center — 통합 알림 | 개발 예정 (DB 준비됨) | 2 |
+| 14 | Cost Management — API 비용·예산 | 개발 예정 (DB 준비됨) | 2 |
+| 15 | System Settings — 운영 설정·권한 | **일부 구현** (설정·이력·복원) | 1 |
+
+## Phase 1 — 기반 (완료)
+
+- [x] React + Vite + TypeScript 관리자 SPA, 한국어 UI, 좌측 사이드바, 모바일 기본 조회
+- [x] Supabase Auth 로그인 + 관리자 승인 게이트, 환경변수 미설정 시 전체 차단
+- [x] 초기 DB 스키마 22개 테이블 + RLS + 명시적 GRANT + 감사 로그
+- [x] 종합 대시보드 (기간 필터, 일/주/월 집계, 그래프·표)
+- [x] 운영 설정 8종 + 변경 이력 + 이전 버전 복원 (모두 "미연동" 표시)
+- [x] Netlify 배포 설정, 보안 헤더, 서버 환경변수 상태 확인 함수
+- [x] 문서 일체, 단위 테스트, 로컬 DB RLS 테스트, 민감정보 검사
+
+## Phase 2 — AI 협업 엔진과 운영 관리 (권장 순서)
+
+1. **관리자 계정 관리 화면** (owner 전용 RPC: 승인/역할 변경/비활성화)
+2. **AI Collaboration Engine**
+   - 작업 큐 등록·배정 UI, 에이전트 간 메시지 스레드 (`work_tasks`, `task_messages`)
+   - Netlify Function 워커: 작업 점유(lock) → 모델 호출 → `task_runs`/`api_usage` 기록 → 결과 메시지
+   - 예산 가드: `budget.monthly_krw` 초과 시 서버에서 호출 차단
+   - 별도 신규 API 키 사용 (기존 전문칼럼 키와 분리)
+3. **Quality Control**: 검수 체크리스트, 승인 대기함, 평가 → 대시보드 품질 지표 실데이터화
+4. **Content Library**: 콘텐츠·버전·결과물 관리, Supabase Storage(비공개 버킷)
+5. **Notification Center**, **Cost Management**
+6. 전문칼럼 읽기 전용 연동 (관리자 승인 후)
+
+## Phase 3 — 제작·분석 확장
+
+Content Studio, Market Radar(출처 등록·수집·분석·알림), AI Platform Hub(플랫폼/모델/단가 관리, 신기술 평가)
+
+## Phase 4 — 고품질 비주얼
+
+Character Studio, Video Studio (외부 이미지·영상·음성 플랫폼 연동)
+
+## Phase 5~6 — 발행·광고·인텔리전스
+
+Publishing Center, Advertising Center, Intelligence Center (CRM은 비식별 집계만, 별도 개인정보 보안 검토 후)

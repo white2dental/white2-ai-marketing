@@ -1,0 +1,55 @@
+import { lazy, Suspense, type ComponentType } from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AccessGate } from './auth/AccessGate';
+import { AuthProvider } from './auth/AuthProvider';
+import { ConfigMissingPage } from './auth/ConfigMissingPage';
+import { LoginPage } from './auth/LoginPage';
+import { AppLayout } from './components/layout/AppLayout';
+import { envCheck } from './lib/env';
+import { ModulePlaceholder } from './modules/placeholder/ModulePlaceholder';
+import { MODULES } from './modules/registry';
+
+// 구현된 모듈은 지연 로딩(코드 분할)하여 로그인 화면 번들을 가볍게 유지
+const IMPLEMENTED: Record<string, ComponentType> = {
+  overview: lazy(() => import('./modules/overview/OverviewPage').then((m) => ({ default: m.OverviewPage }))),
+  settings: lazy(() => import('./modules/settings/SettingsPage').then((m) => ({ default: m.SettingsPage }))),
+};
+
+export default function App() {
+  // 환경변수 미설정/오설정 시: 인증 시도조차 하지 않고 전체 차단
+  if (!envCheck.ok) return <ConfigMissingPage problems={envCheck.problems} fatal={envCheck.fatal} />;
+
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route
+            element={
+              <AccessGate>
+                <AppLayout />
+              </AccessGate>
+            }
+          >
+            {MODULES.map((m) => {
+              const Page = IMPLEMENTED[m.id];
+              const element = Page ? (
+                <Suspense fallback={<div className="loading">불러오는 중…</div>}>
+                  <Page />
+                </Suspense>
+              ) : (
+                <ModulePlaceholder module={m} />
+              );
+              return m.path === '/' ? (
+                <Route key={m.id} index element={element} />
+              ) : (
+                <Route key={m.id} path={m.path.slice(1)} element={element} />
+              );
+            })}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
+  );
+}

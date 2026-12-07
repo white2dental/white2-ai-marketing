@@ -1,0 +1,33 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+*.tsbuildinfo
+
+# Netlify / Supabase local state
+.netlify/
+supabase/.temp/
+supabase/.branches/
+
+# environment & secrets — 절대 커밋 금지
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+service-account*.json
+
+# logs / OS / editor
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# test artifacts
+coverage/
+playwright-report/
+test-results/
