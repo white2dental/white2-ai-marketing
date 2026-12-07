@@ -11,6 +11,7 @@ export interface WorkerConfig {
   tick_interval_minutes: number;
   call_timeout_seconds: number;
   max_output_tokens: number;
+  max_review_calls: number;
 }
 
 export interface WorkerTick {
@@ -35,7 +36,7 @@ export interface TickEvent {
 
 export interface ReservationRow {
   id: string;
-  status: 'reserved' | 'committed' | 'released' | 'uncertain';
+  status: 'reserved' | 'dispatched' | 'committed' | 'released' | 'uncertain';
   purpose: 'execute' | 'review';
   task_id: string | null;
   agent: string | null;
@@ -45,6 +46,11 @@ export interface ReservationRow {
   error_code: string | null;
   reserved_at: string;
   reconciled_at: string | null;
+  result_ref?: string;
+  call_seq?: number;
+  acked_at?: string | null;
+  /** 관리자 대사 전까지 같은 작업의 자동 호출을 막고 있는 건 */
+  needs_reconcile?: boolean;
 }
 
 export interface AutomationAgent {
@@ -86,7 +92,15 @@ export interface AutomationStatus {
   next_tick_at: string | null;
   recent_ticks: WorkerTick[];
   spend: { month_krw: number; day_krw: number; by_platform: Record<string, number>; estimated_month_krw: number };
-  reservations: { reserved: number; committed: number; released: number; uncertain: number; recent: ReservationRow[] };
+  reservations: {
+    reserved: number;
+    dispatched?: number;
+    committed: number;
+    released: number;
+    uncertain: number;
+    unresolved?: number;
+    recent: ReservationRow[];
+  };
   agents: AutomationAgent[];
   tokens: AgentTokenRow[] | null;
   recent_failures: Array<{ created_at: string; agent: string | null; action: string; via: string | null; error_code: string | null; error_message: string | null }>;

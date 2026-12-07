@@ -69,24 +69,26 @@ describe('OpenAI adapter', () => {
   });
 });
 
-describe('HTTP 오류 분류', () => {
-  it('429 일반은 재시도 가능·과금 없음, 지출 한도 429 는 재시도 불가', () => {
-    expect(classifyHttpError(429, { error: { type: 'rate_limit_error' } })).toEqual({ billing: 'not_billed', code: 'RATE_LIMITED' });
+describe('HTTP 오류 분류 — 공식 근거 없는 무과금 단정 금지: 모든 HTTP 오류는 과금 불확실', () => {
+  it('429·지출 한도 429 → 불확실, 원인 코드는 구분', () => {
+    expect(classifyHttpError(429, { error: { type: 'rate_limit_error' } })).toEqual({ billing: 'uncertain', code: 'RATE_LIMITED' });
     expect(classifyHttpError(429, { error: { code: 'insufficient_quota' } }).code).toBe('PROVIDER_SPEND_LIMIT');
   });
-  it('과부하 529/503 은 과금 없음, 500/504 는 불확실', () => {
-    expect(classifyHttpError(529, null).billing).toBe('not_billed');
-    expect(classifyHttpError(503, null).billing).toBe('not_billed');
-    expect(classifyHttpError(500, null).billing).toBe('uncertain');
-    expect(classifyHttpError(504, null).billing).toBe('uncertain');
+  it('과부하 529/503, 4xx, 5xx 모두 불확실', () => {
+    for (const st of [400, 401, 403, 404, 413, 429, 500, 502, 503, 504, 529]) {
+      expect(classifyHttpError(st, null).billing).toBe('uncertain');
+    }
+    expect(classifyHttpError(529, null).code).toBe('OVERLOADED');
     expect(classifyHttpError(401, null).code).toBe('PROVIDER_AUTH');
     expect(classifyHttpError(404, null).code).toBe('MODEL_NOT_FOUND');
   });
-  it('어댑터: 429 → 재시도 가능, 500 → 불확실', async () => {
+  it('어댑터: 429·529·500 → 불확실 + 자동 재시도 금지', async () => {
     const r1 = await new AnthropicProvider('k', fakeFetch(429, { error: { type: 'rate_limit_error', message: 'slow' } }).fn).complete(REQ);
-    expect(r1).toMatchObject({ ok: false, billing: 'not_billed', retryable: true, httpStatus: 429 });
-    const r2 = await new OpenAIProvider('k', fakeFetch(500, {}).fn).complete(REQ);
+    expect(r1).toMatchObject({ ok: false, billing: 'uncertain', retryable: false, httpStatus: 429, code: 'RATE_LIMITED' });
+    const r2 = await new AnthropicProvider('k', fakeFetch(529, { error: { type: 'overloaded_error' } }).fn).complete(REQ);
     expect(r2).toMatchObject({ ok: false, billing: 'uncertain', retryable: false });
+    const r3 = await new OpenAIProvider('k', fakeFetch(500, {}).fn).complete(REQ);
+    expect(r3).toMatchObject({ ok: false, billing: 'uncertain', retryable: false });
   });
   it('시간 초과 → 불확실(재시도 금지)', async () => {
     const hang: FetchLike = (_u, init) => new Promise((_, rej) => {

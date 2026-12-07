@@ -14,4 +14,4 @@ done
 cleanup() { "${RUN[@]}" "dropdb --if-exists $DB" || true; }
 trap cleanup EXIT
 cd "$ROOT"
-W2_E2E_DB="$DB" npx vitest run --config vitest.e2e.config.ts
+W2_E2E_DB="$DB" npx vitest run --config vitest.e2e.config.ts "$@"

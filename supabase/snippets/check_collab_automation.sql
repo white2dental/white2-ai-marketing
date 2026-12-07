@@ -1,5 +1,5 @@
 -- Phase 2-B 자동 협업 엔진 적용 확인 (읽기 전용, 데이터 변경 없음)
--- 20261209000100_collab_automation.sql 실행 후 SQL Editor 에서 실행합니다. 모든 행의 pass = true 여야 합니다.
+-- 20261209000100_collab_automation.sql 실행 후 SQL Editor 에서 실행합니다. 모든 행(14행)의 pass = true 여야 합니다.
 select check_name, pass from (values
   ('신규 테이블 4개 + RLS',
     (select count(*) = 4 from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -11,8 +11,8 @@ select check_name, pass from (values
   ('설정 3개 (안전한 기본값: 꺼짐·모의·한도 미설정)',
     (select count(*) = 3 from public.system_settings where key in ('automation.worker','automation.agent_api','budget.limits'))
     and (select value ->> 'mode' = 'mock' and value ->> 'enabled' = 'false' from public.system_settings where key = 'automation.worker')),
-  ('svc_* 7개는 service_role 만 실행',
-    (select count(*) = 7 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  ('svc_* 8개는 service_role 만 실행',
+    (select count(*) = 8 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.proname like 'svc\_%' and has_function_privilege('service_role', p.oid, 'execute')
         and not has_function_privilege('authenticated', p.oid, 'execute') and not has_function_privilege('anon', p.oid, 'execute'))),
   ('auto_* 관리자 래퍼 6개 = SECURITY INVOKER',
@@ -33,10 +33,21 @@ select check_name, pass from (values
       where n.nspname in ('public','private') and has_function_privilege('anon', p.oid, 'execute'))),
   ('내부 헬퍼(private.auto_*) 로그인 사용자 실행 불가',
     not has_function_privilege('authenticated', 'private.auto_spend_krw(timestamptz,uuid,uuid)', 'execute')
-    and not has_function_privilege('authenticated', 'private.auto_running_tick(uuid,text)', 'execute')),
-  ('워커 동시 실행 1개 제약 · 예산 멱등 키',
+    and not has_function_privilege('authenticated', 'private.auto_running_tick(uuid,text)', 'execute')
+    and not has_function_privilege('authenticated', 'private.auto_task_unresolved(uuid)', 'execute')
+    and not has_function_privilege('authenticated', 'private.auto_limit_violation(numeric,numeric,uuid,text,uuid)', 'execute')),
+  ('워커 동시 실행 1개 · 영속 호출 키 · 작업당 진행 중 호출 1개',
     exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'worker_ticks_one_running')
-    and exists (select 1 from pg_constraint where conname = 'budget_reservations_request_key_key')),
+    and exists (select 1 from pg_constraint where conname = 'budget_reservations_request_key_key')
+    and exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'budget_reservations_one_active')),
+  ('호출 직전 기록(dispatch)·결과 ack·가격 스냅샷 컬럼',
+    (select count(*) = 6 from information_schema.columns where table_schema = 'public' and table_name = 'budget_reservations'
+      and column_name in ('result_ref', 'call_seq', 'dispatched_at', 'acked_at', 'pricing_snapshot', 'usd_krw_rate'))
+    and exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                 where n.nspname = 'public' and p.proname = 'svc_budget_dispatch')),
+  ('워커 기본값: 호출 제한 25초(최대 40) · 검수 호출 한도 2',
+    (select (value ->> 'call_timeout_seconds')::int <= 40 and (value ->> 'max_review_calls')::int between 1 and 5
+       from public.system_settings where key = 'automation.worker')),
   ('2-A 함수 유지 (agent_* 11개, collab_* 11개)',
     (select count(*) = 11 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'agent\_%')
     and (select count(*) = 11 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'collab\_%')),

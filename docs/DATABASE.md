@@ -110,11 +110,11 @@ notifications · system_settings ─ setting_history · integration_connections 
 - 신규 테이블(모두 RLS, 브라우저 직접 접근 권한 없음 — 함수 경유):
   `agent_credentials`(토큰 해시·만료·폐기), `agent_api_requests`(에이전트 API 요청 기록),
   `worker_ticks`(워커 실행 1회 단위·임대·비상 정지, running 1개 유니크 인덱스),
-  `budget_reservations`(비용 사전 예약·정산·불확실, `request_key` 유니크)
+  `budget_reservations`(비용 예약 → 호출 직전 기록(dispatched) → 정산·불확실, 서버 결정 영속 키 `request_key` 유니크, 작업당 진행 중 1개, 결과 ack, 가격 스냅샷)
 - 설정 3종: `automation.worker`(꺼짐·모의 기본), `automation.agent_api`, `budget.limits`(0 = 미설정 → 실제 호출 차단)
 - 관리자 함수 10개 본체를 `private` 로 이동, `public` 은 invoker 래퍼 (docs/SECURITY.md 6절)
-- 서버 전용 `svc_*` 7개, 관리자 `auto_*` 6개 — 상세: docs/AUTOMATION.md
-- 확인 SQL: `supabase/snippets/check_collab_automation.sql` (12행 모두 true)
+- 서버 전용 `svc_*` 8개(`svc_budget_dispatch` 포함), 관리자 `auto_*` 6개 — 상세: docs/AUTOMATION.md 5-1절
+- 확인 SQL: `supabase/snippets/check_collab_automation.sql` (14행 모두 true)
 
 ## 6. 테스트
 

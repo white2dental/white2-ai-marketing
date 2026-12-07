@@ -10,8 +10,11 @@
  *
  * 과금 판정(billing)
  *   ok         : 정상 응답 + usage → 실제 토큰으로 정산(committed)
- *   not_billed : 공급사가 처리 전에 거절(4xx, 과부하 503/529) → 예약 해제(released)
- *   uncertain  : 시간 초과·연결 끊김·5xx·응답 손상 → 추정액으로 기록, 자동 재시도 금지
+ *   uncertain  : HTTP 오류(4xx·5xx·429·503·529 모두), 시간 초과·연결 끊김·응답 손상
+ *                → 추정액으로 기록, 관리자 대사 전 같은 작업 자동 재호출 금지
+ *   not_billed : 현재 어댑터는 사용하지 않음. 오류 응답의 과금 여부를 공식 문서로 확인하지 못했으므로
+ *                "과금 없음"으로 단정하지 않는다 (docs/AUTOMATION.md 6절). 호출 자체를 하지 않은 경우만
+ *                워커가 예약을 해제(released)한다.
  */
 
 export type Billing = 'billed' | 'not_billed' | 'uncertain';
@@ -83,11 +86,8 @@ function fail(
   requestId: string | null = null,
   usage?: ProviderUsage,
 ): ProviderFailure {
-  return { ok: false, billing, retryable: billing === 'not_billed' && isRetryableCode(code), code, message, httpStatus, requestId, usage };
-}
-
-function isRetryableCode(code: string): boolean {
-  return code === 'RATE_LIMITED' || code === 'OVERLOADED';
+  // 실패한 실제 호출은 자동 재시도하지 않는다(과금 불확실·과금됨). 재시도는 관리자 대사·재시도 후에만
+  return { ok: false, billing, retryable: false, code, message, httpStatus, requestId, usage };
 }
 
 /** HTTP 오류 → 과금 판정. 4xx 는 처리 전 거절로 본다. 503/529 는 과부하 거절. 그 외 5xx 는 불확실 */
@@ -95,17 +95,16 @@ export function classifyHttpError(status: number, body: unknown): { billing: Bil
   const errType = typeof body === 'object' && body !== null
     ? String(((body as { error?: { type?: unknown; code?: unknown } }).error?.type ?? (body as { error?: { code?: unknown } }).error?.code) ?? '')
     : '';
-  if (status === 429) {
-    // 한도(지출·잔액) 초과 429 는 재시도해도 소용없음
-    if (/spend|quota|billing|insufficient/i.test(errType)) return { billing: 'not_billed', code: 'PROVIDER_SPEND_LIMIT' };
-    return { billing: 'not_billed', code: 'RATE_LIMITED' };
-  }
-  if (status === 529 || status === 503) return { billing: 'not_billed', code: 'OVERLOADED' };
-  if (status === 401 || status === 403) return { billing: 'not_billed', code: 'PROVIDER_AUTH' };
-  if (status === 402) return { billing: 'not_billed', code: 'PROVIDER_BILLING' };
-  if (status === 404) return { billing: 'not_billed', code: 'MODEL_NOT_FOUND' };
-  if (status >= 400 && status < 500) return { billing: 'not_billed', code: 'PROVIDER_REJECTED' };
-  return { billing: 'uncertain', code: 'PROVIDER_SERVER_ERROR' };
+  // 모든 HTTP 오류는 과금 불확실로 처리한다(공식 근거 없이 무과금 단정 금지). 코드만 원인 표시용으로 구분
+  const code = status === 429
+    ? (/spend|quota|billing|insufficient/i.test(errType) ? 'PROVIDER_SPEND_LIMIT' : 'RATE_LIMITED')
+    : status === 529 || status === 503 ? 'OVERLOADED'
+    : status === 401 || status === 403 ? 'PROVIDER_AUTH'
+    : status === 402 ? 'PROVIDER_BILLING'
+    : status === 404 ? 'MODEL_NOT_FOUND'
+    : status >= 400 && status < 500 ? 'PROVIDER_REJECTED'
+    : 'PROVIDER_SERVER_ERROR';
+  return { billing: 'uncertain', code };
 }
 
 async function timedFetch(fetchFn: FetchLike, url: string, init: RequestInit, timeoutMs: number) {

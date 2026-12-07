@@ -112,7 +112,7 @@ import { liveBlockers, nextCheckLabel, usagePct, validateIssueToken, validateMod
 import type { AutomationStatus } from '../src/types/automation';
 
 const baseStatus = (): AutomationStatus => ({
-  worker: { enabled: false, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 1, max_reviews_per_tick: 1, auto_review: true, tick_interval_minutes: 15, call_timeout_seconds: 45, max_output_tokens: 2000 },
+  worker: { enabled: false, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 1, max_reviews_per_tick: 1, auto_review: true, tick_interval_minutes: 15, call_timeout_seconds: 25, max_output_tokens: 2000, max_review_calls: 2 },
   agent_api: { require_verified_identity: false, rate_limit_per_minute: 60, max_token_days: 90 },
   budget_limits: { daily_krw: 0, per_task_krw: 0, per_call_max_krw: 0, usd_krw_rate: 0 },
   budget_monthly: { total: 0, by_platform: { openai: 0, anthropic: 0 } },

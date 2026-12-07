@@ -15,7 +15,7 @@ const DEFAULTS: Record<string, unknown> = {
   'notification.policy': { min_severity: 'medium', digest: 'daily', channels: ['dashboard'] },
   'automation.switches': { content_generation: false, quality_review: false, market_monitoring: false, publishing: false, cost_guard: false },
   'collab.policy': { lease_minutes: 60, default_max_attempts: 3, default_requires_approval: true, allow_agent_task_creation: true },
-  'automation.worker': { enabled: false, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 1, max_reviews_per_tick: 1, auto_review: true, tick_interval_minutes: 15, call_timeout_seconds: 45, max_output_tokens: 2000 },
+  'automation.worker': { enabled: false, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 1, max_reviews_per_tick: 1, auto_review: true, tick_interval_minutes: 15, call_timeout_seconds: 25, max_output_tokens: 2000, max_review_calls: 2 },
   'automation.agent_api': { require_verified_identity: false, rate_limit_per_minute: 60, max_token_days: 90 },
   'budget.limits': { daily_krw: 0, per_task_krw: 0, per_call_max_krw: 0, usd_krw_rate: 0 },
 };
@@ -60,6 +60,9 @@ describe('Phase 2-B 설정', () => {
     expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), mode: 'turbo' } as never)).toBeTruthy();
     expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), max_tasks_per_tick: 9 } as never)).toMatch(/0~5/);
     expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), enabled: 'yes' } as never)).toBeTruthy();
+    // 동기 서버 함수 제한: 호출 제한 시간 40초 초과 거부, 검수 호출 한도 1~5
+    expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), call_timeout_seconds: 600 } as never)).toMatch(/5~40/);
+    expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), max_review_calls: 0 } as never)).toMatch(/1~5/);
   });
   it('에이전트 API 정책 범위', () => {
     expect(validateSettingValue('automation.agent_api', { require_verified_identity: true, rate_limit_per_minute: 0, max_token_days: 90 })).toBeTruthy();

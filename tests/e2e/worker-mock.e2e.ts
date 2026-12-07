@@ -131,8 +131,8 @@ describe.skipIf(!e2eEnabled)('워커 모의 E2E (로컬 DB)', () => {
     const tasks = Array.from({ length: 10 }, (_, i) =>
       asUser(OWNER, `select public.collab_create_task('E2E 예산 ${i}', 'draft_review', 'x', 'claude-main', 3, false, true, 3) ->> 'task_id';`).split('\n').pop()!);
     // 추정 45원(입력 10000 · 출력 4000 토큰). 200원 한도 → 4건
-    const results = await Promise.all(tasks.map((task, i) => sqlAsync(callSql('svc_budget_reserve', {
-      p_request_key: `e2e-concurrent-${i}`, p_tick_id: t.tick_id, p_agent: 'claude-main', p_task_id: task, p_run_id: null,
+    const results = await Promise.all(tasks.map((task) => sqlAsync(callSql('svc_budget_reserve', {
+      p_tick_id: t.tick_id, p_agent: 'claude-main', p_task_id: task,
       p_purpose: 'execute', p_max_input_tokens: 10000, p_max_output_tokens: 4000,
     })).then((s) => JSON.parse(s) as { ok: boolean; error?: string })));
     expect(results.filter((r) => r.ok).length).toBe(4);
@@ -141,7 +141,7 @@ describe.skipIf(!e2eEnabled)('워커 모의 E2E (로컬 DB)', () => {
     // 비상 정지 → tick 중단, 이후 예약 불가
     asUser(ADMIN, `select public.auto_set_emergency_stop(true, 'E2E 비상 정지');`);
     await expect(pgRpc.call('svc_budget_reserve', {
-      p_request_key: 'e2e-after-stop', p_tick_id: t.tick_id, p_agent: 'claude-main', p_task_id: tasks[0], p_run_id: null,
+      p_tick_id: t.tick_id, p_agent: 'claude-main', p_task_id: tasks[5],
       p_purpose: 'execute', p_max_input_tokens: 10, p_max_output_tokens: 10,
     })).rejects.toThrow();
     const stopped = await tick();

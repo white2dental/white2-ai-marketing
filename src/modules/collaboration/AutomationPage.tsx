@@ -241,8 +241,9 @@ function BudgetPanel({ s, isOwner, onChanged }: { s: AutomationStatus; isOwner: 
           tone={monthPct != null && monthPct >= 80 ? 'warning' : 'default'} />
         <StatTile label="오늘 사용" value={fmtKrw(s.spend.day_krw)} hint={`일 한도 ${limit(b.daily_krw)}${dayPct != null ? ` · ${dayPct}%` : ''}`} />
         <StatTile label="작업당 / 호출당 한도" value={<span className="small">{limit(b.per_task_krw)} / {limit(b.per_call_max_krw)}</span>} hint={`환율 ${b.usd_krw_rate ? `${fmtNumber(b.usd_krw_rate)}원` : '미설정'}`} />
-        <StatTile label="과금 불확실 (대사 필요)" value={fmtNumber(s.reservations.uncertain)} tone={s.reservations.uncertain ? 'warning' : 'default'}
-          hint={`추정치 포함 이번 달 ${fmtKrw(s.spend.estimated_month_krw)}`} />
+        <StatTile label="대사 필요 (자동 호출 차단 중)" value={fmtNumber(s.reservations.unresolved ?? s.reservations.uncertain)}
+          tone={(s.reservations.unresolved ?? s.reservations.uncertain) ? 'warning' : 'default'}
+          hint={`과금 불확실 ${fmtNumber(s.reservations.uncertain)}건 · 추정치 포함 이번 달 ${fmtKrw(s.spend.estimated_month_krw)}`} />
       </div>
       {s.reservations.recent.length === 0 ? (
         <EmptyState title="예산 예약 기록 없음">실제 호출이 한 번도 실행되지 않았습니다. 모의 실행은 비용 기록을 남기지 않습니다.</EmptyState>
@@ -266,7 +267,9 @@ function BudgetPanel({ s, isOwner, onChanged }: { s: AutomationStatus; isOwner: 
                 <tr key={r.id}>
                   <td>{fmtDateTime(r.reserved_at)}</td>
                   <td>
-                    <Badge tone={r.status === 'committed' ? 'good' : r.status === 'uncertain' ? 'warning' : 'neutral'}>{RESERVATION_STATUS_LABELS[r.status]}</Badge>
+                    <Badge tone={r.needs_reconcile ? 'warning' : r.status === 'committed' ? 'good' : r.status === 'uncertain' ? 'warning' : 'neutral'}>
+                      {RESERVATION_STATUS_LABELS[r.status]}
+                    </Badge>
                   </td>
                   <td>{r.purpose === 'execute' ? '실행' : '검수'}</td>
                   <td>
@@ -274,10 +277,13 @@ function BudgetPanel({ s, isOwner, onChanged }: { s: AutomationStatus; isOwner: 
                   </td>
                   <td>{fmtKrw(r.estimated_krw)}</td>
                   <td>{r.actual_krw == null ? '—' : fmtKrw(r.actual_krw)}</td>
-                  <td>{r.error_code ?? '—'}</td>
+                  <td>
+                    {r.error_code ?? '—'}
+                    {r.needs_reconcile && r.status === 'committed' ? <div className="muted small">결과 미기록 — 대사 전 재호출 안 함</div> : null}
+                  </td>
                   {isOwner && (
                     <td>
-                      {r.status === 'uncertain' && !r.reconciled_at ? (
+                      {r.needs_reconcile ?? (r.status === 'uncertain' && !r.reconciled_at) ? (
                         <button className="btn btn-sm" onClick={() => reconcile(r.id)}>
                           실제 금액 확정
                         </button>

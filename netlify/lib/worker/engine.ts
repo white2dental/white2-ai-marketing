@@ -3,9 +3,16 @@
  *
  * 한 번의 실행(tick):
  *   1. svc_worker_begin_tick  — 비상 정지·스위치·모드 확인, 동시 실행 1개 보장(펜싱 토큰 = tick_id)
- *   2. 실행: 각 에이전트 inbox → (실제 모드) 모델·키·예산 사전 확인 → claim → 공급사 호출 → 정산 → submit_result(review)
- *   3. 자동 검수: 다른 에이전트의 결과(to_review)를 검수 → submit_review (불합격 시 2-A 규칙대로 재작업/보류)
+ *   2. 실행: 각 에이전트 inbox → (실제 모드) 예약 → claim → dispatch(호출 직전 1회 기록) → 공급사 호출 → 정산
+ *      → submit_result(review) + 예약 ack (결과 기록과 같은 트랜잭션)
+ *   3. 자동 검수: 다른 에이전트의 결과(to_review)를 검수 → submit_review + ack (불합격 시 2-A 규칙대로 재작업/보류)
  *   4. svc_worker_end_tick
+ *
+ * 중복 과금 방지(실제 모드):
+ *   - 호출 키는 서버가 작업·시도·결과버전으로 만든다(tick 과 무관). 시도당 실행 1회, 결과당 검수 max_review_calls 회
+ *   - 예약은 호출 허가가 아니다. svc_budget_dispatch 가 호출 직전에 1회만 성공하며 비상 정지·모드·모델·가격·한도를 재확인
+ *   - 호출 중·과금 불확실·결과 미기록(ack 없음) 호출이 있는 작업은 관리자 대사 전까지 자동 호출하지 않는다
+ * 실행 시간: 경과 시간 기준 deadline. 남은 시간이 호출 1회 + 기록 여유보다 짧으면 호출하지 않고 다음 tick 으로 미룬다.
  *
  * 모든 작업 상태 변경은 에이전트 토큰 게이트웨이(svc_agent_call)를 거친다 → 서버가 검증한 에이전트 신원으로만 기록.
  * 관리자 승인이 필요한 작업은 검수를 통과해도 awaiting_approval 에서 멈춘다(완료·발행 없음).
@@ -42,12 +49,23 @@ export interface EngineDeps {
   /** 실제 모드용 공급사 생성. 키가 없으면 null (→ "연결 미설정") */
   providerFor: (platform: string) => Provider | null;
   executorRef?: string;
+  /** 시계(테스트 주입용). 기본 Date.now */
+  now?: () => number;
 }
 
 export interface TickOptions {
   trigger: 'manual' | 'scheduled' | 'test';
   requestedBy?: string | null;
+  /** 이 tick 에 허용된 총 실행 시간(ms). 동기 서버 함수는 제한(60초)보다 작게: 기본 50초 */
+  budgetMs?: number;
 }
+
+/** 동기 서버 함수용 기본 실행 시간 예산 */
+export const SYNC_TICK_BUDGET_MS = 50_000;
+/** 호출 후 정산·결과 기록에 남겨 둘 여유 */
+export const RECORD_RESERVE_MS = 5_000;
+/** 이보다 짧은 호출 시간이 남으면 호출하지 않는다 */
+export const MIN_CALL_MS = 5_000;
 
 export interface WorkerConfig {
   enabled: boolean;
@@ -58,6 +76,7 @@ export interface WorkerConfig {
   auto_review: boolean;
   call_timeout_seconds: number;
   max_output_tokens: number;
+  max_review_calls?: number;
 }
 
 export interface TickEvent {
@@ -76,6 +95,8 @@ export interface TickReport {
   mode?: 'mock' | 'live';
   status?: 'completed' | 'failed' | 'aborted';
   events: TickEvent[];
+  /** 남은 시간 부족으로 호출을 다음 실행으로 미뤘는지 */
+  deadline_hit?: boolean;
 }
 
 interface GatewayResponse<T> {
@@ -168,6 +189,13 @@ export function mockReview(d: TaskDetail): { score: number; passed: boolean; com
 
 class TickAborted extends Error {}
 
+const UNRESOLVED = new Set(['CALL_IN_FLIGHT', 'BILLING_UNCERTAIN', 'RESULT_NOT_RECORDED']);
+function denyDetail(code: string): string {
+  if (UNRESOLVED.has(code)) return `${code} — 이전 호출의 과금·결과가 확인되지 않아 관리자 대사 전까지 자동 호출하지 않음`;
+  if (code === 'REVIEW_CALL_LIMIT') return `${code} — 이 결과에 대한 자동 검수 호출 한도 도달, 수동 검수 필요`;
+  return code;
+}
+
 export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<TickReport> {
   const { rpc } = deps;
   const events: TickEvent[] = [];
@@ -205,76 +233,103 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
     }
   };
 
+  const now = deps.now ?? Date.now;
+  const deadline = now() + (opts.budgetMs ?? SYNC_TICK_BUDGET_MS);
+  let deadlineHit = false;
+  /** 지금 호출하면 허용되는 호출 시간(ms). 호출 1회 + 기록 여유가 남지 않으면 null */
+  const callWindow = (): number | null => {
+    const remaining = deadline - now() - RECORD_RESERVE_MS;
+    const ms = Math.min(cfg.call_timeout_seconds * 1000, remaining);
+    if (ms < MIN_CALL_MS) {
+      deadlineHit = true;
+      return null;
+    }
+    return ms;
+  };
+
   const modelCache = new Map<string, ModelInfo>();
   const modelFor = async (code: string) => {
     if (!modelCache.has(code)) modelCache.set(code, await rpc.call<ModelInfo>('svc_worker_model', { p_agent: code }));
     return modelCache.get(code)!;
   };
 
-  const req = (system: string, prompt: string, model = 'mock') => ({
+  const req = (system: string, prompt: string, model = 'mock', timeoutMs = cfg.call_timeout_seconds * 1000) => ({
     model,
     system,
     prompt,
     maxOutputTokens: cfg.max_output_tokens,
-    timeoutMs: cfg.call_timeout_seconds * 1000,
+    timeoutMs,
   });
 
-  /** 실제 모드 1단계: 모델·키 확인 + 예산 예약 (작업 점유 전에 수행 → 거절되어도 시도 횟수 소모 없음) */
+  type Reserved = { reservationId: string; model: string; platform: string; provider: Provider };
+  /** 실제 모드 1단계: 모델·키 확인 + 예산 예약 (작업 점유 전 → 거절되어도 시도 횟수 소모 없음). 예약 ≠ 호출 허가 */
   const reserve = async (
     agent: AgentCredential,
     purpose: 'execute' | 'review',
     taskId: string,
-    requestKey: string,
     system: string,
     prompt: string,
-  ): Promise<{ ok: true; reservationId: string; model: string; platform: string; provider: Provider } | { ok: false; code: string; kind: 'config' | 'budget' }> => {
+  ): Promise<({ ok: true } & Reserved) | { ok: false; code: string; kind: 'config' | 'budget' }> => {
     const model = await modelFor(agent.code);
     if (!model.ok || !model.model || !model.platform) return { ok: false, code: model.error ?? 'MODEL_NOT_CONFIGURED', kind: 'config' };
     const provider = deps.providerFor(model.platform);
     if (!provider) return { ok: false, code: 'PROVIDER_KEY_NOT_CONFIGURED', kind: 'config' };
-    const r = await rpc.call<{ ok: boolean; reservation_id?: string; status?: string; error?: string }>('svc_budget_reserve', {
-      p_request_key: requestKey,
+    const r = await rpc.call<{ ok: boolean; reservation_id?: string; error?: string }>('svc_budget_reserve', {
       p_tick_id: tickId,
       p_agent: agent.code,
       p_task_id: taskId,
-      p_run_id: null,
       p_purpose: purpose,
       p_max_input_tokens: estimateInputTokens(system, prompt),
       p_max_output_tokens: cfg.max_output_tokens,
     });
-    // 멱등 키가 이미 정산된 예약을 가리키면(ok=false, status) 다시 호출하지 않는다 → 중복 과금 방지
-    if (!r.ok || !r.reservation_id) return { ok: false, code: r.error ?? `RESERVATION_${(r.status ?? 'DENIED').toUpperCase()}`, kind: 'budget' };
+    if (!r.ok || !r.reservation_id) return { ok: false, code: r.error ?? 'RESERVATION_DENIED', kind: 'budget' };
     return { ok: true, reservationId: r.reservation_id, model: model.model, platform: model.platform, provider };
   };
 
-  const settle = (reservationId: string, outcome: 'committed' | 'released' | 'uncertain', runId: string | null,
-                  result?: ProviderResult, code?: string) =>
-    rpc.call<{ actual_krw?: number | null }>('svc_budget_settle', {
+  /** 실제 모드 2단계: 호출 직전 원자적 기록. 비상 정지·펜싱 실패는 tick 중단 */
+  const dispatch = async (reservationId: string, runId: string | null, windowMs: number) => {
+    try {
+      return await rpc.call<{ ok: boolean; error?: string }>('svc_budget_dispatch', {
+        p_reservation_id: reservationId,
+        p_tick_id: tickId,
+        p_run_id: runId,
+        p_call_timeout_seconds: Math.ceil(windowMs / 1000),
+      });
+    } catch (e) {
+      throw new TickAborted(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const settle = (reservationId: string, outcome: 'committed' | 'released' | 'uncertain', result?: ProviderResult, code?: string) => {
+    const usage = result ? (result.ok ? result.usage : result.usage) : undefined;
+    return rpc.call<{ actual_krw?: number | null; status?: string }>('svc_budget_settle', {
       p_reservation_id: reservationId,
+      p_tick_id: tickId,
       p_outcome: outcome,
-      p_input_tokens: result && (result.ok || result.usage) ? (result.ok ? result.usage : result.usage!).inputTokens : null,
-      p_output_tokens: result && (result.ok || result.usage) ? (result.ok ? result.usage : result.usage!).outputTokens : null,
+      p_input_tokens: usage ? usage.inputTokens : null,
+      p_output_tokens: usage ? usage.outputTokens : null,
       p_provider_request_id: result?.requestId ?? null,
       p_error_code: code ?? (result && !result.ok ? result.code : null),
-      p_run_id: runId,
     });
+  };
 
-  /** 실제 모드 2단계: 공급사 호출 → 결과에 따라 정산 */
-  const invoke = async (
-    res: { reservationId: string; model: string; provider: Provider },
-    runId: string | null,
-    system: string,
-    prompt: string,
-  ): Promise<{ result: ProviderResult; costKrw: number | null }> => {
+  /** 실제 모드 3단계: 공급사 호출(남은 시간 안에서) → 결과에 따라 정산 */
+  const invoke = async (res: Reserved, system: string, prompt: string, windowMs: number)
+    : Promise<{ result: ProviderResult; costKrw: number | null }> => {
     let result: ProviderResult;
     try {
-      result = await res.provider.complete(req(system, prompt, res.model));
+      result = await res.provider.complete(req(system, prompt, res.model, windowMs));
     } catch (e) {
       result = { ok: false, billing: 'uncertain', retryable: false, code: 'ADAPTER_ERROR',
         message: e instanceof Error ? e.message : String(e), httpStatus: null, requestId: null };
     }
     const outcome = result.ok || result.usage ? 'committed' : result.billing === 'not_billed' ? 'released' : 'uncertain';
-    const s = await settle(res.reservationId, outcome, runId, result);
+    const s = await settle(res.reservationId, outcome, result);
+    // 만료 처리로 이미 불확실이 된 경우 등: 서버 상태를 따른다
+    if (result.ok && s.status && s.status !== 'committed') {
+      result = { ok: false, billing: 'uncertain', retryable: false, code: 'SETTLE_STATE_' + s.status.toUpperCase(),
+        message: '정산 시점에 예약이 이미 다른 상태였습니다', httpStatus: null, requestId: result.requestId };
+    }
     return { result, costKrw: s.actual_krw ?? null };
   };
 
@@ -304,16 +359,19 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
         if (executed >= cfg.max_tasks_per_tick) break;
         await keepAlive();
 
-        // 실제 모드: 점유(시도 횟수 소모) 전에 모델·키·예산을 먼저 확인
-        let live: { reservationId: string; model: string; platform: string; provider: Provider } | null = null;
+        // 실제 모드: 점유(시도 횟수 소모) 전에 남은 시간·모델·키·예산을 먼저 확인
+        let live: Reserved | null = null;
         if (mode === 'live') {
+          if (callWindow() === null) {
+            events.push({ kind: 'skipped', agent: agent.code, task_id: t.id, detail: 'DEADLINE — 남은 실행 시간 부족, 다음 실행으로 미룸(호출 없음)' });
+            break;
+          }
           const pre = await gw<TaskDetail>(agent, 'get_task', { task_id: t.id });
           if (!pre.ok || !pre.result) continue;
-          const r = await reserve(agent, 'execute', t.id, `exec:${tickId}:${t.id}:attempt${t.attempt_count + 1}`,
-            SYSTEM_EXECUTE, buildExecutePrompt(pre.result));
+          const r = await reserve(agent, 'execute', t.id, SYSTEM_EXECUTE, buildExecutePrompt(pre.result));
           if (!r.ok) {
             events.push({ kind: 'skipped', agent: agent.code, task_id: t.id,
-              detail: `${r.kind === 'config' ? '연결 미설정' : '예산 차단'}: ${r.code} (점유·호출하지 않음, 과금 없음)` });
+              detail: `${r.kind === 'config' ? '연결 미설정' : '호출 차단'}: ${denyDetail(r.code)} (점유·호출하지 않음)` });
             if (r.kind === 'config') break;
             continue;
           }
@@ -322,7 +380,7 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
 
         const claim = await gw<{ run_id: string; task: TaskDetail }>(agent, 'claim_task', { task_id: t.id, executor_ref: executorRef });
         if (!claim.ok || !claim.result) {
-          if (live) await settle(live.reservationId, 'released', null, undefined, 'CLAIM_FAILED');
+          if (live) await settle(live.reservationId, 'released', undefined, 'CLAIM_FAILED');
           events.push({ kind: 'skipped', agent: agent.code, task_id: t.id, detail: `점유 실패: ${claim.error} ${claim.message ?? ''}`.trim() });
           continue;
         }
@@ -330,16 +388,33 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
         const runId = claim.result.run_id;
         const detail = claim.result.task;
         const prompt = buildExecutePrompt(detail);
-        const { result, costKrw } = live
-          ? await invoke(live, runId, SYSTEM_EXECUTE, prompt)
-          : { result: await mock.complete(req(SYSTEM_EXECUTE, prompt)), costKrw: null };
+        let result: ProviderResult;
+        let costKrw: number | null = null;
+        if (live) {
+          // 호출 직전: 남은 시간 재확인 → dispatch(1회, 서버 재확인) → 호출
+          const windowMs = callWindow();
+          const disp = windowMs === null ? { ok: false, error: 'DEADLINE' } : await dispatch(live.reservationId, runId, windowMs);
+          if (!disp.ok) {
+            if (windowMs === null) await settle(live.reservationId, 'released', undefined, 'DEADLINE');
+            await gw(agent, 'fail_run', { run_id: runId, error_code: disp.error ?? 'DISPATCH_DENIED',
+              error_message: `호출 직전 확인 실패(${disp.error}) — 공급사 호출 없음, 과금 없음`, retryable: true,
+              reservation_id: live.reservationId });
+            events.push({ kind: 'skipped', agent: agent.code, task_id: t.id, detail: `호출 직전 차단: ${disp.error} (호출·과금 없음)` });
+            if (windowMs === null) break;
+            continue;
+          }
+          ({ result, costKrw } = await invoke(live, SYSTEM_EXECUTE, prompt, windowMs!));
+        } else {
+          result = await mock.complete(req(SYSTEM_EXECUTE, prompt));
+        }
         if (!result.ok) {
           const uncertain = result.billing === 'uncertain';
           await gw(agent, 'fail_run', {
             run_id: runId,
             error_code: uncertain ? 'BILLING_UNCERTAIN' : result.code,
-            error_message: `${result.code}: ${result.message}${uncertain ? ' — 과금 여부 불확실: 자동 재시도하지 않습니다. 공급사 사용량 확인 후 관리자가 재시도하십시오.' : ''}`,
+            error_message: `${result.code}: ${result.message}${uncertain ? ' — 과금 여부 불확실: 자동 재시도하지 않습니다. 공급사 사용량 확인(대사) 후 관리자가 재시도하십시오.' : ''}`,
             retryable: !uncertain && result.retryable,
+            ...(live ? { reservation_id: live.reservationId } : {}),
           });
           events.push({ kind: 'failed', agent: agent.code, task_id: t.id, detail: `${result.code} (${result.billing})`, cost_krw: costKrw });
           continue;
@@ -352,6 +427,7 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
           run_id: runId,
           summary,
           next: 'review',
+          ...(live ? { reservation_id: live.reservationId } : {}),
           output: {
             mock: isMock,
             provider: live ? live.platform : 'mock',
@@ -367,7 +443,8 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
         });
         events.push(submit.ok
           ? { kind: 'executed', agent: agent.code, task_id: t.id, detail: isMock ? '모의 결과 제출 → 검수 대기' : '실제 결과 제출 → 검수 대기', cost_krw: costKrw }
-          : { kind: 'error', agent: agent.code, task_id: t.id, detail: `결과 제출 실패: ${submit.error} ${submit.message ?? ''}`.trim() });
+          : { kind: 'error', agent: agent.code, task_id: t.id,
+              detail: `결과 제출 실패: ${submit.error} ${submit.message ?? ''} — ${live ? '과금된 결과가 기록되지 않아 관리자 대사 전 재호출 안 함' : ''}`.trim() });
       }
     }
 
@@ -391,30 +468,45 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
 
           let verdict: { score: number; passed: boolean; comment: string } | null;
           let costKrw: number | null = null;
+          let reservationId: string | null = null;
           if (mode === 'mock') {
             verdict = mockReview(d);
           } else {
-            const key = `review:${tickId}:${d.task.id}:${d.task.updated_at}`;
+            if (callWindow() === null) {
+              events.push({ kind: 'skipped', agent: agent.code, task_id: d.task.id, detail: 'DEADLINE — 검수는 다음 실행으로 미룸(호출 없음)' });
+              break;
+            }
             const prompt = buildReviewPrompt(d);
-            const r = await reserve(agent, 'review', d.task.id, key, SYSTEM_REVIEW, prompt);
+            const r = await reserve(agent, 'review', d.task.id, SYSTEM_REVIEW, prompt);
             if (!r.ok) {
               events.push({ kind: 'skipped', agent: agent.code, task_id: d.task.id,
-                detail: `검수 ${r.kind === 'config' ? '연결 미설정' : '예산 차단'}: ${r.code} (호출하지 않음)` });
+                detail: `검수 ${r.kind === 'config' ? '연결 미설정' : '호출 차단'}: ${denyDetail(r.code)} (호출하지 않음)` });
               if (r.kind === 'config') break;
               continue;
             }
-            const out = await invoke(r, null, SYSTEM_REVIEW, prompt);
+            reservationId = r.reservationId;
+            const windowMs = callWindow();
+            const disp = windowMs === null ? { ok: false, error: 'DEADLINE' } : await dispatch(r.reservationId, null, windowMs);
+            if (!disp.ok) {
+              if (windowMs === null) await settle(r.reservationId, 'released', undefined, 'DEADLINE');
+              events.push({ kind: 'skipped', agent: agent.code, task_id: d.task.id, detail: `검수 호출 직전 차단: ${disp.error} (호출·과금 없음)` });
+              if (windowMs === null) break;
+              continue;
+            }
+            const out = await invoke(r, SYSTEM_REVIEW, prompt, windowMs!);
             costKrw = out.costKrw;
             if (!out.result.ok) {
+              await gw(agent, 'post_message', { task_id: d.task.id, type: 'note', reservation_id: r.reservationId,
+                body: `[자동 검수] 검수 호출 실패(${out.result.code}). 과금 여부가 확인되지 않아 관리자 대사 전까지 자동 재검수하지 않습니다.` });
               events.push({ kind: 'failed', agent: agent.code, task_id: d.task.id,
                 detail: `검수 호출 실패: ${out.result.code} (${out.result.billing})`, cost_krw: costKrw });
               continue;
             }
             verdict = parseReviewVerdict(out.result.text);
             if (!verdict) {
-              // 형식 오류: 검수 결과로 쓰지 않음(상태 유지). 비용은 정산됨
-              await gw(agent, 'post_message', { task_id: d.task.id, type: 'note',
-                body: '[자동 검수] 검수 응답 형식 오류로 검수 결과를 기록하지 않았습니다. 다음 실행에서 다시 검수합니다.' });
+              // 형식 오류: 검수 결과로 쓰지 않음(상태 유지). 비용은 정산·ack. 결과당 검수 호출 한도 안에서만 다음 실행에 재시도
+              await gw(agent, 'post_message', { task_id: d.task.id, type: 'note', reservation_id: r.reservationId,
+                body: '[자동 검수] 검수 응답 형식 오류로 검수 결과를 기록하지 않았습니다. 결과당 자동 검수 호출 한도 안에서 다시 검수합니다.' });
               events.push({ kind: 'error', agent: agent.code, task_id: d.task.id, detail: '검수 응답 형식 오류', cost_krw: costKrw });
               continue;
             }
@@ -426,6 +518,7 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
             passed: verdict.passed,
             comment: verdict.comment,
             criteria: { mode, auto: true, cost_krw: costKrw },
+            ...(reservationId ? { reservation_id: reservationId } : {}),
           });
           events.push(sub.ok
             ? { kind: 'reviewed', agent: agent.code, task_id: d.task.id,
@@ -451,6 +544,7 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
     failed: events.filter((e) => e.kind === 'failed').length,
     skipped: events.filter((e) => e.kind === 'skipped').length,
     errors: events.filter((e) => e.kind === 'error').length,
+    deadline_hit: deadlineHit,
     events: events.slice(0, 50),
   };
   try {
@@ -458,6 +552,6 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
   } catch {
     // 비상 정지로 이미 aborted 된 tick 은 종료 기록이 거부될 수 있음
   }
-  return { started: true, tick_id: tickId, mode, status, events };
+  return { started: true, tick_id: tickId, mode, status, events, deadline_hit: deadlineHit };
 }
 

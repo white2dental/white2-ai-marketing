@@ -11,7 +11,8 @@ export const TICK_STATUS_LABELS: Record<WorkerTick['status'], string> = {
 };
 export const TICK_TRIGGER_LABELS: Record<WorkerTick['trigger'], string> = { manual: '관리자 1회 실행', scheduled: '정기 실행', test: '테스트' };
 export const RESERVATION_STATUS_LABELS: Record<string, string> = {
-  reserved: '예약(호출 중)',
+  reserved: '예약(호출 전)',
+  dispatched: '호출 중',
   committed: '정산 완료',
   released: '해제(과금 없음)',
   uncertain: '과금 불확실',

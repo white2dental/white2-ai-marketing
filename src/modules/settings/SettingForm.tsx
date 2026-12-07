@@ -231,6 +231,7 @@ export function SettingForm({ settingKey, value, onChange, refs }: Props) {
           })}
           <p className="muted small span-2">
             모의 모드는 테스트 작업만 처리하고 비용이 없습니다. 실제 호출은 자동 실행 스위치·예산 한도·모델·API 키가 모두 설정돼야 동작합니다.
+            1회 실행은 최대 50초이며, 남은 시간이 호출 1회보다 짧으면 다음 실행으로 미룹니다. 과금이 불확실하거나 결과가 기록되지 않은 호출이 있는 작업은 관리자 대사 전까지 자동 호출하지 않습니다.
             정기 실행 함수는 관리자 승인 전까지 배포되지 않습니다 <NotConnectedBadge />.
           </p>
         </div>

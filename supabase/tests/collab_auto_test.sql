@@ -270,7 +270,7 @@ declare j jsonb; t uuid;
 begin
   j := public.svc_worker_begin_tick('test');
   t := (j ->> 'tick_id')::uuid;
-  begin perform public.svc_budget_reserve('mock-tick-key-1', t, 'claude-main', current_setting('w2test.real_task')::uuid, null, 'execute', 1000, 500);
+  begin perform public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.real_task')::uuid, 'execute', 1000, 500);
     raise exception 'FAIL reserve on mock tick';
   exception when object_not_in_prerequisite_state then raise notice 'ok: budget reserve requires live tick'; end;
   perform public.svc_worker_end_tick(t, 'completed', '{}');
@@ -293,7 +293,7 @@ begin
   perform set_config('w2test.live_tick', t::text, false);
   j := public.svc_worker_model('claude-main');
   if (j ->> 'error') <> 'MODEL_NOT_CONFIGURED' then raise exception 'FAIL model check: %', j; end if;
-  j := public.svc_budget_reserve('live-key-0001', t, 'claude-main', current_setting('w2test.real_task')::uuid, null, 'execute', 1000, 500);
+  j := public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.real_task')::uuid, 'execute', 1000, 500);
   if (j ->> 'error') <> 'MODEL_NOT_CONFIGURED' then raise exception 'FAIL reserve without model: %', j; end if;
   raise notice 'ok: missing model fails closed';
 end $$;
@@ -307,92 +307,302 @@ end $$;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);
 -- 가짜 단가: 입력 $1 / 출력 $5 per 1M tokens (테스트 전용)
 select public.auto_set_agent_model('claude-main', 'test-model-a', '테스트 모델', 1, 5);
+select public.auto_set_agent_model('gpt-main', 'test-model-g', '테스트 모델 G', 1, 5);
+-- 운영(실제) 작업 B~E: claude 실행, max_attempts 3
+select set_config('w2test.task_b', public.collab_create_task('운영 B', 'test_task', 'b', 'claude-main', 3, false, true, 3) ->> 'task_id', false);
+select set_config('w2test.task_c', public.collab_create_task('운영 C', 'test_task', 'c', 'claude-main', 3, false, true, 3) ->> 'task_id', false);
+select set_config('w2test.task_d', public.collab_create_task('운영 D', 'test_task', 'd', 'claude-main', 3, false, true, 3) ->> 'task_id', false);
+select set_config('w2test.task_e', public.collab_create_task('운영 E', 'test_task', 'e', 'claude-main', 3, false, true, 3) ->> 'task_id', false);
 reset role;
 set role service_role;
 do $$
 declare j jsonb;
 begin
-  j := public.svc_budget_reserve('live-key-0002', current_setting('w2test.live_tick')::uuid, 'claude-main',
-                                 current_setting('w2test.real_task')::uuid, null, 'execute', 1000, 500);
+  j := public.svc_budget_reserve(current_setting('w2test.live_tick')::uuid, 'claude-main',
+                                 current_setting('w2test.real_task')::uuid, 'execute', 1000, 500);
   if (j ->> 'error') <> 'BUDGET_NOT_CONFIGURED' then raise exception 'FAIL reserve without budget: %', j; end if;
   raise notice 'ok: missing budget fails closed';
 end $$;
 reset role;
--- 한도 설정: 환율 1500, 호출당 100원, 작업당 150원, 일 1000원, 월 5000원(anthropic 5000)
+-- 한도 설정: 환율 1500, 호출당 100원, 작업당 150원, 일 1000원, 월 5000원
 update public.system_settings set value = '{"daily_krw":1000,"per_task_krw":150,"per_call_max_krw":100,"usd_krw_rate":1500}'
  where key = 'budget.limits';
 update public.system_settings set value = value || '{"total":5000,"by_platform":{"openai":5000,"anthropic":5000}}'
  where key = 'budget.monthly_krw';
+
+-- 7-1) 서버가 결정하는 영속 키 · 재사용 · 배정 · 호출당 한도 · run 없는 dispatch 거부
 set role service_role;
 do $$
 declare j jsonb; j2 jsonb; t uuid := current_setting('w2test.live_tick')::uuid; task uuid := current_setting('w2test.real_task')::uuid;
 begin
   -- 추정: (10000*1 + 4000*5)/1e6 = 0.03 USD * 1500 = 45원
-  j := public.svc_budget_reserve('live-key-0003', t, 'claude-main', task, null, 'execute', 10000, 4000);
-  if not (j ->> 'ok')::boolean or (j ->> 'estimated_krw')::numeric <> 45 then raise exception 'FAIL reserve: %', j; end if;
-  j2 := public.svc_budget_reserve('live-key-0003', t, 'claude-main', task, null, 'execute', 10000, 4000);
-  if (j2 ->> 'reservation_id') <> (j ->> 'reservation_id') or not (j2 ->> 'idempotent')::boolean then
-    raise exception 'FAIL idempotent reserve';
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000);
+  if not (j ->> 'ok')::boolean or (j ->> 'estimated_krw')::numeric <> 45 or (j ->> 'result_ref') <> 'attempt:1' then
+    raise exception 'FAIL reserve: %', j;
   end if;
-  -- 호출당 한도 초과 (200000 출력 토큰 → 1500원)
-  j2 := public.svc_budget_reserve('live-key-0004', t, 'claude-main', task, null, 'execute', 1000, 200000);
+  if (select request_key from public.budget_reservations where id = (j ->> 'reservation_id')::uuid)
+     <> format('execute:%s:attempt:1:1', task) then raise exception 'FAIL server key'; end if;
+  j2 := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000);
+  if (j2 ->> 'reservation_id') <> (j ->> 'reservation_id') or not (j2 ->> 'reused')::boolean then
+    raise exception 'FAIL reuse active reservation: %', j2;
+  end if;
+  if (public.svc_budget_reserve(t, 'gpt-main', task, 'execute', 10000, 4000) ->> 'error') <> 'NOT_ASSIGNED' then
+    raise exception 'FAIL not assigned';
+  end if;
+  if (public.svc_budget_reserve(t, 'gpt-main', task, 'review', 10000, 4000) ->> 'error') <> 'TASK_NOT_IN_REVIEW' then
+    raise exception 'FAIL review before result';
+  end if;
+  j2 := public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.task_b')::uuid, 'execute', 1000, 200000);
   if (j2 ->> 'error') <> 'PER_CALL_LIMIT' then raise exception 'FAIL per call: %', j2; end if;
-  -- 작업당 한도: 45 + 45 + 45 = 135 ok, 4번째 180 > 150 거부 (미정산 예약도 합산)
-  perform public.svc_budget_reserve('live-key-0005', t, 'claude-main', task, null, 'execute', 10000, 4000);
-  perform public.svc_budget_reserve('live-key-0006', t, 'claude-main', task, null, 'execute', 10000, 4000);
-  j2 := public.svc_budget_reserve('live-key-0007', t, 'claude-main', task, null, 'execute', 10000, 4000);
-  if (j2 ->> 'error') <> 'TASK_LIMIT' then raise exception 'FAIL task limit: %', j2; end if;
-  -- 정산: committed (실제 2000/1000 토큰 → 0.007 USD → 10.5원), 재정산은 멱등
-  j2 := public.svc_budget_settle((j ->> 'reservation_id')::uuid, 'committed', 2000, 1000, 'req_test_1');
-  if (j2 ->> 'actual_krw')::numeric <> 10.5 then raise exception 'FAIL settle: %', j2; end if;
-  if not (public.svc_budget_settle((j ->> 'reservation_id')::uuid, 'released') ->> 'idempotent')::boolean then
-    raise exception 'FAIL settle idempotent';
+  -- 실행 예약은 점유한 run 없이 호출 허가(dispatch) 불가 → 해제
+  j2 := public.svc_budget_dispatch((j ->> 'reservation_id')::uuid, t, null, 25);
+  if (j2 ->> 'error') <> 'RUN_MISMATCH' or (j2 ->> 'status') <> 'released' then raise exception 'FAIL dispatch without run: %', j2; end if;
+  -- 해제(호출 없음)는 호출 횟수에 포함되지 않음 → 같은 결과버전에 새 예약(순번 2)
+  j2 := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000);
+  if not (j2 ->> 'ok')::boolean or (j2 ->> 'call_seq')::int <> 2 then raise exception 'FAIL re-reserve after release: %', j2; end if;
+  perform set_config('w2test.res_a', j2 ->> 'reservation_id', false);
+  raise notice 'ok: server-derived persistent key, reuse, assignment, per-call limit, dispatch needs claimed run';
+end $$;
+
+-- 7-2) dispatch 1회만 · 호출 중 재예약 차단 · 결과 미기록(ack 없음) 차단 · 관리자 대사 후 해제
+do $$
+declare j jsonb; k jsonb; t uuid := current_setting('w2test.live_tick')::uuid; task uuid := current_setting('w2test.real_task')::uuid;
+  res uuid := current_setting('w2test.res_a')::uuid; run uuid;
+begin
+  k := public.svc_agent_call(current_setting('w2test.claude'), 'claim_task',
+         jsonb_build_object('task_id', task, 'via', 'worker_live', 'tick_id', t));
+  if not (k ->> 'ok')::boolean then raise exception 'FAIL live claim: %', k; end if;
+  run := (k -> 'result' ->> 'run_id')::uuid;
+  perform set_config('w2test.run_a', run::text, false);
+  j := public.svc_budget_dispatch(res, t, run, 25);
+  if not (j ->> 'ok')::boolean then raise exception 'FAIL dispatch: %', j; end if;
+  if (public.svc_budget_dispatch(res, t, run, 25) ->> 'error') <> 'NOT_RESERVED' then raise exception 'FAIL double dispatch'; end if;
+  -- 호출 중(정산 전)에는 같은 작업 어떤 예약도 불가
+  update public.work_tasks set lock_expires_at = now() - interval '1 second' where id = task;
+  if (public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000) ->> 'error') <> 'CALL_IN_FLIGHT' then
+    raise exception 'FAIL in-flight guard';
   end if;
-  if (select is_estimated from public.api_usage where id = (j2 ->> 'usage_id')::uuid) then raise exception 'FAIL committed must be actual'; end if;
-  raise notice 'ok: reserve estimate, idempotency, per-call / per-task limits, settle';
+  update public.work_tasks set lock_expires_at = now() + interval '10 minutes' where id = task;
+  -- 정산: committed (실제 2000/1000 토큰 → 0.007 USD → 10.5원), 재정산은 멱등
+  j := public.svc_budget_settle(res, t, 'committed', 2000, 1000, 'req_test_1');
+  if (j ->> 'actual_krw')::numeric <> 10.5 or (j ->> 'over_estimate')::boolean then raise exception 'FAIL settle: %', j; end if;
+  if not (public.svc_budget_settle(res, t, 'released') ->> 'idempotent')::boolean then raise exception 'FAIL settle idempotent'; end if;
+  if (select is_estimated from public.api_usage where id = (j ->> 'usage_id')::uuid) then raise exception 'FAIL committed must be actual'; end if;
+  -- 실제 워커 결과는 예약 연결 필수
+  k := public.svc_agent_call(current_setting('w2test.claude'), 'submit_result',
+         jsonb_build_object('run_id', run, 'summary', 'x', 'next', 'review', 'via', 'worker_live', 'tick_id', t));
+  if (k ->> 'ok')::boolean then raise exception 'FAIL live result without reservation accepted'; end if;
+  -- 결과 기록 실패/워커 중단 상황: 과금됐지만 ack 없음 → 같은 작업 재호출 금지
+  update public.work_tasks set lock_expires_at = now() - interval '1 second' where id = task;
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000);
+  if (j ->> 'error') <> 'RESULT_NOT_RECORDED' then raise exception 'FAIL unacked guard: %', j; end if;
+  raise notice 'ok: one-shot dispatch, in-flight guard, live result needs reservation, unacked commit blocks re-call';
 end $$;
 reset role;
--- 불확실 과금 · 만료 예약 · 일 한도 · 비상 정지 시 예약 거부
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);
+select public.auto_reconcile_reservation(current_setting('w2test.res_a')::uuid, 10.5, '결과 미기록 확인 — 재실행 허용');
+reset role;
 set role service_role;
 do $$
-declare j jsonb; r uuid; t uuid := current_setting('w2test.live_tick')::uuid;
+declare j jsonb; t uuid := current_setting('w2test.live_tick')::uuid; task uuid := current_setting('w2test.real_task')::uuid;
 begin
-  select id into r from public.budget_reservations where request_key = 'live-key-0005';
-  j := public.svc_budget_settle(r, 'uncertain', null, null, null, 'TIMEOUT');
+  -- 대사 후: 다음 시도(attempt:2) 예약 가능. 작업당 한도 150 = 10.5 + 45 ok
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000);
+  if not (j ->> 'ok')::boolean or (j ->> 'result_ref') <> 'attempt:2' then raise exception 'FAIL after reconcile: %', j; end if;
+  -- 미호출 예약 취소(reserved → released)
+  if (public.svc_budget_settle((j ->> 'reservation_id')::uuid, t, 'released', null, null, null, 'CANCELLED') ->> 'status') <> 'released' then
+    raise exception 'FAIL cancel';
+  end if;
+  begin
+    perform public.svc_budget_settle((public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000) ->> 'reservation_id')::uuid,
+                                     t, 'committed', 1, 1);
+    raise exception 'FAIL commit without dispatch';
+  exception when object_not_in_prerequisite_state then raise notice 'ok: commit requires dispatch'; end;
+  raise notice 'ok: reconcile unblocks next attempt';
+end $$;
+update public.work_tasks set status = 'cancelled', lock_expires_at = null where id = current_setting('w2test.real_task')::uuid;
+delete from public.budget_reservations where status = 'reserved' and task_id = current_setting('w2test.real_task')::uuid;
+
+-- 7-3) 정상 흐름(작업 B): 실행 → ack(결과 기록과 같은 트랜잭션) → 상대 검수 · 결과버전별 검수 호출 한도 · 불확실 차단
+do $$
+declare j jsonb; k jsonb; t uuid := current_setting('w2test.live_tick')::uuid; task uuid := current_setting('w2test.task_b')::uuid;
+  res uuid; run uuid;
+begin
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000);
+  res := (j ->> 'reservation_id')::uuid;
+  k := public.svc_agent_call(current_setting('w2test.claude'), 'claim_task', jsonb_build_object('task_id', task, 'via', 'worker_live', 'tick_id', t));
+  run := (k -> 'result' ->> 'run_id')::uuid;
+  perform public.svc_budget_dispatch(res, t, run, 25);
+  perform public.svc_budget_settle(res, t, 'committed', 3000, 1000, 'req_b');
+  -- 다른 실행의 run 으로 ack 시도 → 결과 기록까지 롤백
+  k := public.svc_agent_call(current_setting('w2test.claude'), 'submit_result',
+         jsonb_build_object('run_id', current_setting('w2test.run_a'), 'summary', 'x', 'next', 'review',
+                            'reservation_id', res, 'via', 'worker_live', 'tick_id', t));
+  if (k ->> 'ok')::boolean then raise exception 'FAIL ack with wrong run'; end if;
+  k := public.svc_agent_call(current_setting('w2test.claude'), 'submit_result',
+         jsonb_build_object('run_id', run, 'summary', '실제 결과(테스트)', 'next', 'review',
+                            'reservation_id', res, 'via', 'worker_live', 'tick_id', t));
+  if not (k ->> 'ok')::boolean then raise exception 'FAIL submit with ack: %', k; end if;
+  if (select acked_at from public.budget_reservations where id = res) is null then raise exception 'FAIL ack not recorded'; end if;
+  if (select status from public.work_tasks where id = task) <> 'review' then raise exception 'FAIL task not in review'; end if;
+  perform set_config('w2test.run_b', run::text, false);
+
+  -- 자기 결과 검수 금지, 검수 결과버전 = 결과를 만든 run
+  if (public.svc_budget_reserve(t, 'claude-main', task, 'review', 10000, 4000) ->> 'error') <> 'SELF_REVIEW' then
+    raise exception 'FAIL self review';
+  end if;
+  j := public.svc_budget_reserve(t, 'gpt-main', task, 'review', 10000, 4000);
+  if (j ->> 'result_ref') <> 'run:' || run then raise exception 'FAIL review ref: %', j; end if;
+  res := (j ->> 'reservation_id')::uuid;
+  if (public.svc_budget_dispatch(res, t, run, 25) ->> 'error') <> 'RUN_MISMATCH' then raise exception 'FAIL review dispatch with run'; end if;
+  j := public.svc_budget_reserve(t, 'gpt-main', task, 'review', 10000, 4000);
+  res := (j ->> 'reservation_id')::uuid;
+  if not (public.svc_budget_dispatch(res, t, null, 25) ->> 'ok')::boolean then raise exception 'FAIL review dispatch'; end if;
+  -- 검수 호출 과금 불확실(시간 초과) → 추정액 기록, ack(메모) 후에도 관리자 대사 전 재검수 금지
+  j := public.svc_budget_settle(res, t, 'uncertain', null, null, null, 'TIMEOUT');
   if (j ->> 'actual_krw')::numeric <> 45 then raise exception 'FAIL uncertain at estimate'; end if;
-  if not (select is_estimated from public.api_usage where id = (j ->> 'usage_id')::uuid) then raise exception 'FAIL uncertain estimated'; end if;
-  select id into r from public.budget_reservations where request_key = 'live-key-0006';
-  perform public.svc_budget_settle(r, 'released', null, null, null, 'HTTP_429');
-  if exists (select 1 from public.api_usage where meta ->> 'reservation_id' = r::text) then raise exception 'FAIL released wrote usage'; end if;
-  raise notice 'ok: uncertain counted at estimate, released not billed';
+  k := public.svc_agent_call(current_setting('w2test.gpt'), 'post_message',
+         jsonb_build_object('task_id', task, 'type', 'note', 'body', '[자동 검수] 과금 불확실', 'reservation_id', res,
+                            'via', 'worker_live', 'tick_id', t));
+  if not (k ->> 'ok')::boolean then raise exception 'FAIL note ack: %', k; end if;
+  if (public.svc_budget_reserve(t, 'gpt-main', task, 'review', 10000, 4000) ->> 'error') <> 'BILLING_UNCERTAIN' then
+    raise exception 'FAIL uncertain review guard';
+  end if;
+  perform set_config('w2test.res_unc', res::text, false);
+  raise notice 'ok: atomic ack, self-review blocked, review ref = result run, uncertain review blocks re-call';
 end $$;
 reset role;
--- 다른 작업으로 일 한도 검사: 이미 10.5 + 45 = 55.5원 사용. per_task 를 올리고 일 한도 100 으로 낮춤
-update public.system_settings set value = '{"daily_krw":100,"per_task_krw":1000,"per_call_max_krw":100,"usd_krw_rate":1500}'
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);
+select public.auto_reconcile_reservation(current_setting('w2test.res_unc')::uuid, 0, '공급사 사용량 확인: 과금 없음');
+reset role;
+set role service_role;
+do $$
+declare j jsonb; k jsonb; t uuid := current_setting('w2test.live_tick')::uuid; task uuid := current_setting('w2test.task_b')::uuid; res uuid;
+begin
+  -- 대사 후 같은 결과에 대한 검수 2회째(한도 2): 형식 오류 응답 → 메모로 ack
+  j := public.svc_budget_reserve(t, 'gpt-main', task, 'review', 10000, 4000);
+  if (j ->> 'call_seq')::int <> 3 then raise exception 'FAIL review seq: %', j; end if;  -- 1(해제) 2(불확실) 3
+  res := (j ->> 'reservation_id')::uuid;
+  perform public.svc_budget_dispatch(res, t, null, 25);
+  perform public.svc_budget_settle(res, t, 'committed', 500, 100, 'req_r2');
+  k := public.svc_agent_call(current_setting('w2test.gpt'), 'post_message',
+         jsonb_build_object('task_id', task, 'type', 'note', 'body', '[자동 검수] 형식 오류', 'reservation_id', res,
+                            'via', 'worker_live', 'tick_id', t));
+  if not (k ->> 'ok')::boolean then raise exception 'FAIL note ack 2'; end if;
+  j := public.svc_budget_reserve(t, 'gpt-main', task, 'review', 10000, 4000);
+  if (j ->> 'error') <> 'REVIEW_CALL_LIMIT' then raise exception 'FAIL review call limit: %', j; end if;
+  raise notice 'ok: explicit review call limit per result version';
+end $$;
+
+-- 7-4) 설정 변경 경쟁: 예약 후 가격 변경 / 한도 하향 / 실제 모드 해제 → 호출 직전 거부(해제, 호출 없음)
+do $$
+declare j jsonb; k jsonb; t uuid := current_setting('w2test.live_tick')::uuid; task uuid := current_setting('w2test.task_c')::uuid; res uuid;
+begin
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000);
+  perform set_config('w2test.res_c', j ->> 'reservation_id', false);
+  k := public.svc_agent_call(current_setting('w2test.claude'), 'claim_task', jsonb_build_object('task_id', task, 'via', 'worker_live', 'tick_id', t));
+  perform set_config('w2test.run_c', k -> 'result' ->> 'run_id', false);
+  j := public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.task_d')::uuid, 'execute', 10000, 4000);
+  perform set_config('w2test.res_d', j ->> 'reservation_id', false);
+end $$;
+reset role;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);
+select public.auto_set_agent_model('claude-main', 'test-model-a', '테스트 모델', 2, 5);  -- 입력 단가 변경
+reset role;
+set role service_role;
+do $$
+declare j jsonb; k jsonb; t uuid := current_setting('w2test.live_tick')::uuid;
+begin
+  j := public.svc_budget_dispatch(current_setting('w2test.res_c')::uuid, t, current_setting('w2test.run_c')::uuid, 25);
+  if (j ->> 'error') <> 'PRICING_CHANGED' or (j ->> 'status') <> 'released' then raise exception 'FAIL pricing race: %', j; end if;
+  -- 호출 전 해제도 결과(실패)와 함께 ack
+  k := public.svc_agent_call(current_setting('w2test.claude'), 'fail_run',
+         jsonb_build_object('run_id', current_setting('w2test.run_c'), 'error_code', 'PRICING_CHANGED', 'error_message', 'x',
+                            'retryable', true, 'reservation_id', current_setting('w2test.res_c'), 'via', 'worker_live', 'tick_id', t));
+  if not (k ->> 'ok')::boolean then raise exception 'FAIL fail_run ack: %', k; end if;
+  raise notice 'ok: pricing change between reserve and dispatch blocks the call';
+end $$;
+reset role;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);
+select public.auto_set_agent_model('claude-main', 'test-model-a', '테스트 모델', 1, 5);  -- 원래 단가
+reset role;
+-- 예약(작업 D)은 이전 단가로 만들어졌으므로 다시 예약해야 함. 한도 하향 경쟁 확인
+update public.system_settings set value = '{"daily_krw":50,"per_task_krw":150,"per_call_max_krw":100,"usd_krw_rate":1500}'
  where key = 'budget.limits';
 set role service_role;
 do $$
 declare j jsonb; t uuid := current_setting('w2test.live_tick')::uuid;
 begin
-  j := public.svc_budget_reserve('live-key-0008', t, 'claude-main', current_setting('w2test.real_task')::uuid, null, 'execute', 10000, 4000);
+  j := public.svc_budget_dispatch(current_setting('w2test.res_d')::uuid, t, null, 25);
+  if (j ->> 'status') <> 'released' then raise exception 'FAIL limit race: %', j; end if;
+  j := public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.task_d')::uuid, 'execute', 10000, 4000);
   if (j ->> 'error') <> 'DAILY_LIMIT' then raise exception 'FAIL daily limit: %', j; end if;
-  raise notice 'ok: daily limit';
+  raise notice 'ok: lowered limit re-checked before call, daily limit';
 end $$;
 reset role;
-update public.system_settings set value = '{"daily_krw":1000,"per_task_krw":1000,"per_call_max_krw":100,"usd_krw_rate":1500}'
+update public.system_settings set value = '{"daily_krw":1000,"per_task_krw":150,"per_call_max_krw":100,"usd_krw_rate":1500}'
  where key = 'budget.limits';
--- 만료 예약 → 다음 tick 시작 시 불확실 처리
+set role service_role;
+do $$
+declare j jsonb; t uuid := current_setting('w2test.live_tick')::uuid;
+begin
+  j := public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.task_d')::uuid, 'execute', 10000, 4000);
+  perform set_config('w2test.res_d2', j ->> 'reservation_id', false);
+end $$;
+reset role;
+update public.system_settings set value = value || '{"mode":"mock"}' where key = 'automation.worker';
 set role service_role;
 do $$
 declare j jsonb;
 begin
-  j := public.svc_budget_reserve('live-key-0009', current_setting('w2test.live_tick')::uuid, 'claude-main',
-                                 current_setting('w2test.real_task')::uuid, null, 'review', 10000, 4000);
-  if not (j ->> 'ok')::boolean then raise exception 'FAIL reserve 9: %', j; end if;
-  perform set_config('w2test.res9', j ->> 'reservation_id', false);
+  j := public.svc_budget_dispatch(current_setting('w2test.res_d2')::uuid, current_setting('w2test.live_tick')::uuid, null, 25);
+  if (j ->> 'error') <> 'MODE_CHANGED' then raise exception 'FAIL mode race: %', j; end if;
+  raise notice 'ok: switching off live mode blocks pending calls';
 end $$;
 reset role;
-update public.budget_reservations set expires_at = now() - interval '1 second' where request_key = 'live-key-0009';
+update public.system_settings set value = value || '{"mode":"live"}' where key = 'automation.worker';
+
+-- 7-5) 비상 정지는 호출 직전에도 확인 · 만료 처리: 미호출 예약 = 해제, 호출 후 미정산 = 불확실
+set role service_role;
+do $$
+declare j jsonb; k jsonb; t uuid := current_setting('w2test.live_tick')::uuid; task uuid := current_setting('w2test.task_e')::uuid;
+begin
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000);
+  perform set_config('w2test.res_e', j ->> 'reservation_id', false);
+  k := public.svc_agent_call(current_setting('w2test.claude'), 'claim_task', jsonb_build_object('task_id', task, 'via', 'worker_live', 'tick_id', t));
+  perform set_config('w2test.run_e', k -> 'result' ->> 'run_id', false);
+  j := public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.task_d')::uuid, 'execute', 10000, 4000);
+  perform set_config('w2test.res_d3', j ->> 'reservation_id', false);
+end $$;
+reset role;
+update public.system_settings set value = value || '{"emergency_stop":true}' where key = 'automation.worker';
+set role service_role;
+do $$ begin
+  begin perform public.svc_budget_dispatch(current_setting('w2test.res_d3')::uuid, current_setting('w2test.live_tick')::uuid, null, 25);
+    raise exception 'FAIL dispatch during emergency stop';
+  exception when object_not_in_prerequisite_state then raise notice 'ok: emergency stop re-checked right before call'; end;
+  begin perform public.svc_budget_reserve(current_setting('w2test.live_tick')::uuid, 'claude-main',
+                                          current_setting('w2test.task_e')::uuid, 'execute', 100, 100);
+    raise exception 'FAIL reserve during emergency stop';
+  exception when object_not_in_prerequisite_state then raise notice 'ok: emergency stop blocks reservations'; end;
+end $$;
+reset role;
+update public.system_settings set value = value || '{"emergency_stop":false}' where key = 'automation.worker';
+set role service_role;
+do $$ begin
+  if not (public.svc_budget_dispatch(current_setting('w2test.res_e')::uuid, current_setting('w2test.live_tick')::uuid,
+                                     current_setting('w2test.run_e')::uuid, 25) ->> 'ok')::boolean then
+    raise exception 'FAIL dispatch e';
+  end if;
+end $$;
+reset role;
+-- 워커 중단 시뮬레이션: 호출 후 정산 전 멈춤(E), 예약만 하고 멈춤(D)
+update public.budget_reservations set expires_at = now() - interval '1 second'
+ where id in (current_setting('w2test.res_e')::uuid, current_setting('w2test.res_d3')::uuid);
 update public.worker_ticks set lease_expires_at = now() - interval '1 second' where id = current_setting('w2test.live_tick')::uuid;
 set role service_role;
 do $$
@@ -400,28 +610,32 @@ declare j jsonb;
 begin
   j := public.svc_worker_begin_tick('test');
   if not (j ->> 'started')::boolean then raise exception 'FAIL tick after expiry: %', j; end if;
+  perform set_config('w2test.live_tick2', j ->> 'tick_id', false);
   if (select status from public.worker_ticks where id = current_setting('w2test.live_tick')::uuid) <> 'expired' then
     raise exception 'FAIL stale tick not expired';
   end if;
-  if (select status from public.budget_reservations where id = current_setting('w2test.res9')::uuid) <> 'uncertain' then
-    raise exception 'FAIL expired reservation not uncertain';
+  if (select status from public.budget_reservations where id = current_setting('w2test.res_d3')::uuid) <> 'released'
+     or exists (select 1 from public.api_usage where meta ->> 'reservation_id' = current_setting('w2test.res_d3')) then
+    raise exception 'FAIL expired undispatched reservation must be released without usage';
   end if;
-  -- 만료된 tick 으로는 더 이상 예약 불가 (펜싱)
-  begin perform public.svc_budget_reserve('live-key-0010', current_setting('w2test.live_tick')::uuid, 'claude-main',
-                                          current_setting('w2test.real_task')::uuid, null, 'execute', 100, 100);
+  if (select status from public.budget_reservations where id = current_setting('w2test.res_e')::uuid) <> 'uncertain'
+     or not exists (select 1 from public.api_usage where meta ->> 'reservation_id' = current_setting('w2test.res_e') and is_estimated) then
+    raise exception 'FAIL expired dispatched reservation must be uncertain';
+  end if;
+  -- 이전(만료) tick 의 늦은 정산은 거부되지 않고 멱등 처리(이미 불확실), 새 호출은 막힘
+  if (public.svc_budget_settle(current_setting('w2test.res_e')::uuid, current_setting('w2test.live_tick')::uuid,
+                               'committed', 10, 10) ->> 'status') <> 'uncertain' then raise exception 'FAIL late settle'; end if;
+  update public.work_tasks set lock_expires_at = now() - interval '1 second' where id = current_setting('w2test.task_e')::uuid;
+  if (public.svc_budget_reserve(current_setting('w2test.live_tick2')::uuid, 'claude-main', current_setting('w2test.task_e')::uuid,
+                                'execute', 10000, 4000) ->> 'error') <> 'BILLING_UNCERTAIN' then
+    raise exception 'FAIL crash after dispatch must block re-call';
+  end if;
+  begin perform public.svc_budget_reserve(current_setting('w2test.live_tick')::uuid, 'claude-main',
+                                          current_setting('w2test.task_d')::uuid, 'execute', 100, 100);
     raise exception 'FAIL reserve with expired tick';
   exception when object_not_in_prerequisite_state then raise notice 'ok: expired tick fenced'; end;
-  perform set_config('w2test.live_tick2', j ->> 'tick_id', false);
-  raise notice 'ok: stale tick expired, expired reservation counted as uncertain';
-end $$;
-reset role;
-update public.system_settings set value = value || '{"emergency_stop":true}' where key = 'automation.worker';
-set role service_role;
-do $$ begin
-  begin perform public.svc_budget_reserve('live-key-0011', current_setting('w2test.live_tick2')::uuid, 'claude-main',
-                                          current_setting('w2test.real_task')::uuid, null, 'execute', 100, 100);
-    raise exception 'FAIL reserve during emergency stop';
-  exception when object_not_in_prerequisite_state then raise notice 'ok: emergency stop blocks paid calls'; end;
+  perform set_config('w2test.res9', current_setting('w2test.res_e'), false);
+  raise notice 'ok: crash before dispatch = released, crash after dispatch = uncertain and blocks re-call';
 end $$;
 reset role;
 update public.system_settings set value = value || '{"emergency_stop":false,"enabled":false,"mode":"mock"}' where key = 'automation.worker';
@@ -433,7 +647,8 @@ select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000006
 do $$ begin
   begin perform public.auto_reconcile_reservation(current_setting('w2test.res9')::uuid, 40, 'x'); raise exception 'FAIL admin reconcile';
   exception when insufficient_privilege then raise notice 'ok: only owner reconciles'; end;
-  if (public.auto_get_status() -> 'reservations' ->> 'uncertain')::int <> 2 then raise exception 'FAIL uncertain count'; end if;
+  if (public.auto_get_status() -> 'reservations' ->> 'uncertain')::int <> 1 then raise exception 'FAIL uncertain count'; end if;
+  if (public.auto_get_status() -> 'reservations' ->> 'unresolved')::int <> 1 then raise exception 'FAIL unresolved count'; end if;
 end $$;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);
 select public.auto_reconcile_reservation(current_setting('w2test.res9')::uuid, 40, '공급사 사용량 화면과 대사');
@@ -442,8 +657,11 @@ do $$
 declare s jsonb := public.auto_get_status();
 begin
   if s -> 'tokens' <> 'null'::jsonb then raise exception 'FAIL viewer sees tokens'; end if;
-  if (s -> 'reservations' ->> 'uncertain')::int <> 1 then raise exception 'FAIL reconcile count'; end if;
-  if (s -> 'spend' ->> 'month_krw')::numeric <> 10.5 + 45 + 40 then raise exception 'FAIL month spend: %', s -> 'spend'; end if;
+  if (s -> 'reservations' ->> 'uncertain')::int <> 0 or (s -> 'reservations' ->> 'unresolved')::int <> 0 then
+    raise exception 'FAIL reconcile count';
+  end if;
+  -- 월 지출 = 실행 A 10.5 + 실행 B 12 + 검수 불확실 0(대사) + 검수 2회째 1.5 + 실행 E 불확실 40(대사)
+  if (s -> 'spend' ->> 'month_krw')::numeric <> 10.5 + 12 + 0 + 1.5 + 40 then raise exception 'FAIL month spend: %', s -> 'spend'; end if;
   begin perform public.auto_set_emergency_stop(true, 'viewer'); raise exception 'FAIL viewer stop';
   exception when insufficient_privilege then raise notice 'ok: viewer cannot stop'; end;
 end $$;
@@ -461,9 +679,12 @@ do $$
 declare v integer;
 begin
   select version into v from public.system_settings where key = 'automation.worker';
-  begin perform public.update_setting('automation.worker', '{"enabled":false,"mode":"turbo","emergency_stop":false,"max_tasks_per_tick":1,"max_reviews_per_tick":1,"auto_review":true,"tick_interval_minutes":15,"call_timeout_seconds":45,"max_output_tokens":2000}', v, 't');
+  begin perform public.update_setting('automation.worker', '{"enabled":false,"mode":"turbo","emergency_stop":false,"max_tasks_per_tick":1,"max_reviews_per_tick":1,"auto_review":true,"tick_interval_minutes":15,"call_timeout_seconds":25,"max_output_tokens":2000,"max_review_calls":2}', v, 't');
     raise exception 'FAIL invalid mode accepted';
   exception when invalid_parameter_value then raise notice 'ok: worker mode validated'; end;
+  begin perform public.update_setting('automation.worker', '{"enabled":false,"mode":"mock","emergency_stop":false,"max_tasks_per_tick":1,"max_reviews_per_tick":1,"auto_review":true,"tick_interval_minutes":15,"call_timeout_seconds":600,"max_output_tokens":2000,"max_review_calls":2}', v, 't');
+    raise exception 'FAIL long call timeout accepted';
+  exception when invalid_parameter_value then raise notice 'ok: call timeout capped for synchronous worker'; end;
   select version into v from public.system_settings where key = 'budget.limits';
   begin perform public.update_setting('budget.limits', '{"daily_krw":"1000","per_task_krw":0,"per_call_max_krw":0,"usd_krw_rate":0}', v, 't');
     raise exception 'FAIL invalid budget accepted';
@@ -485,7 +706,8 @@ do $$ begin
   if (select count(distinct action) from public.audit_logs
       where action in ('agent_token.issue', 'agent_token.revoke', 'worker.emergency_stop', 'worker.emergency_resume',
                        'budget.reserve', 'budget.settle', 'budget.reconcile', 'budget.reserve_denied',
-                       'worker.tick_begin', 'agent.model_set')) <> 10 then
+                       'worker.tick_begin', 'agent.model_set', 'budget.dispatch', 'budget.dispatch_denied',
+                       'budget.reservation_expired')) <> 13 then
     raise exception 'FAIL audit coverage';
   end if;
   raise notice 'ok: audit coverage';
@@ -497,8 +719,8 @@ delete from public.api_usage;
 delete from public.agent_api_requests;
 delete from public.worker_ticks;
 delete from public.agent_credentials;
-delete from public.approvals where task_id in (select id from public.work_tasks where title in ('모의 작업', '운영 작업'));
-delete from public.work_tasks where title in ('모의 작업', '운영 작업');
+delete from public.approvals where task_id in (select id from public.work_tasks where title in ('모의 작업', '운영 작업', '운영 B', '운영 C', '운영 D', '운영 E'));
+delete from public.work_tasks where title in ('모의 작업', '운영 작업', '운영 B', '운영 C', '운영 D', '운영 E');
 update public.ai_agents set default_model_id = null, is_enabled = false;
 delete from public.ai_models where model_code like 'test-model-%';
 select 'ALL AUTOMATION TESTS PASSED' as result;

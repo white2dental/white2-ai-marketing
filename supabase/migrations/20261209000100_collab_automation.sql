@@ -90,7 +90,7 @@ insert into public.system_settings (key, category, label_ko, description, value,
 (
   'automation.worker', 'automation', '자동 협업 워커',
   '서버 워커의 실행 모드(모의/실제), 자동 실행 스위치, 비상 정지, 1회 처리량, 자동 검수 여부. 모의 모드는 테스트 작업(is_test)만 처리합니다.',
-  '{"enabled":false,"mode":"mock","emergency_stop":false,"max_tasks_per_tick":1,"max_reviews_per_tick":1,"auto_review":true,"tick_interval_minutes":15,"call_timeout_seconds":45,"max_output_tokens":2000}'::jsonb,
+  '{"enabled":false,"mode":"mock","emergency_stop":false,"max_tasks_per_tick":1,"max_reviews_per_tick":1,"auto_review":true,"tick_interval_minutes":15,"call_timeout_seconds":25,"max_output_tokens":2000,"max_review_calls":2}'::jsonb,
   'owner', true, 'Phase 2-B 워커 함수(svc_worker_*)가 직접 읽어 적용합니다. 예약 실행은 관리자 승인 전까지 배포하지 않습니다.'
 ),
 (
@@ -275,8 +275,13 @@ begin
       raise exception 'invalid value: tick_interval_minutes must be 5~1440' using errcode = '22023';
     end if;
     if jsonb_typeof(p_value -> 'call_timeout_seconds') is distinct from 'number'
-       or (p_value ->> 'call_timeout_seconds')::numeric not between 5 and 600 then
-      raise exception 'invalid value: call_timeout_seconds must be 5~600' using errcode = '22023';
+       or (p_value ->> 'call_timeout_seconds')::numeric not between 5 and 40 then
+      -- 동기 서버 함수 실행 제한 안에서 호출 1회 + 기록이 끝나야 하므로 40초 이하 (docs/AUTOMATION.md)
+      raise exception 'invalid value: call_timeout_seconds must be 5~40' using errcode = '22023';
+    end if;
+    if jsonb_typeof(p_value -> 'max_review_calls') is distinct from 'number'
+       or (p_value ->> 'max_review_calls')::numeric not between 1 and 5 then
+      raise exception 'invalid value: max_review_calls must be 1~5' using errcode = '22023';
     end if;
     if jsonb_typeof(p_value -> 'max_output_tokens') is distinct from 'number'
        or (p_value ->> 'max_output_tokens')::numeric not between 100 and 32000 then
@@ -370,7 +375,9 @@ create index worker_ticks_started_idx on public.worker_ticks (started_at desc);
 -- ---------------------------------------------------------------------
 create table public.budget_reservations (
   id                   uuid primary key default gen_random_uuid(),
-  request_key          text not null unique,           -- 멱등 키 (같은 키 = 같은 예약, 중복 과금 방지)
+  request_key          text not null unique,           -- 서버가 만드는 영속 키: 용도:작업:결과버전:순번 (tick 과 무관)
+  result_ref           text not null,                  -- 결과 버전: 실행 = attempt:N, 검수 = run:<검수 대상 결과의 실행 id>
+  call_seq             integer not null default 1,     -- 같은 결과 버전에 대한 호출 순번 (검수 재시도 한도)
   tick_id              uuid references public.worker_ticks (id) on delete set null,
   task_id              uuid references public.work_tasks (id) on delete set null,
   run_id               uuid references public.task_runs (id) on delete set null,
@@ -382,7 +389,12 @@ create table public.budget_reservations (
   max_output_tokens    integer not null check (max_output_tokens > 0),
   estimated_usd        numeric(12,6) not null,
   estimated_krw        numeric(14,2) not null,
-  status               text not null default 'reserved' check (status in ('reserved', 'committed', 'released', 'uncertain')),
+  pricing_snapshot     jsonb not null,                 -- 예약 시점 모델 가격 (정산은 이 값 사용 → 가격 변경 경쟁 방지)
+  usd_krw_rate         numeric(12,4) not null,         -- 예약 시점 환율
+  -- reserved → dispatched(호출 직전 원자적 기록, 1회만) → committed | released | uncertain
+  -- reserved 상태에서 만료되면 호출이 없었으므로 released, dispatched 상태에서 만료되면 uncertain
+  status               text not null default 'reserved'
+                         check (status in ('reserved', 'dispatched', 'committed', 'released', 'uncertain')),
   actual_input_tokens  integer,
   actual_output_tokens integer,
   actual_usd           numeric(12,6),
@@ -392,13 +404,19 @@ create table public.budget_reservations (
   error_code           text,
   reserved_at          timestamptz not null default now(),
   expires_at           timestamptz not null,
+  dispatched_at        timestamptz,
   settled_at           timestamptz,
+  acked_at             timestamptz,                    -- 호출 결과가 작업에 기록된 시각(결과 제출·실패 기록과 같은 트랜잭션)
+  ack_action           text,
   reconciled_by        uuid references auth.users (id) on delete set null,
   reconciled_at        timestamptz,
   note                 text
 );
 create index budget_reservations_status_idx on public.budget_reservations (status, reserved_at desc);
-create index budget_reservations_task_idx on public.budget_reservations (task_id);
+create index budget_reservations_task_idx on public.budget_reservations (task_id, purpose, result_ref);
+-- 작업당 진행 중(예약·호출 중) 호출은 1개만 → 같은 작업에 대한 동시 호출·중복 예약 차단
+create unique index budget_reservations_one_active on public.budget_reservations (task_id)
+  where status in ('reserved', 'dispatched');
 
 -- 신규 테이블: RLS 켜고 브라우저 직접 접근 권한 없음 (조회는 auto_get_status 로만)
 alter table public.agent_credentials enable row level security;
@@ -491,7 +509,7 @@ as $$
   select (date_trunc(p_kind, now() at time zone 'Asia/Seoul')) at time zone 'Asia/Seoul';
 $$;
 
--- 지출 합계 = 기록된 사용량(api_usage) + 아직 정산되지 않은 예약(reserved)
+-- 지출 합계 = 기록된 사용량(api_usage) + 아직 정산되지 않은 예약(reserved·dispatched)
 --   작업별(p_task): 예약 기준(실행 전 예약은 run 이 없을 수 있음) + 예약과 무관한 수동 기록 사용량
 create or replace function private.auto_spend_krw(p_since timestamptz, p_platform uuid default null, p_task uuid default null)
 returns numeric
@@ -507,11 +525,11 @@ as $$
       ), 0)
       + coalesce((
         select sum(b.estimated_krw) from public.budget_reservations b
-        where b.status = 'reserved' and b.reserved_at >= p_since and (p_platform is null or b.platform_id = p_platform)
+        where b.status in ('reserved', 'dispatched') and b.reserved_at >= p_since and (p_platform is null or b.platform_id = p_platform)
       ), 0)
     else
       coalesce((
-        select sum(case b.status when 'reserved' then b.estimated_krw when 'released' then 0
+        select sum(case when b.status in ('reserved', 'dispatched') then b.estimated_krw when b.status = 'released' then 0
                                  else coalesce(b.actual_krw, b.estimated_krw) end)
         from public.budget_reservations b
         where b.task_id = p_task and b.reserved_at >= p_since and (p_platform is null or b.platform_id = p_platform)
@@ -524,7 +542,9 @@ as $$
     end;
 $$;
 
--- 만료된 예약(워커 비정상 종료) → 불확실 처리: 추정액으로 사용량 기록(보수적), 자동 재시도 없음
+-- 만료된 예약 정리
+--   reserved   + 만료: 호출 직전 기록(dispatched)이 없었으므로 공급사 호출이 없었음 → released (비용 0)
+--   dispatched + 만료: 호출 후 정산 전에 워커가 멈춤 → 과금 여부 불확실 → 추정액으로 uncertain 기록, 관리자 대사 전 재호출 금지
 create or replace function private.auto_expire_reservations()
 returns integer
 language plpgsql
@@ -536,20 +556,90 @@ declare
   v_usage uuid;
   n integer := 0;
 begin
-  for r in select * from public.budget_reservations where status = 'reserved' and expires_at <= now() for update skip locked loop
-    insert into public.api_usage (platform_id, model_id, agent_id, task_run_id, request_count, unit, cost_usd, cost_krw,
-                                  is_estimated, meta)
-    values (r.platform_id, r.model_id, r.agent_id, r.run_id, 1, 'tokens', r.estimated_usd, r.estimated_krw, true,
-            jsonb_build_object('reservation_id', r.id, 'billing_uncertain', true, 'reason', 'RESERVATION_EXPIRED'))
-    returning id into v_usage;
-    update public.budget_reservations
-       set status = 'uncertain', settled_at = now(), usage_id = v_usage, error_code = 'RESERVATION_EXPIRED'
-     where id = r.id;
-    perform private.collab_audit('budget.reservation_expired', 'budget_reservations', r.id::text,
-      jsonb_build_object('estimated_krw', r.estimated_krw));
+  for r in select * from public.budget_reservations
+            where status in ('reserved', 'dispatched') and expires_at <= now() for update skip locked loop
+    if r.status = 'reserved' then
+      update public.budget_reservations
+         set status = 'released', settled_at = now(), error_code = 'EXPIRED_NOT_DISPATCHED'
+       where id = r.id;
+      perform private.collab_audit('budget.reservation_expired', 'budget_reservations', r.id::text,
+        jsonb_build_object('dispatched', false, 'estimated_krw', r.estimated_krw));
+    else
+      insert into public.api_usage (platform_id, model_id, agent_id, task_run_id, request_count, unit, cost_usd, cost_krw,
+                                    is_estimated, meta)
+      values (r.platform_id, r.model_id, r.agent_id, r.run_id, 1, 'tokens', r.estimated_usd, r.estimated_krw, true,
+              jsonb_build_object('reservation_id', r.id, 'billing_uncertain', true, 'reason', 'DISPATCHED_NOT_SETTLED'))
+      returning id into v_usage;
+      update public.budget_reservations
+         set status = 'uncertain', settled_at = now(), usage_id = v_usage, error_code = 'DISPATCHED_NOT_SETTLED',
+             actual_usd = r.estimated_usd, actual_krw = r.estimated_krw
+       where id = r.id;
+      perform private.collab_audit('budget.reservation_expired', 'budget_reservations', r.id::text,
+        jsonb_build_object('dispatched', true, 'estimated_krw', r.estimated_krw));
+    end if;
     n := n + 1;
   end loop;
   return n;
+end;
+$$;
+
+-- 작업의 미해결 호출 확인 → 있으면 같은 작업의 자동 호출을 모두 막는다(관리자 대사 전)
+--   CALL_IN_FLIGHT      : 호출 중(dispatched)
+--   BILLING_UNCERTAIN   : 과금 불확실, 미대사
+--   RESULT_NOT_RECORDED : 과금됐으나 결과가 작업에 기록되지 않음(결과 제출 실패·워커 중단), 미대사
+create or replace function private.auto_task_unresolved(p_task uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when exists (select 1 from public.budget_reservations where task_id = p_task and status = 'dispatched')
+      then 'CALL_IN_FLIGHT'
+    when exists (select 1 from public.budget_reservations
+                  where task_id = p_task and status = 'uncertain' and reconciled_at is null)
+      then 'BILLING_UNCERTAIN'
+    when exists (select 1 from public.budget_reservations
+                  where task_id = p_task and status = 'committed' and acked_at is null and reconciled_at is null)
+      then 'RESULT_NOT_RECORDED'
+  end;
+$$;
+
+-- 한도 검사 (예약 시 + 호출 직전 재검사). p_add_krw 는 아직 합계에 포함되지 않은 금액
+create or replace function private.auto_limit_violation(p_est_krw numeric, p_add_krw numeric, p_platform uuid,
+                                                        p_platform_code text, p_task uuid)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_limits jsonb := private.auto_setting('budget.limits');
+  v_monthly jsonb := private.auto_setting('budget.monthly_krw');
+  v_rate numeric := coalesce((v_limits ->> 'usd_krw_rate')::numeric, 0);
+  v_daily numeric := coalesce((v_limits ->> 'daily_krw')::numeric, 0);
+  v_per_task numeric := coalesce((v_limits ->> 'per_task_krw')::numeric, 0);
+  v_per_call numeric := coalesce((v_limits ->> 'per_call_max_krw')::numeric, 0);
+  v_month_total numeric := coalesce((v_monthly ->> 'total')::numeric, 0);
+  v_platform_limit numeric := coalesce((v_monthly -> 'by_platform' ->> p_platform_code)::numeric, 0);
+begin
+  if v_rate <= 0 or v_daily <= 0 or v_per_task <= 0 or v_per_call <= 0 or v_month_total <= 0 or v_platform_limit <= 0 then
+    return 'BUDGET_NOT_CONFIGURED';
+  end if;
+  if p_est_krw > v_per_call then
+    return 'PER_CALL_LIMIT';
+  elsif private.auto_spend_krw(private.auto_period_start('month')) + p_add_krw > v_month_total then
+    return 'MONTHLY_LIMIT';
+  elsif private.auto_spend_krw(private.auto_period_start('month'), p_platform) + p_add_krw > v_platform_limit then
+    return 'PLATFORM_MONTHLY_LIMIT';
+  elsif private.auto_spend_krw(private.auto_period_start('day')) + p_add_krw > v_daily then
+    return 'DAILY_LIMIT';
+  elsif private.auto_spend_krw('-infinity'::timestamptz, null, p_task) + p_add_krw > v_per_task then
+    return 'TASK_LIMIT';
+  end if;
+  return null;
 end;
 $$;
 
@@ -671,6 +761,29 @@ begin
                                                        (a ->> 'requires_approval')::boolean, a ->> 'idempotency_key',
                                                        coalesce(a -> 'input', '{}'::jsonb), (a ->> 'parent_task_id')::uuid)
     end;
+
+    -- 실제 워커: 결과·검수는 비용 예약과 연결해야 하며, 연결(ack)은 결과 기록과 같은 트랜잭션에서 처리
+    --   ack 되지 않은 과금 호출은 RESULT_NOT_RECORDED 로 남아 관리자 대사 전 같은 작업 재호출을 막는다
+    if v_via = 'worker_live' and p_action in ('submit_result', 'submit_review') and nullif(a ->> 'reservation_id', '') is null then
+      raise exception 'live worker results must reference a budget reservation' using errcode = '22023';
+    end if;
+    if nullif(a ->> 'reservation_id', '') is not null then
+      if v_via is distinct from 'worker_live' or p_action not in ('submit_result', 'fail_run', 'submit_review', 'post_message') then
+        raise exception 'reservation_id is only accepted from the live worker' using errcode = '22023';
+      end if;
+      update public.budget_reservations b
+         set acked_at = now(), ack_action = p_action
+       where b.id = (a ->> 'reservation_id')::uuid
+         and b.agent_id = v_agent.id
+         and b.acked_at is null
+         and b.status in ('committed', 'released', 'uncertain')
+         and (case when p_action in ('submit_result', 'fail_run')
+                   then b.run_id = (a ->> 'run_id')::uuid
+                   else b.task_id = (a ->> 'task_id')::uuid end);
+      if not found then
+        raise exception 'reservation cannot be acknowledged for this action' using errcode = '55000';
+      end if;
+    end if;
     perform set_config('w2.verified_agent', '', true);
   exception when others then
     get stacked diagnostics v_err_code = returned_sqlstate, v_err_msg = message_text;
@@ -830,12 +943,15 @@ end;
 $$;
 
 -- 8-6. 예산 예약 (원자적, 동시 실행 안전). 한도·모델·모드 미설정이면 거부(fail closed)
+--   키는 서버가 작업 상태에서 만든다(호출자·tick 과 무관): 용도:작업:결과버전:순번
+--     실행 결과버전 = attempt:(현재 시도 + 1)   — 시도당 실제 호출 1회
+--     검수 결과버전 = run:(검수 대상 결과를 만든 실행 id) — 결과 1개당 검수 호출 max_review_calls 회까지
+--   같은 작업에 미해결 호출(호출 중·과금 불확실·결과 미기록)이 있으면 관리자 대사 전까지 거부
+--   예약은 호출 허가가 아니다: 실제 호출 직전에 svc_budget_dispatch 로 1회만 전환해야 한다
 create or replace function public.svc_budget_reserve(
-  p_request_key text,
   p_tick_id uuid,
   p_agent text,
   p_task_id uuid,
-  p_run_id uuid,
   p_purpose text,
   p_max_input_tokens integer,
   p_max_output_tokens integer
@@ -846,26 +962,23 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_existing public.budget_reservations;
+  v_cfg jsonb := private.auto_setting('automation.worker');
   v_limits jsonb := private.auto_setting('budget.limits');
-  v_monthly jsonb := private.auto_setting('budget.monthly_krw');
+  v_task public.work_tasks;
+  v_active public.budget_reservations;
   v_agent public.ai_agents;
   v_model public.ai_models;
   v_platform public.ai_platforms;
   v_rate numeric;
   v_est_usd numeric;
   v_est_krw numeric;
-  v_month_total numeric;
-  v_platform_limit numeric;
-  v_daily numeric;
-  v_per_task numeric;
-  v_per_call numeric;
+  v_ref text;
+  v_used integer;
+  v_seq integer;
+  v_max_calls integer;
   v_id uuid;
   v_deny text;
 begin
-  if p_request_key is null or length(p_request_key) not between 8 and 200 then
-    raise exception 'request_key is required (8~200 chars)' using errcode = '22023';
-  end if;
   if p_purpose not in ('execute', 'review') then
     raise exception 'purpose must be execute | review' using errcode = '22023';
   end if;
@@ -875,86 +988,220 @@ begin
 
   -- 모든 예약은 하나의 잠금으로 직렬화 → 동시 작업이 같은 한도를 함께 통과하지 못함
   perform pg_advisory_xact_lock(hashtext('w2.budget'));
-
-  -- 멱등: 같은 키의 예약이 있으면 그대로 반환 (재시도 시 중복 예약·중복 과금 방지)
-  select * into v_existing from public.budget_reservations where request_key = p_request_key;
-  if found then
-    return jsonb_build_object('ok', v_existing.status = 'reserved', 'reservation_id', v_existing.id,
-                              'status', v_existing.status, 'idempotent', true, 'estimated_krw', v_existing.estimated_krw);
-  end if;
-
   perform private.auto_running_tick(p_tick_id, 'live');
+  perform private.auto_expire_reservations();
 
   select * into v_agent from public.ai_agents where code = p_agent;
   if not found then
     raise exception 'unknown agent: %', p_agent using errcode = 'P0002';
   end if;
-  select * into v_platform from public.ai_platforms where id = v_agent.platform_id;
-  select * into v_model from public.ai_models where id = v_agent.default_model_id;
-  if v_model.id is null or not v_model.is_enabled or v_model.platform_id is distinct from v_platform.id
-     or (v_model.pricing ->> 'input_usd') is null or (v_model.pricing ->> 'output_usd') is null then
-    v_deny := 'MODEL_NOT_CONFIGURED';
+  select * into v_task from public.work_tasks where id = p_task_id;
+  if not found then
+    raise exception 'task not found' using errcode = 'P0002';
+  end if;
+  if v_task.is_test then
+    v_deny := 'TEST_TASK';
   end if;
 
-  v_rate := coalesce((v_limits ->> 'usd_krw_rate')::numeric, 0);
-  v_daily := coalesce((v_limits ->> 'daily_krw')::numeric, 0);
-  v_per_task := coalesce((v_limits ->> 'per_task_krw')::numeric, 0);
-  v_per_call := coalesce((v_limits ->> 'per_call_max_krw')::numeric, 0);
-  v_month_total := coalesce((v_monthly ->> 'total')::numeric, 0);
-  v_platform_limit := coalesce((v_monthly -> 'by_platform' ->> v_platform.code)::numeric, 0);
-  if v_deny is null and (v_rate <= 0 or v_daily <= 0 or v_per_task <= 0 or v_per_call <= 0
-                         or v_month_total <= 0 or v_platform_limit <= 0) then
-    v_deny := 'BUDGET_NOT_CONFIGURED';
+  -- 결과 버전 (서버가 결정)
+  if v_deny is null and p_purpose = 'execute' then
+    if not (v_task.status in ('queued', 'assigned')
+            or (v_task.status = 'in_progress' and v_task.lock_expires_at <= now())) then
+      v_deny := 'TASK_NOT_EXECUTABLE';
+    elsif v_task.assigned_agent_id is distinct from v_agent.id then
+      v_deny := 'NOT_ASSIGNED';
+    elsif v_task.attempt_count >= v_task.max_attempts then
+      v_deny := 'ATTEMPTS_EXHAUSTED';
+    else
+      v_ref := 'attempt:' || (v_task.attempt_count + 1);
+      v_max_calls := 1;
+    end if;
+  elsif v_deny is null then
+    if v_task.status <> 'review' then
+      v_deny := 'TASK_NOT_IN_REVIEW';
+    else
+      select 'run:' || r.id into v_ref from public.task_runs r
+       where r.task_id = v_task.id and r.status = 'succeeded' order by r.finished_at desc nulls last limit 1;
+      if v_ref is null then
+        v_deny := 'NO_RESULT';
+      elsif exists (select 1 from public.task_runs r where r.id = substr(v_ref, 5)::uuid and r.agent_id = v_agent.id) then
+        v_deny := 'SELF_REVIEW';
+      end if;
+      v_max_calls := greatest(1, least(5, coalesce((v_cfg ->> 'max_review_calls')::int, 2)));
+    end if;
+  end if;
+
+  -- 미해결 호출이 있으면 같은 작업 자동 호출 금지 (관리자 대사 필요)
+  if v_deny is null then
+    v_deny := private.auto_task_unresolved(v_task.id);
+  end if;
+
+  -- 진행 중 예약: 같은 용도·결과버전·에이전트면 그대로 돌려줌(아직 호출 전, dispatch 는 1회만 가능), 아니면 거부
+  if v_deny is null then
+    select * into v_active from public.budget_reservations where task_id = v_task.id and status = 'reserved';
+    if found then
+      if v_active.purpose = p_purpose and v_active.result_ref = v_ref and v_active.agent_id = v_agent.id then
+        return jsonb_build_object('ok', true, 'reservation_id', v_active.id, 'status', v_active.status, 'reused', true,
+                                  'request_key', v_active.request_key, 'estimated_krw', v_active.estimated_krw);
+      end if;
+      v_deny := 'CALL_IN_PROGRESS';
+    end if;
+  end if;
+
+  -- 결과버전별 호출 횟수 (released = 호출되지 않았거나 과금 없음이 확인된 것만 제외)
+  if v_deny is null then
+    select count(*) filter (where status <> 'released'), count(*) into v_used, v_seq
+      from public.budget_reservations where task_id = v_task.id and purpose = p_purpose and result_ref = v_ref;
+    if v_used >= v_max_calls then
+      v_deny := case p_purpose when 'execute' then 'ALREADY_CALLED' else 'REVIEW_CALL_LIMIT' end;
+    end if;
   end if;
 
   if v_deny is null then
+    select * into v_platform from public.ai_platforms where id = v_agent.platform_id;
+    select * into v_model from public.ai_models where id = v_agent.default_model_id;
+    if v_model.id is null or not v_model.is_enabled or v_model.platform_id is distinct from v_platform.id
+       or (v_model.pricing ->> 'input_usd') is null or (v_model.pricing ->> 'output_usd') is null then
+      v_deny := 'MODEL_NOT_CONFIGURED';
+    end if;
+  end if;
+
+  if v_deny is null then
+    v_rate := coalesce((v_limits ->> 'usd_krw_rate')::numeric, 0);
     v_est_usd := round((p_max_input_tokens * (v_model.pricing ->> 'input_usd')::numeric
                        + p_max_output_tokens * (v_model.pricing ->> 'output_usd')::numeric) / 1000000.0, 6);
     v_est_krw := ceil(v_est_usd * v_rate);
-    if v_est_krw > v_per_call then
-      v_deny := 'PER_CALL_LIMIT';
-    elsif private.auto_spend_krw(private.auto_period_start('month')) + v_est_krw > v_month_total then
-      v_deny := 'MONTHLY_LIMIT';
-    elsif private.auto_spend_krw(private.auto_period_start('month'), v_platform.id) + v_est_krw > v_platform_limit then
-      v_deny := 'PLATFORM_MONTHLY_LIMIT';
-    elsif private.auto_spend_krw(private.auto_period_start('day')) + v_est_krw > v_daily then
-      v_deny := 'DAILY_LIMIT';
-    elsif private.auto_spend_krw('-infinity'::timestamptz, null, p_task_id) + v_est_krw > v_per_task then
-      v_deny := 'TASK_LIMIT';
-    end if;
+    v_deny := private.auto_limit_violation(v_est_krw, v_est_krw, v_platform.id, v_platform.code, v_task.id);
   end if;
 
   if v_deny is not null then
     perform private.collab_audit('budget.reserve_denied', 'work_tasks', p_task_id::text,
-      jsonb_build_object('reason', v_deny, 'agent', p_agent, 'estimated_krw', v_est_krw, 'tick_id', p_tick_id));
-    return jsonb_build_object('ok', false, 'error', v_deny, 'estimated_krw', v_est_krw);
+      jsonb_build_object('reason', v_deny, 'agent', p_agent, 'purpose', p_purpose, 'result_ref', v_ref,
+                         'estimated_krw', v_est_krw, 'tick_id', p_tick_id));
+    return jsonb_build_object('ok', false, 'error', v_deny, 'estimated_krw', v_est_krw, 'result_ref', v_ref);
   end if;
 
-  insert into public.budget_reservations (request_key, tick_id, task_id, run_id, agent_id, platform_id, model_id, purpose,
-                                          max_input_tokens, max_output_tokens, estimated_usd, estimated_krw, expires_at)
-  values (p_request_key, p_tick_id, p_task_id, p_run_id, v_agent.id, v_platform.id, v_model.id, p_purpose,
-          p_max_input_tokens, p_max_output_tokens, v_est_usd, v_est_krw, now() + interval '15 minutes')
+  insert into public.budget_reservations (request_key, result_ref, call_seq, tick_id, task_id, agent_id, platform_id, model_id,
+                                          purpose, max_input_tokens, max_output_tokens, estimated_usd, estimated_krw,
+                                          pricing_snapshot, usd_krw_rate, expires_at)
+  values (format('%s:%s:%s:%s', p_purpose, v_task.id, v_ref, v_seq + 1), v_ref, v_seq + 1, p_tick_id, v_task.id,
+          v_agent.id, v_platform.id, v_model.id, p_purpose, p_max_input_tokens, p_max_output_tokens, v_est_usd, v_est_krw,
+          jsonb_build_object('input_usd', (v_model.pricing ->> 'input_usd')::numeric,
+                             'output_usd', (v_model.pricing ->> 'output_usd')::numeric),
+          v_rate, now() + interval '5 minutes')
   returning id into v_id;
 
   perform private.collab_audit('budget.reserve', 'budget_reservations', v_id::text,
-    jsonb_build_object('task_id', p_task_id, 'agent', p_agent, 'model', v_model.model_code, 'estimated_krw', v_est_krw), v_agent.id);
+    jsonb_build_object('task_id', p_task_id, 'agent', p_agent, 'purpose', p_purpose, 'result_ref', v_ref,
+                       'model', v_model.model_code, 'estimated_krw', v_est_krw), v_agent.id);
   return jsonb_build_object('ok', true, 'reservation_id', v_id, 'status', 'reserved', 'estimated_krw', v_est_krw,
-                            'estimated_usd', v_est_usd, 'model', v_model.model_code, 'platform', v_platform.code);
+                            'estimated_usd', v_est_usd, 'model', v_model.model_code, 'platform', v_platform.code,
+                            'result_ref', v_ref, 'call_seq', v_seq + 1);
 end;
 $$;
 
--- 8-7. 예산 정산
---   committed : 공급사 응답의 실제 토큰으로 비용 계산 → api_usage(is_estimated=false)
---   released  : 호출이 과금되지 않았음이 확실(요청 전 실패, 4xx 인증/한도 오류 등) → 사용량 0
---   uncertain : 시간 초과·응답 손상 등 과금 여부 불명 → 추정액으로 기록(보수적), 자동 재시도 금지
+-- 8-7. 호출 직전 원자적 기록(dispatch). 예약 1건당 1회만 성공한다.
+--   직전 재확인: tick 펜싱·비상 정지, 실제 모드·스위치, 모델·가격·환율 변경 여부, 한도(설정이 낮아졌는지), 실행 run 일치
+--   재확인 실패 → 예약 해제(released, 호출 없음). 성공 → dispatched, 만료 = 호출 제한 시간 + 60초
+create or replace function public.svc_budget_dispatch(
+  p_reservation_id uuid,
+  p_tick_id uuid,
+  p_run_id uuid default null,
+  p_call_timeout_seconds integer default 25
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_cfg jsonb := private.auto_setting('automation.worker');
+  v_limits jsonb := private.auto_setting('budget.limits');
+  r public.budget_reservations;
+  v_agent public.ai_agents;
+  v_model public.ai_models;
+  v_platform public.ai_platforms;
+  v_run public.task_runs;
+  v_deny text;
+begin
+  perform pg_advisory_xact_lock(hashtext('w2.budget'));
+  perform private.auto_running_tick(p_tick_id, 'live');   -- 비상 정지·펜싱: 예외 → 롤백(예약은 만료 후 released)
+
+  select * into r from public.budget_reservations where id = p_reservation_id for update;
+  if not found then
+    raise exception 'reservation not found' using errcode = 'P0002';
+  end if;
+  if r.status <> 'reserved' then
+    return jsonb_build_object('ok', false, 'error', 'NOT_RESERVED', 'status', r.status);
+  end if;
+  if r.expires_at <= now() then
+    v_deny := 'RESERVATION_EXPIRED';
+  elsif v_cfg ->> 'mode' is distinct from 'live' or not coalesce((v_cfg ->> 'enabled')::boolean, false) then
+    v_deny := 'MODE_CHANGED';
+  end if;
+
+  if v_deny is null then
+    select * into v_agent from public.ai_agents where id = r.agent_id;
+    select * into v_model from public.ai_models where id = r.model_id;
+    select * into v_platform from public.ai_platforms where id = r.platform_id;
+    if v_agent.default_model_id is distinct from r.model_id or not v_model.is_enabled or not v_agent.is_enabled then
+      v_deny := 'MODEL_CHANGED';
+    elsif (v_model.pricing ->> 'input_usd')::numeric is distinct from (r.pricing_snapshot ->> 'input_usd')::numeric
+       or (v_model.pricing ->> 'output_usd')::numeric is distinct from (r.pricing_snapshot ->> 'output_usd')::numeric
+       or coalesce((v_limits ->> 'usd_krw_rate')::numeric, 0) is distinct from r.usd_krw_rate then
+      v_deny := 'PRICING_CHANGED';
+    else
+      v_deny := private.auto_limit_violation(r.estimated_krw, 0, r.platform_id, v_platform.code, r.task_id);
+    end if;
+  end if;
+
+  if v_deny is null and r.purpose = 'execute' then
+    select * into v_run from public.task_runs where id = p_run_id;
+    if not found or v_run.task_id is distinct from r.task_id or v_run.agent_id is distinct from r.agent_id
+       or v_run.status <> 'running' or 'attempt:' || v_run.attempt_no is distinct from r.result_ref then
+      v_deny := 'RUN_MISMATCH';
+    end if;
+  elsif v_deny is null and p_run_id is not null then
+    v_deny := 'RUN_MISMATCH';
+  end if;
+  if v_deny is null and private.auto_task_unresolved(r.task_id) is not null then
+    v_deny := private.auto_task_unresolved(r.task_id);
+  end if;
+
+  if v_deny is not null then
+    update public.budget_reservations set status = 'released', settled_at = now(), error_code = v_deny,
+           run_id = coalesce(run_id, p_run_id)
+     where id = r.id;
+    perform private.collab_audit('budget.dispatch_denied', 'budget_reservations', r.id::text,
+      jsonb_build_object('reason', v_deny, 'tick_id', p_tick_id), r.agent_id);
+    return jsonb_build_object('ok', false, 'error', v_deny, 'status', 'released');
+  end if;
+
+  update public.budget_reservations
+     set status = 'dispatched', dispatched_at = now(), tick_id = p_tick_id, run_id = coalesce(p_run_id, run_id),
+         expires_at = now() + make_interval(secs => greatest(5, least(40, coalesce(p_call_timeout_seconds, 25))) + 60)
+   where id = r.id
+  returning * into r;
+  perform private.collab_audit('budget.dispatch', 'budget_reservations', r.id::text,
+    jsonb_build_object('tick_id', p_tick_id, 'run_id', r.run_id, 'purpose', r.purpose, 'result_ref', r.result_ref), r.agent_id);
+  return jsonb_build_object('ok', true, 'reservation_id', r.id, 'status', r.status, 'expires_at', r.expires_at,
+                            'model', v_model.model_code, 'platform', v_platform.code);
+end;
+$$;
+
+-- 8-8. 예산 정산 (예약 시점 가격·환율 사용)
+--   committed : 공급사 응답의 실제 토큰으로 비용 계산 → api_usage(is_estimated=false). dispatched 에서만
+--   released  : 호출하지 않았음(reserved) 또는 과금 없음이 확실한 경우
+--   uncertain : 시간 초과·응답 손상·HTTP 오류 등 과금 여부 불명 → 추정액으로 기록(보수적), 관리자 대사 전 재호출 금지
+--   실제 비용이 추정(예약)보다 크면 over_estimate 로 기록·감사 (이후 한도 계산은 실제 비용 사용)
 create or replace function public.svc_budget_settle(
   p_reservation_id uuid,
+  p_tick_id uuid,
   p_outcome text,
   p_input_tokens integer default null,
   p_output_tokens integer default null,
   p_provider_request_id text default null,
-  p_error_code text default null,
-  p_run_id uuid default null
+  p_error_code text default null
 )
 returns jsonb
 language plpgsql
@@ -964,10 +1211,10 @@ as $$
 declare
   r public.budget_reservations;
   v_model public.ai_models;
-  v_rate numeric := coalesce((private.auto_setting('budget.limits') ->> 'usd_krw_rate')::numeric, 0);
   v_usd numeric;
   v_krw numeric;
   v_usage uuid;
+  v_over boolean := false;
 begin
   if p_outcome not in ('committed', 'released', 'uncertain') then
     raise exception 'outcome must be committed | released | uncertain' using errcode = '22023';
@@ -976,26 +1223,27 @@ begin
   if not found then
     raise exception 'reservation not found' using errcode = 'P0002';
   end if;
-  if r.status <> 'reserved' then
-    -- 멱등: 이미 정산됨
-    return jsonb_build_object('ok', true, 'reservation_id', r.id, 'status', r.status, 'idempotent', true);
+  if r.status in ('committed', 'released', 'uncertain') then
+    -- 멱등: 이미 정산됨 (만료 처리로 uncertain 이 된 경우 포함)
+    return jsonb_build_object('ok', true, 'reservation_id', r.id, 'status', r.status, 'idempotent', true,
+                              'actual_krw', r.actual_krw);
+  end if;
+  if r.status = 'reserved' and p_outcome <> 'released' then
+    raise exception 'reservation was not dispatched; only released is allowed' using errcode = '55000';
+  end if;
+  if r.status = 'dispatched' and r.tick_id is distinct from p_tick_id then
+    raise exception 'reservation was dispatched by another tick' using errcode = '55000';
   end if;
   select * into v_model from public.ai_models where id = r.model_id;
-  -- 실행 전 예약(run 없음)이면 점유 후 생긴 run 을 연결 → 작업 화면의 실행별 비용에 표시
-  if r.run_id is null and p_run_id is not null then
-    if not exists (select 1 from public.task_runs where id = p_run_id and task_id is not distinct from r.task_id) then
-      raise exception 'run does not belong to the reserved task' using errcode = '22023';
-    end if;
-    update public.budget_reservations set run_id = p_run_id where id = r.id returning * into r;
-  end if;
 
   if p_outcome = 'committed' then
     if p_input_tokens is null or p_output_tokens is null or p_input_tokens < 0 or p_output_tokens < 0 then
       raise exception 'committed requires actual token counts' using errcode = '22023';
     end if;
-    v_usd := round((p_input_tokens * (v_model.pricing ->> 'input_usd')::numeric
-                   + p_output_tokens * (v_model.pricing ->> 'output_usd')::numeric) / 1000000.0, 6);
-    v_krw := round(v_usd * v_rate, 2);
+    v_usd := round((p_input_tokens * (r.pricing_snapshot ->> 'input_usd')::numeric
+                   + p_output_tokens * (r.pricing_snapshot ->> 'output_usd')::numeric) / 1000000.0, 6);
+    v_krw := round(v_usd * r.usd_krw_rate, 2);
+    v_over := v_krw > r.estimated_krw;
   elsif p_outcome = 'uncertain' then
     v_usd := r.estimated_usd;
     v_krw := r.estimated_krw;
@@ -1007,8 +1255,9 @@ begin
     values (r.platform_id, r.model_id, r.agent_id, r.run_id, 1, coalesce(p_input_tokens, 0), coalesce(p_output_tokens, 0),
             'tokens', v_usd, v_krw, p_outcome = 'uncertain',
             jsonb_build_object('reservation_id', r.id, 'model_code', v_model.model_code, 'channel', 'worker_live',
-                               'provider_request_id', p_provider_request_id,
-                               'billing_uncertain', p_outcome = 'uncertain', 'error_code', p_error_code))
+                               'purpose', r.purpose, 'provider_request_id', p_provider_request_id,
+                               'billing_uncertain', p_outcome = 'uncertain', 'error_code', p_error_code,
+                               'estimated_krw', r.estimated_krw, 'over_estimate', v_over))
     returning id into v_usage;
   end if;
 
@@ -1019,11 +1268,12 @@ begin
          provider_request_id = left(p_provider_request_id, 200), error_code = left(p_error_code, 100)
    where id = r.id;
 
-  perform private.collab_audit('budget.settle', 'budget_reservations', r.id::text,
+  perform private.collab_audit(case when v_over then 'budget.over_estimate' else 'budget.settle' end,
+    'budget_reservations', r.id::text,
     jsonb_build_object('outcome', p_outcome, 'estimated_krw', r.estimated_krw, 'actual_krw', v_krw,
                        'error_code', p_error_code), r.agent_id);
   return jsonb_build_object('ok', true, 'reservation_id', r.id, 'status', p_outcome, 'actual_krw', v_krw,
-                            'estimated_krw', r.estimated_krw, 'usage_id', v_usage);
+                            'estimated_krw', r.estimated_krw, 'over_estimate', v_over, 'usage_id', v_usage);
 end;
 $$;
 
@@ -1261,13 +1511,20 @@ begin
     'reservations', (
       select jsonb_build_object(
         'reserved', count(*) filter (where status = 'reserved'),
+        'dispatched', count(*) filter (where status = 'dispatched'),
         'committed', count(*) filter (where status = 'committed'),
         'released', count(*) filter (where status = 'released'),
         'uncertain', count(*) filter (where status = 'uncertain' and reconciled_at is null),
+        -- 관리자 대사가 필요해 같은 작업의 자동 호출을 막고 있는 건
+        'unresolved', count(*) filter (where reconciled_at is null and (status = 'uncertain'
+                                        or (status = 'committed' and acked_at is null))),
         'recent', coalesce((
           select jsonb_agg(jsonb_build_object(
             'id', b.id, 'status', b.status, 'purpose', b.purpose, 'task_id', b.task_id, 'agent', a.code,
             'model', m.model_code, 'estimated_krw', b.estimated_krw, 'actual_krw', b.actual_krw,
+            'result_ref', b.result_ref, 'call_seq', b.call_seq, 'acked_at', b.acked_at,
+            'needs_reconcile', b.reconciled_at is null and (b.status = 'uncertain'
+                                 or (b.status = 'committed' and b.acked_at is null)),
             'error_code', b.error_code, 'reserved_at', b.reserved_at, 'reconciled_at', b.reconciled_at)
             order by b.reserved_at desc)
           from (select * from public.budget_reservations order by reserved_at desc limit 20) b

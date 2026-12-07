@@ -102,8 +102,9 @@ export const WORKER_FIELDS = {
   max_tasks_per_tick: { label: '1회 실행당 최대 작업 수', min: 0, max: 5, unit: '건' },
   max_reviews_per_tick: { label: '1회 실행당 최대 검수 수', min: 0, max: 5, unit: '건' },
   tick_interval_minutes: { label: '정기 실행 간격(배포 시)', min: 5, max: 1440, unit: '분' },
-  call_timeout_seconds: { label: 'AI 호출 제한 시간', min: 5, max: 600, unit: '초' },
+  call_timeout_seconds: { label: 'AI 호출 제한 시간 (동기 서버 함수 안에서 1회)', min: 5, max: 40, unit: '초' },
   max_output_tokens: { label: '호출당 최대 출력 토큰', min: 100, max: 32000, unit: '토큰' },
+  max_review_calls: { label: '결과 1건당 자동 검수 호출 한도', min: 1, max: 5, unit: '회' },
 } as const;
 
 export const AGENT_API_FIELDS = {
