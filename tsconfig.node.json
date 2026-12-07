@@ -15,5 +15,5 @@
     "noUnusedParameters": true,
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "netlify/functions/**/*.ts"]
+  "include": ["vite.config.ts", "netlify/functions/**/*.ts", "netlify/lib/**/*.ts"]
 }

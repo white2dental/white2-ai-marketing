@@ -105,8 +105,20 @@ notifications · system_settings ─ setting_history · integration_connections 
 - 브라우저의 `work_tasks / task_messages / approvals` 직접 쓰기 권한 제거 (함수 경유)
 - 함수 목록과 상태 흐름: docs/COLLABORATION.md
 
+## 5-2. Phase 2-B 추가 사항 (`20261209000100_collab_automation.sql`)
+
+- 신규 테이블(모두 RLS, 브라우저 직접 접근 권한 없음 — 함수 경유):
+  `agent_credentials`(토큰 해시·만료·폐기), `agent_api_requests`(에이전트 API 요청 기록),
+  `worker_ticks`(워커 실행 1회 단위·임대·비상 정지, running 1개 유니크 인덱스),
+  `budget_reservations`(비용 사전 예약·정산·불확실, `request_key` 유니크)
+- 설정 3종: `automation.worker`(꺼짐·모의 기본), `automation.agent_api`, `budget.limits`(0 = 미설정 → 실제 호출 차단)
+- 관리자 함수 10개 본체를 `private` 로 이동, `public` 은 invoker 래퍼 (docs/SECURITY.md 6절)
+- 서버 전용 `svc_*` 7개, 관리자 `auto_*` 6개 — 상세: docs/AUTOMATION.md
+- 확인 SQL: `supabase/snippets/check_collab_automation.sql` (12행 모두 true)
+
 ## 6. 테스트
 
 `./scripts/test-db.sh` — 로컬 PostgreSQL 에 Supabase 최소 스텁(`supabase/tests/local_supabase_stub.sql`)을 만들고 마이그레이션 적용 후 `supabase/tests/rls_test.sql` 실행:
 그리고 `supabase/tests/collab_test.sql`(GPT 등록 → Claude 실행 → 결과 → GPT 검수 → 관리자 승인, 중복 실행·자기 검수·미승인·anon 차단, 잠금 만료, 실패/재시도, 반려 반복 보류, 설정 값 검증) 실행:
+그리고 `supabase/tests/collab_auto_test.sql`(토큰 검증·위조·만료·폐기, 분당 제한, 워커 실행 1개·비상 정지, 예산 예약·한도·정산·불확실, 래퍼 권한 유지) 실행. 워커 전체 흐름은 `./scripts/test-worker-e2e.sh`(모의 E2E).
 anon 차단, 미승인/비활성 계정 0건, viewer 읽기 전용, editor 범위, owner 설정 변경·충돌·타입·복원·이력·감사, 대시보드 버킷/기간 검증, 전 테이블 RLS 및 anon 무권한 확인.

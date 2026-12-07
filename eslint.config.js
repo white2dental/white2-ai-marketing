@@ -24,7 +24,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['netlify/functions/**/*.ts', 'scripts/**/*.mjs', 'vite.config.ts'],
+    files: ['netlify/functions/**/*.ts', 'netlify/lib/**/*.ts', 'scripts/**/*.mjs', 'vite.config.ts'],
     languageOptions: { globals: { ...globals.node } },
   },
   {

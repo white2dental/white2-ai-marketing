@@ -30,6 +30,8 @@ export const CHANNEL_LABELS: Record<string, string> = {
   agent_api: 'Supabase 연동(에이전트 함수)',
   admin_ui: '관리자 화면',
   server_worker: '서버 워커',
+  worker_mock: '워커 — 모의(비용 없음)',
+  worker_live: '워커 — 실제 AI 호출',
   github_action: 'GitHub Actions',
   manual: '수동',
 };

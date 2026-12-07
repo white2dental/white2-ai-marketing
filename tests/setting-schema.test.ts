@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diffPaths, getPath, hasTypedEditor, setPath, validateSettingValue } from '../src/modules/settings/settingSchema';
+import { diffPaths, getPath, hasTypedEditor, missingBudgetLimits, setPath, validateSettingValue } from '../src/modules/settings/settingSchema';
 
 // 마이그레이션 기본값과 동일한 값 (모두 통과해야 함)
 const DEFAULTS: Record<string, unknown> = {
@@ -15,6 +15,9 @@ const DEFAULTS: Record<string, unknown> = {
   'notification.policy': { min_severity: 'medium', digest: 'daily', channels: ['dashboard'] },
   'automation.switches': { content_generation: false, quality_review: false, market_monitoring: false, publishing: false, cost_guard: false },
   'collab.policy': { lease_minutes: 60, default_max_attempts: 3, default_requires_approval: true, allow_agent_task_creation: true },
+  'automation.worker': { enabled: false, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 1, max_reviews_per_tick: 1, auto_review: true, tick_interval_minutes: 15, call_timeout_seconds: 45, max_output_tokens: 2000 },
+  'automation.agent_api': { require_verified_identity: false, rate_limit_per_minute: 60, max_token_days: 90 },
+  'budget.limits': { daily_krw: 0, per_task_krw: 0, per_call_max_krw: 0, usd_krw_rate: 0 },
 };
 
 describe('validateSettingValue', () => {
@@ -49,6 +52,22 @@ describe('validateSettingValue', () => {
   });
   it('예산 경고 임계치 범위', () => {
     expect(validateSettingValue('budget.monthly_krw', { total: 0, alert_threshold_pct: 0 })).toBeTruthy();
+  });
+});
+
+describe('Phase 2-B 설정', () => {
+  it('워커 모드·범위', () => {
+    expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), mode: 'turbo' } as never)).toBeTruthy();
+    expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), max_tasks_per_tick: 9 } as never)).toMatch(/0~5/);
+    expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), enabled: 'yes' } as never)).toBeTruthy();
+  });
+  it('에이전트 API 정책 범위', () => {
+    expect(validateSettingValue('automation.agent_api', { require_verified_identity: true, rate_limit_per_minute: 0, max_token_days: 90 })).toBeTruthy();
+  });
+  it('예산 한도: 미설정(0) 항목 표시', () => {
+    expect(missingBudgetLimits(DEFAULTS['budget.limits'] as never)).toEqual(['일 한도', '작업당 한도', '호출 1회 최대', '환율']);
+    expect(missingBudgetLimits({ daily_krw: 1, per_task_krw: 1, per_call_max_krw: 1, usd_krw_rate: 1400 })).toEqual([]);
+    expect(validateSettingValue('budget.limits', { daily_krw: '1', per_task_krw: 0, per_call_max_krw: 0, usd_krw_rate: 0 })).toBeTruthy();
   });
 });
 

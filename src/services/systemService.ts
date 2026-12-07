@@ -5,6 +5,14 @@ export interface ServerStatus {
   checked_at: string;
   /** 값이 아니라 "설정 여부"만 반환됨 */
   server_env: Record<string, boolean>;
+  /** Phase 2-B: 플랫폼·에이전트 단위 연결 여부 (환경변수 이름은 화면 번들에 넣지 않음) */
+  connections?: ServerConnections;
+}
+
+export interface ServerConnections {
+  providers: Record<string, boolean>;
+  worker_tokens: Record<string, boolean>;
+  service_role: boolean;
 }
 
 /**

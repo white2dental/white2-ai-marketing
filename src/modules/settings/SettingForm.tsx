@@ -4,7 +4,12 @@ import { CONTENT_TYPE_LABELS, label } from '../../lib/labels';
 import type { ModelOption, PlatformOption } from '../../services/settingsService';
 import type { Json } from '../../types/settings';
 import {
+  AGENT_API_FIELDS,
   AUTOMATION_LABELS,
+  BUDGET_LIMIT_FIELDS,
+  WORKER_FIELDS,
+  WORKER_MODE_OPTIONS,
+  missingBudgetLimits,
   CHANNEL_OPTIONS,
   COLLAB_FIELDS,
   DIGEST_OPTIONS,
@@ -212,6 +217,53 @@ export function SettingForm({ settingKey, value, onChange, refs }: Props) {
           <Toggle label="GPT·Claude 의 작업 등록 허용" checked={obj.allow_agent_task_creation === true} onChange={(b) => set(['allow_agent_task_creation'], b)} />
         </div>
       );
+
+    case 'automation.worker':
+      return (
+        <div className="form-grid">
+          <SelectField label="실행 모드" options={WORKER_MODE_OPTIONS} value={obj.mode} onChange={(v) => set(['mode'], v)} />
+          <Toggle label="자동 실행 스위치 (실제 호출·정기 실행 허용)" checked={obj.enabled === true} onChange={(b) => set(['enabled'], b)} />
+          <Toggle label="비상 정지" checked={obj.emergency_stop === true} onChange={(b) => set(['emergency_stop'], b)} />
+          <Toggle label="다른 AI 결과 자동 검수" checked={obj.auto_review === true} onChange={(b) => set(['auto_review'], b)} />
+          {(Object.keys(WORKER_FIELDS) as (keyof typeof WORKER_FIELDS)[]).map((k) => {
+            const f = WORKER_FIELDS[k];
+            return <NumberField key={k} label={f.label} unit={f.unit} min={f.min} max={f.max} value={obj[k]} onChange={(n) => set([k], n)} />;
+          })}
+          <p className="muted small span-2">
+            모의 모드는 테스트 작업만 처리하고 비용이 없습니다. 실제 호출은 자동 실행 스위치·예산 한도·모델·API 키가 모두 설정돼야 동작합니다.
+            정기 실행 함수는 관리자 승인 전까지 배포되지 않습니다 <NotConnectedBadge />.
+          </p>
+        </div>
+      );
+
+    case 'automation.agent_api':
+      return (
+        <div className="form-grid">
+          {(Object.keys(AGENT_API_FIELDS) as (keyof typeof AGENT_API_FIELDS)[]).map((k) => {
+            const f = AGENT_API_FIELDS[k];
+            return <NumberField key={k} label={f.label} unit={f.unit} min={f.min} max={f.max} value={obj[k]} onChange={(n) => set([k], n)} />;
+          })}
+          <Toggle label="검증된 신원 강제 (토큰 게이트웨이만 허용)" checked={obj.require_verified_identity === true} onChange={(b) => set(['require_verified_identity'], b)} />
+          <p className="muted small span-2">강제를 켜면 Supabase 연동(MCP) 수동 세션의 agent_* 직접 호출이 차단됩니다. 두 AI 모두 토큰 경로로 옮긴 뒤 켜십시오.</p>
+        </div>
+      );
+
+    case 'budget.limits': {
+      const missing = missingBudgetLimits(value);
+      return (
+        <div className="form-grid">
+          {(Object.keys(BUDGET_LIMIT_FIELDS) as (keyof typeof BUDGET_LIMIT_FIELDS)[]).map((k) => (
+            <MoneyField key={k} label={BUDGET_LIMIT_FIELDS[k]} value={obj[k]} onChange={(n) => set([k], n)} />
+          ))}
+          <NumberField label="환율 (1 USD)" unit="원" min={0} max={100000} value={obj.usd_krw_rate} onChange={(n) => set(['usd_krw_rate'], n)} />
+          <p className="muted small span-2">
+            {missing.length
+              ? `미설정: ${missing.join(', ')} → 실제 유료 호출이 차단됩니다(0 = 미설정). 월 한도는 "월 예산" 설정을 사용합니다.`
+              : '모든 한도가 설정되었습니다. 월 한도는 "월 예산" 설정을 함께 적용합니다.'}
+          </p>
+        </div>
+      );
+    }
 
     default:
       return null;

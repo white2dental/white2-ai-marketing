@@ -72,6 +72,23 @@ Security Advisor 의 "SECURITY DEFINER" 경고는 "함수가 소유자 권한으
 
 최소 권한 변경: `work_tasks`, `task_messages`, `approvals` 의 브라우저 직접 INSERT/UPDATE 권한과 정책을 제거 — 등록·수정은 감사 로그가 남는 함수로만 가능.
 
+### Phase 2-B 갱신 — Advisor 경고 10건 해소 방식 (`20261209000100_collab_automation.sql`)
+
+2-A 에서 DEFINER 로 남긴 관리자 함수 10개(`collab_*` 쓰기 8개, `update_setting`, `restore_setting`)는 Advisor 0029
+("로그인 사용자가 실행 가능한 public SECURITY DEFINER 함수") 경고 대상이었다. **인증·권한 검사는 그대로 두고** 다음과 같이 바꿨다.
+
+- 함수 본체를 `alter function ... set schema private` 로 노출되지 않는 `private` 스키마로 이동 (본문·권한 검사·감사 기록 동일)
+- `public` 에는 같은 이름·인자의 **SECURITY INVOKER** SQL 래퍼만 둔다 → 화면 코드 변경 없음
+- 래퍼는 호출자 권한으로 실행되므로 `auth.uid()`·`collab_require`·`min_role` 검사가 그대로 적용됨 (테스트로 확인: 미승인·비활성·역할 부족 차단 유지)
+- 결과: authenticated 가 실행 가능한 public DEFINER 함수 0개. 확인 SQL `supabase/snippets/check_collab_automation.sql`
+- 경고 제거만을 위한 우회(검사 삭제, RLS 해제, anon 허용 등)는 하지 않았다.
+
+### 에이전트 신원 서버 검증 (Phase 2-B)
+- 에이전트별 전용 토큰 `w2a_…`(256비트 난수). DB 에는 SHA-256 해시만 저장, 원문은 발급 화면에서 1회만 표시. 에이전트당 활성 토큰 최대 2개(교체용), 만료일 필수.
+- 외부 AI 는 `POST /api/agent`(Netlify 함수)로만 호출 → 서버가 `svc_agent_call` 로 토큰 검증 → 허용된 10개 동작만 실행 → 모든 요청을 `agent_api_requests` 에 기록, 에이전트별 분당 호출 제한.
+- 설정 `automation.agent_api.require_verified_identity = true` 로 켜면 검증되지 않은 `agent_*` 직접 호출(MCP 자기 신고)은 거부된다. 기본값은 false(전환 기간). 켜기 전 GPT·Claude 의 호출 경로를 `/api/agent` 로 옮겨야 한다.
+- `svc_*` 함수는 service_role 만 실행. service_role 키는 Netlify 함수 환경변수에만 둔다.
+
 ### Leaked Password Protection
 Supabase Auth 설정(대시보드 → Authentication → Sign In / Providers → Email 의 비밀번호 보안 옵션)에서 켠다. SQL 로는 바꿀 수 없으며, **Pro 플랜 이상에서만 제공**될 수 있다. 사용할 수 없는 플랜이면 강한 비밀번호(16자 이상)·공개 가입 OFF·MFA 로 보완한다.
 

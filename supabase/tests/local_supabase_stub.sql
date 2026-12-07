@@ -13,3 +13,6 @@ $$;
 grant usage on schema auth to anon, authenticated, service_role;
 grant execute on function auth.uid() to anon, authenticated, service_role;
 grant usage on schema public to anon, authenticated, service_role;
+-- Supabase 기본 권한과 동일하게: service_role 은 public 테이블 전체 접근(RLS 우회). Phase 2-B 서버 함수 테스트용
+alter default privileges in schema public grant all on tables to service_role;
+alter default privileges in schema public grant all on sequences to service_role;

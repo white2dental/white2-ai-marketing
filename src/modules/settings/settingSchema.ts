@@ -33,6 +33,9 @@ export const TYPED_SETTING_KEYS = [
   'notification.policy',
   'automation.switches',
   'collab.policy',
+  'automation.worker',
+  'automation.agent_api',
+  'budget.limits',
 ] as const;
 
 export const hasTypedEditor = (key: string) => (TYPED_SETTING_KEYS as readonly string[]).includes(key);
@@ -92,6 +95,32 @@ export const COLLAB_FIELDS = {
   lease_minutes: { label: '실행 잠금 유지 시간', min: 5, max: 1440, unit: '분' },
   default_max_attempts: { label: '기본 최대 시도 횟수', min: 1, max: 10, unit: '회' },
 } as const;
+
+export const WORKER_MODE_OPTIONS: Record<string, string> = { mock: '모의 (테스트 작업만, 비용 없음)', live: '실제 호출 (운영 작업, 유료)' };
+
+export const WORKER_FIELDS = {
+  max_tasks_per_tick: { label: '1회 실행당 최대 작업 수', min: 0, max: 5, unit: '건' },
+  max_reviews_per_tick: { label: '1회 실행당 최대 검수 수', min: 0, max: 5, unit: '건' },
+  tick_interval_minutes: { label: '정기 실행 간격(배포 시)', min: 5, max: 1440, unit: '분' },
+  call_timeout_seconds: { label: 'AI 호출 제한 시간', min: 5, max: 600, unit: '초' },
+  max_output_tokens: { label: '호출당 최대 출력 토큰', min: 100, max: 32000, unit: '토큰' },
+} as const;
+
+export const AGENT_API_FIELDS = {
+  rate_limit_per_minute: { label: '에이전트별 분당 호출 제한', min: 1, max: 600, unit: '회' },
+  max_token_days: { label: '토큰 최대 유효 기간', min: 1, max: 365, unit: '일' },
+} as const;
+
+export const BUDGET_LIMIT_FIELDS = {
+  daily_krw: '일 한도',
+  per_task_krw: '작업당 한도',
+  per_call_max_krw: '호출 1회 최대',
+} as const;
+
+const inRange = (v: Json | undefined, min: number, max: number) => {
+  const n = num(v);
+  return n != null && n >= min && n <= max;
+};
 
 const num = (v: Json | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
@@ -172,9 +201,38 @@ export function validateSettingValue(key: string, value: Json): string | null {
         return '승인 필요 / 에이전트 작업 등록 허용은 켜기/끄기 값이어야 합니다.';
       return null;
     }
+    case 'automation.worker': {
+      for (const k of ['enabled', 'emergency_stop', 'auto_review'] as const)
+        if (typeof value[k] !== 'boolean') return `${k}: 켜기/끄기 값이어야 합니다.`;
+      if (!(String(value.mode) in WORKER_MODE_OPTIONS)) return '실행 모드는 모의 또는 실제 호출입니다.';
+      for (const [k, f] of Object.entries(WORKER_FIELDS))
+        if (!inRange(value[k], f.min, f.max)) return `${f.label}: ${f.min}~${f.max}${f.unit} 입니다.`;
+      return null;
+    }
+    case 'automation.agent_api': {
+      if (typeof value.require_verified_identity !== 'boolean') return '검증된 신원 강제는 켜기/끄기 값이어야 합니다.';
+      for (const [k, f] of Object.entries(AGENT_API_FIELDS))
+        if (!inRange(value[k], f.min, f.max)) return `${f.label}: ${f.min}~${f.max}${f.unit} 입니다.`;
+      return null;
+    }
+    case 'budget.limits': {
+      for (const k of ['daily_krw', 'per_task_krw', 'per_call_max_krw', 'usd_krw_rate'])
+        if (num(value[k]) == null) return `${k}: 숫자를 입력하십시오 (0 = 미설정).`;
+      if ((num(value.usd_krw_rate) ?? 0) > 100000) return '환율 값이 범위를 벗어났습니다.';
+      return null;
+    }
     default:
       return null;
   }
+}
+
+/** budget.limits 에서 미설정(0) 항목 → 실제 호출 차단 사유 */
+export function missingBudgetLimits(value: Json): string[] {
+  if (!isObject(value)) return ['전체'];
+  const out: string[] = [];
+  for (const [k, l] of Object.entries(BUDGET_LIMIT_FIELDS)) if (!(num(value[k]) ?? 0)) out.push(l);
+  if (!(num(value.usd_krw_rate) ?? 0)) out.push('환율');
+  return out;
 }
 
 /** 변경된 최상위·하위 항목 요약 (저장 전 확인용) */

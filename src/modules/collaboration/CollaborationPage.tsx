@@ -64,6 +64,9 @@ export function CollaborationPage() {
           <label className="switch-label">
             <input type="checkbox" checked={includeTest} onChange={(e) => setIncludeTest(e.target.checked)} /> 테스트 작업 포함
           </label>
+          <Link className="btn" to="/collaboration/automation">
+            자동 실행 관리
+          </Link>
           <button className="btn" onClick={reloadAll} disabled={summary.loading || tasks.loading}>
             새로고침
           </button>

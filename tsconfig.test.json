@@ -29,6 +29,7 @@
   "include": [
     "tests",
     "src",
-    "netlify/functions"
+    "netlify/functions",
+    "netlify/lib"
   ]
 }

@@ -15,6 +15,8 @@ const SERVER_ENV_KEYS = [
   'SUPABASE_SERVICE_ROLE_KEY',
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
+  'AGENT_TOKEN_GPT_MAIN',
+  'AGENT_TOKEN_CLAUDE_MAIN',
 ] as const;
 
 const PUBLIC_BUILD_KEYS = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY'] as const;
@@ -68,7 +70,14 @@ export default async (req: Request): Promise<Response> => {
   const server_env: Record<string, boolean> = {};
   for (const k of [...PUBLIC_BUILD_KEYS, ...SERVER_ENV_KEYS]) server_env[k] = isSet(k);
 
-  return json(200, { ok: true, checked_at: new Date().toISOString(), server_env });
+  // Phase 2-B: 화면은 환경변수 이름 없이 플랫폼·에이전트 단위 연결 여부만 사용
+  const connections = {
+    providers: { anthropic: isSet('ANTHROPIC_API_KEY'), openai: isSet('OPENAI_API_KEY') },
+    worker_tokens: { 'gpt-main': isSet('AGENT_TOKEN_GPT_MAIN'), 'claude-main': isSet('AGENT_TOKEN_CLAUDE_MAIN') },
+    service_role: isSet('SUPABASE_SERVICE_ROLE_KEY'),
+  };
+
+  return json(200, { ok: true, checked_at: new Date().toISOString(), server_env, connections });
 };
 
 export const config = { path: '/api/system-status' };

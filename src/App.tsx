@@ -11,6 +11,7 @@ import { MODULES } from './modules/registry';
 
 // 구현된 모듈은 지연 로딩(코드 분할)하여 로그인 화면 번들을 가볍게 유지
 const TaskDetailPage = lazy(() => import('./modules/collaboration/TaskDetailPage').then((m) => ({ default: m.TaskDetailPage })));
+const AutomationPage = lazy(() => import('./modules/collaboration/AutomationPage').then((m) => ({ default: m.AutomationPage })));
 
 const IMPLEMENTED: Record<string, ComponentType> = {
   overview: lazy(() => import('./modules/overview/OverviewPage').then((m) => ({ default: m.OverviewPage }))),
@@ -51,6 +52,14 @@ export default function App() {
                 <Route key={m.id} path={m.path.slice(1)} element={element} />
               );
             })}
+            <Route
+              path="collaboration/automation"
+              element={
+                <Suspense fallback={<div className="loading">불러오는 중…</div>}>
+                  <AutomationPage />
+                </Suspense>
+              }
+            />
             <Route
               path="collaboration/:taskId"
               element={

@@ -317,3 +317,9 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
   .badge { border: 1px solid CanvasText; }
 }
 .page > .panel { margin-bottom: 0; }
+
+/* ---- Automation (Phase 2-B) ---- */
+.compact-list { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+.compact-list li { margin: 0.15rem 0; }
+.token-box { margin: 0.5rem 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.token-box code { word-break: break-all; background: var(--surface, #fff); padding: 0.3rem 0.5rem; border-radius: 4px; user-select: all; }

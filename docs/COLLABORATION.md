@@ -4,6 +4,8 @@
 관리자 화면: `/collaboration` (목록), `/collaboration/:id` (상세)
 테스트: `supabase/tests/collab_test.sql` (`./scripts/test-db.sh` 에서 자동 실행)
 
+> **Phase 2-B (자동 협업 엔진)**: 에이전트 전용 토큰 API, 서버 워커(모의/실제), 자동 교차 검수, 비용 예약은 [AUTOMATION.md](AUTOMATION.md) 참고. 2-A 상태 흐름·함수는 그대로 유지된다.
+
 ## 1. 핵심 원칙
 
 1. **등록 ≠ 실행.** `work_tasks` 에 작업이 들어간 것만으로는 아무 AI 도 실행하지 않는다.
@@ -91,7 +93,11 @@ select public.agent_submit_result('claude-main', '<run_id>', '요약', '{"text":
 2. "공동 작업실 확인" 이라고 지시한다 → AI 가 `agent_inbox` 로 작업을 확인하고, 실행할 때만 `agent_claim_task` 를 호출한다.
 3. 결과·질문·검수는 함수로 기록되고 관리자 화면에 즉시 반영된다.
 
-### 향후 자동 실행 권장안 (도입 시 관리자 승인 필요, 유료)
+### 자동 실행 — Phase 2-B 에서 구현 (기본 꺼짐)
+
+아래 권장안대로 폴링 워커를 구현했다 (`netlify/functions/collab-worker.ts`, 관리자 화면 `/collaboration/automation`). 기본값은 꺼짐·모의 모드이며, 실제 호출·정기 실행은 관리자 승인 후 켠다. 상세: [AUTOMATION.md](AUTOMATION.md)
+
+### (참고) 2-A 당시 권장안
 
 - **폴링 워커 방식 권장**: 예약 실행(GitHub Actions cron 또는 Routines) → 워커가 `agent_inbox` 로 확인 → `agent_claim_task` 로 점유 → 실행. 점유·잠금이 DB 에서 처리되므로 같은 작업이 두 번 실행되지 않는다.
 - 작업 등록마다 즉시 실행(웹훅→fire)은 멱등성이 없어 중복 실행 위험이 있으므로 비권장.
@@ -101,7 +107,7 @@ select public.agent_submit_result('claude-main', '<run_id>', '요약', '{"text":
 
 - Supabase 공식 연동(MCP)은 데이터베이스 소유자(postgres) 권한으로 SQL 을 실행한다. 따라서 **에이전트 신원(`p_agent`)은 자기 신고**이며, 그 연동을 가진 사람/AI 는 함수를 거치지 않고 테이블을 직접 바꿀 수도 있다.
   - 보완: 모든 함수 호출은 `audit_logs` 에 에이전트 코드 + DB 세션 사용자로 기록. 관리자가 언제든 에이전트 참여를 중지 가능.
-  - 권장: ChatGPT 연동을 가능하면 **읽기 전용 모드**로 두고 쓰기는 함수만 사용하도록 프로젝트 지침에 명시. 향후 에이전트별 토큰 기반 Netlify API 로 전환하면 신원이 서버에서 검증된다.
+  - 권장: ChatGPT 연동을 가능하면 **읽기 전용 모드**로 두고 쓰기는 함수만 사용하도록 프로젝트 지침에 명시. Phase 2-B 에서 에이전트별 토큰 API(`POST /api/agent`)를 구현했다. `automation.agent_api.require_verified_identity` 를 켜면 MCP 직접 호출은 거부되고 서버 검증 신원만 허용된다 (AUTOMATION.md).
 - 운영 데이터(실제 환자 정보 등)를 메시지에 넣지 않는다.
 
 ## 8. GPT 프로젝트 지침 예시 (ChatGPT 프로젝트에 붙여넣기)

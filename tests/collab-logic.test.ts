@@ -106,3 +106,64 @@ describe('상태 표시와 오류 변환', () => {
     expect(toDataError({ code: '55000', message: 'x' }).kind).toBe('invalid');
   });
 });
+
+// ---- Phase 2-B 자동화 화면 로직 ----
+import { liveBlockers, nextCheckLabel, usagePct, validateIssueToken, validateModelForm } from '../src/modules/collaboration/automationLogic';
+import type { AutomationStatus } from '../src/types/automation';
+
+const baseStatus = (): AutomationStatus => ({
+  worker: { enabled: false, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 1, max_reviews_per_tick: 1, auto_review: true, tick_interval_minutes: 15, call_timeout_seconds: 45, max_output_tokens: 2000 },
+  agent_api: { require_verified_identity: false, rate_limit_per_minute: 60, max_token_days: 90 },
+  budget_limits: { daily_krw: 0, per_task_krw: 0, per_call_max_krw: 0, usd_krw_rate: 0 },
+  budget_monthly: { total: 0, by_platform: { openai: 0, anthropic: 0 } },
+  scheduled_deployed: false,
+  last_tick: null,
+  next_tick_at: null,
+  recent_ticks: [],
+  spend: { month_krw: 0, day_krw: 0, by_platform: {}, estimated_month_krw: 0 },
+  reservations: { reserved: 0, committed: 0, released: 0, uncertain: 0, recent: [] },
+  agents: [{ code: 'claude-main', name: 'Claude 에이전트', is_enabled: true, status: 'idle', last_heartbeat_at: null, platform: 'anthropic', credential_env_var: 'ANTHROPIC_API_KEY', model: null, model_enabled: null, model_pricing: null, active_tokens: 0, requests_24h: 0, failed_24h: 0 }],
+  tokens: [],
+  recent_failures: [],
+  generated_at: '2026-12-07T00:00:00Z',
+  viewer_is_admin: true,
+});
+
+describe('자동화 화면 로직', () => {
+  it('기본값(미설정)은 실제 호출 차단 사유를 모두 표시 (fail closed)', () => {
+    const b = liveBlockers(baseStatus(), { providers: { anthropic: false }, worker_tokens: { 'claude-main': false }, service_role: true });
+    expect(b).toContain('실행 모드가 모의입니다');
+    expect(b).toContain('자동 실행 스위치 꺼짐');
+    expect(b.some((x) => x.startsWith('예산 미설정'))).toBe(true);
+    expect(b).toContain('Claude 에이전트: 모델 미설정');
+    expect(b.some((x) => x.includes('API 키 연결 미설정'))).toBe(true);
+    expect(b.some((x) => x.includes('워커 토큰 연결 미설정'))).toBe(true);
+  });
+  it('모두 설정되면 차단 사유 없음', () => {
+    const s = baseStatus();
+    s.worker = { ...s.worker, mode: 'live', enabled: true };
+    s.budget_limits = { daily_krw: 1000, per_task_krw: 500, per_call_max_krw: 200, usd_krw_rate: 1400 };
+    s.budget_monthly = { total: 30000, by_platform: { anthropic: 30000 } };
+    s.agents[0] = { ...s.agents[0], model: 'model-x', model_enabled: true };
+    expect(liveBlockers(s, { providers: { anthropic: true }, worker_tokens: { 'claude-main': true }, service_role: true })).toEqual([]);
+    expect(liveBlockers(s, null)).toEqual(['Claude 에이전트: API 키 설정 여부 확인 불가']);
+  });
+  it('다음 점검: 정기 실행 미배포·비상 정지 우선 표시', () => {
+    const s = baseStatus();
+    expect(nextCheckLabel(s, (x) => x)).toContain('미배포');
+    s.worker.emergency_stop = true;
+    expect(nextCheckLabel(s, (x) => x)).toContain('비상 정지');
+  });
+  it('사용률: 한도 미설정이면 null', () => {
+    expect(usagePct(50, 0)).toBeNull();
+    expect(usagePct(50, 200)).toBe(25);
+  });
+  it('토큰·모델 입력 검증', () => {
+    expect(validateIssueToken('', 30, 90)).toBeTruthy();
+    expect(validateIssueToken('워커용', 91, 90)).toBeTruthy();
+    expect(validateIssueToken('워커용', 30, 90)).toBeNull();
+    expect(validateModelForm({ modelCode: 'a b', inputUsd: 1, outputUsd: 1 })).toBeTruthy();
+    expect(validateModelForm({ modelCode: 'model-x', inputUsd: -1, outputUsd: 1 })).toBeTruthy();
+    expect(validateModelForm({ modelCode: 'model-x', inputUsd: 1, outputUsd: 5 })).toBeNull();
+  });
+});

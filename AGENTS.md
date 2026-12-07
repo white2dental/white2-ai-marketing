@@ -54,6 +54,7 @@
 ## 6. GPT ↔ Claude 협업 프로토콜
 
 Phase 2-A 부터 DB 공동 작업 큐(`agent_*` 함수)로 협업한다. 사용법·제약은 **docs/COLLABORATION.md**. 테이블에 직접 쓰지 말고 함수만 사용하며, 실행하지 않은 작업을 실행했다고 기록하지 않는다. 개발 작업 기록은 계속 HANDOFF.md 에 남긴다.
+Phase 2-B 부터는 에이전트 전용 토큰으로 `POST /api/agent` 를 호출하는 경로가 추가되었다(docs/AUTOMATION.md). 토큰 원문을 저장소·메시지·로그에 남기지 않는다.
 
 | 구분 | Phase 1 (현재) | Phase 2 이후 |
 |---|---|---|
