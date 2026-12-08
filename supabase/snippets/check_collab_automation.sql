@@ -1,5 +1,5 @@
 -- Phase 2-B 자동 협업 엔진 적용 확인 (읽기 전용, 데이터 변경 없음)
--- 20261209000100_collab_automation.sql 실행 후 SQL Editor 에서 실행합니다. 모든 행(14행)의 pass = true 여야 합니다.
+-- 20261209000100_collab_automation.sql 실행 후 SQL Editor 에서 실행합니다. 모든 행(16행)의 pass = true 여야 합니다.
 select check_name, pass from (values
   ('신규 테이블 4개 + RLS',
     (select count(*) = 4 from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -48,6 +48,15 @@ select check_name, pass from (values
   ('워커 기본값: 호출 제한 25초(최대 40) · 검수 호출 한도 2',
     (select (value ->> 'call_timeout_seconds')::int <= 40 and (value ->> 'max_review_calls')::int between 1 and 5
        from public.system_settings where key = 'automation.worker')),
+  ('dispatch 는 실제 송신 입력·출력 상한을 받아 예약과 대조 (함수 1개, 인자 6개)',
+    (select count(*) = 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.proname = 'svc_budget_dispatch'
+        and pg_get_function_identity_arguments(p.oid) like '%p_input_tokens integer, p_max_output_tokens integer')),
+  ('텍스트 워커 허용 작업 유형: 문서형만(development 제외) · 헬퍼 비노출',
+    private.auto_worker_task_type_ok('draft_review') and not private.auto_worker_task_type_ok('development')
+    and not private.auto_worker_task_type_ok('develop') and not private.auto_worker_task_type_ok(null)
+    and not has_function_privilege('authenticated', 'private.auto_worker_task_type_ok(text)', 'execute')
+    and not has_function_privilege('service_role', 'private.auto_worker_task_type_ok(text)', 'execute')),
   ('2-A 함수 유지 (agent_* 11개, collab_* 11개)',
     (select count(*) = 11 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'agent\_%')
     and (select count(*) = 11 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'collab\_%')),

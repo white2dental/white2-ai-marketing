@@ -107,49 +107,76 @@ export function classifyHttpError(status: number, body: unknown): { billing: Bil
   return { billing: 'uncertain', code };
 }
 
-async function timedFetch(fetchFn: FetchLike, url: string, init: RequestInit, timeoutMs: number) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    return await fetchFn(url, { ...init, signal: ctrl.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
+const TIMED_OUT = Symbol('timed-out');
 
-async function readJson(res: Response): Promise<unknown> {
-  try {
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
+/**
+ * 공급사 요청 1회: 요청 시작부터 응답 본문 수신·JSON 파싱 완료까지 하나의 AbortController 와
+ * 하나의 절대 deadline(시작 + timeoutMs)을 유지한다.
+ *   - 헤더가 빨리 와도 타이머를 해제하지 않는다. 본문이 지연·정지하면 deadline 에 abort 하고 즉시 반환
+ *   - fetch 구현이 signal 을 본문 스트림에 전달하지 않더라도 deadline 경합(race)으로 반환을 보장
+ *   - 헤더 대기 초과 = TIMEOUT, 본문 대기 초과 = BODY_TIMEOUT. 모두 과금 불확실(공급사가 처리했을 수 있음) → 재호출 차단
+ */
 async function send(
   fetchFn: FetchLike,
   url: string,
   init: RequestInit,
   timeoutMs: number,
   requestIdHeader: string,
-): Promise<{ res: Response; body: unknown; requestId: string | null } | ProviderFailure> {
-  let res: Response;
+): Promise<{ status: number; body: unknown; requestId: string | null } | ProviderFailure> {
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => {
+      ctrl.abort();
+      resolve(TIMED_OUT);
+    }, Math.max(0, timeoutMs));
+  });
+  // 진 쪽 promise 의 늦은 거부는 race 가 처리하므로 미처리 거부가 남지 않는다
+  const withinDeadline = <T>(p: Promise<T>) => Promise.race([p, expired]);
   try {
-    res = await timedFetch(fetchFn, url, init, timeoutMs);
-  } catch (e) {
-    const aborted = e instanceof Error && e.name === 'AbortError';
-    // 요청이 공급사에 도달했는지 알 수 없음 → 과금 불확실
-    return fail('uncertain', aborted ? 'TIMEOUT' : 'NETWORK_ERROR', aborted ? `응답 시간 초과 (${timeoutMs}ms)` : '공급사 연결 실패');
+    let res: Response;
+    try {
+      const r = await withinDeadline(fetchFn(url, { ...init, signal: ctrl.signal }));
+      if (r === TIMED_OUT) return fail('uncertain', 'TIMEOUT', `응답 시간 초과 (${timeoutMs}ms, 헤더 대기)`);
+      res = r;
+    } catch (e) {
+      const aborted = ctrl.signal.aborted || (e instanceof Error && e.name === 'AbortError');
+      // 요청이 공급사에 도달했는지 알 수 없음 → 과금 불확실
+      return fail('uncertain', aborted ? 'TIMEOUT' : 'NETWORK_ERROR', aborted ? `응답 시간 초과 (${timeoutMs}ms, 헤더 대기)` : '공급사 연결 실패');
+    }
+    const requestId = res.headers.get(requestIdHeader);
+
+    let text: string | typeof TIMED_OUT;
+    try {
+      text = await withinDeadline(res.text());
+    } catch {
+      text = ctrl.signal.aborted ? TIMED_OUT : '';
+      if (text !== TIMED_OUT) {
+        return fail('uncertain', 'BODY_READ_ERROR', '응답 본문 수신 중 연결이 끊겼습니다.', res.status, requestId);
+      }
+    }
+    if (text === TIMED_OUT) {
+      // 스트림 정리(이미 abort 로 끊겼으면 무시)
+      res.body?.cancel().catch(() => undefined);
+      return fail('uncertain', 'BODY_TIMEOUT', `응답 본문 수신 시간 초과 (${timeoutMs}ms, HTTP ${res.status} 헤더 수신 후)`, res.status, requestId);
+    }
+    let body: unknown = null;
+    try {
+      body = text ? JSON.parse(text) : null;
+    } catch {
+      body = null;
+    }
+    if (!res.ok) {
+      const c = classifyHttpError(res.status, body);
+      const msg = typeof body === 'object' && body !== null
+        ? String((body as { error?: { message?: unknown } }).error?.message ?? '').slice(0, 300)
+        : '';
+      return fail(c.billing, c.code, `HTTP ${res.status}${msg ? `: ${msg}` : ''}`, res.status, requestId);
+    }
+    return { status: res.status, body, requestId };
+  } finally {
+    clearTimeout(timer);
   }
-  const requestId = res.headers.get(requestIdHeader);
-  const body = await readJson(res);
-  if (!res.ok) {
-    const c = classifyHttpError(res.status, body);
-    const msg = typeof body === 'object' && body !== null
-      ? String((body as { error?: { message?: unknown } }).error?.message ?? '').slice(0, 300)
-      : '';
-    return fail(c.billing, c.code, `HTTP ${res.status}${msg ? `: ${msg}` : ''}`, res.status, requestId);
-  }
-  return { res, body, requestId };
 }
 
 export class AnthropicProvider implements Provider {

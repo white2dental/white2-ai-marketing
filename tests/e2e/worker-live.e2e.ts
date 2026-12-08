@@ -19,9 +19,9 @@ const asUser = (uid: string, q: string) =>
 const one = (q: string) => sql(q);
 
 // ---- 가짜 공급사 전송 ---------------------------------------------------------------
-type Mode = 'ok' | 'http500' | 'hang';
+type Mode = 'ok' | 'http500' | 'hang' | 'stallBody';
 const transport = {
-  anthropic: { mode: 'ok' as Mode, calls: 0 },
+  anthropic: { mode: 'ok' as Mode, calls: 0, lastModel: '' as string, lastMaxTokens: 0 },
   openai: { mode: 'ok' as Mode, calls: 0, verdict: '{"score": 92, "passed": true, "comment": "E2E 가짜 전송 검수 통과"}' },
 };
 const hang = (init: RequestInit) => new Promise<Response>((_, rej) => {
@@ -30,7 +30,15 @@ const hang = (init: RequestInit) => new Promise<Response>((_, rej) => {
 const fakeFetch: FetchLike = async (url, init) => {
   if (url.startsWith('https://api.anthropic.com/')) {
     transport.anthropic.calls++;
+    const sent = JSON.parse(String(init.body)) as { model: string; max_tokens: number };
+    transport.anthropic.lastModel = sent.model;
+    transport.anthropic.lastMaxTokens = sent.max_tokens;
     if (transport.anthropic.mode === 'hang') return hang(init);
+    if (transport.anthropic.mode === 'stallBody') {
+      // 헤더(200)는 즉시, 본문은 첫 조각 뒤 영원히 정지 — abort 신호도 본문에 전달하지 않는 최악의 전송
+      return new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"content":[')); } }),
+        { status: 200, headers: { 'request-id': `req_stall_${transport.anthropic.calls}` } });
+    }
     if (transport.anthropic.mode === 'http500') return new Response('{"error":{"type":"api_error"}}', { status: 500 });
     return new Response(JSON.stringify({
       content: [{ type: 'text', text: 'E2E 가짜 전송 실행 결과' }],
@@ -69,8 +77,8 @@ const isGw = (fn: string, args: Record<string, unknown>, action: string) => fn =
 let agents: AgentCredential[] = [];
 const tick = (budgetMs?: number) => runTick({ rpc, agents, providerFor, executorRef: 'e2e-live' }, { trigger: 'test', budgetMs });
 let seq = 0;
-const newTask = () => asUser(OWNER,
-  `select public.collab_create_task('${PREFIX} ${++seq}', 'draft_review', 'E2E 실제 모드 지시', 'claude-main', 2, false, true, 3) ->> 'task_id';`);
+const newTask = (taskType = 'draft_review') => asUser(OWNER,
+  `select public.collab_create_task('${PREFIX} ${++seq}', '${taskType}', 'E2E 실제 모드 지시', 'claude-main', 2, false, true, 3) ->> 'task_id';`);
 const status = (id: string) => one(`select status from public.work_tasks where id = '${id}'`);
 const res = (id: string) => one(`select coalesce(string_agg(purpose || ':' || status || ':' || (acked_at is not null), ',' order by reserved_at), '')
                                    from public.budget_reservations where task_id = '${id}'`);
@@ -173,8 +181,12 @@ describe.skipIf(!e2eEnabled)('워커 실제 모드 회귀 E2E (가짜 전송, �
 
   it('공급사 응답 이후 정산 전에 워커 중단 → 호출 중(dispatched) → 만료 시 불확실, 대사 전 재호출 없음', async () => {
     const id = newTask();
+    // 공급사 응답 이후 프로세스가 죽은 상황: 정산·결과/실패 기록 등 이후의 모든 서버 기록이 실패
+    let dead = false;
     hook = (fn) => {
-      if (fn === 'svc_budget_settle') throw new Error('simulated worker crash after provider response');
+      if (fn === 'svc_budget_settle') dead = true;
+      // tick 종료 기록만 허용(실제 중단이면 tick 임대 만료로 회수됨 — 다음 테스트가 시작될 수 있게)
+      if (dead && fn !== 'svc_worker_end_tick') throw new Error('simulated worker crash after provider response');
       return undefined;
     };
     const a0 = transport.anthropic.calls;
@@ -244,7 +256,7 @@ describe.skipIf(!e2eEnabled)('워커 실제 모드 회귀 E2E (가짜 전송, �
       p_token: claude.token, p_action: 'claim_task', p_args: { task_id: id, via: 'worker_live', tick_id: t.tick_id } });
     expect(claim.ok).toBe(true);
     const ds = await Promise.all(Array.from({ length: 5 }, () => sqlAsync(callSql('svc_budget_dispatch', {
-      p_reservation_id: rs[0].reservation_id, p_tick_id: t.tick_id, p_run_id: claim.result.run_id, p_call_timeout_seconds: 25,
+      p_reservation_id: rs[0].reservation_id, p_tick_id: t.tick_id, p_run_id: claim.result.run_id, p_call_timeout_seconds: 25, p_input_tokens: 1000, p_max_output_tokens: 500,
     })).then((s) => JSON.parse(s) as { ok: boolean; error?: string })));
     expect(ds.filter((d) => d.ok).length).toBe(1);
     expect(ds.filter((d) => !d.ok).every((d) => d.error === 'NOT_RESERVED')).toBe(true);
@@ -306,6 +318,108 @@ describe.skipIf(!e2eEnabled)('워커 실제 모드 회귀 E2E (가짜 전송, �
     expect(transport.anthropic.calls).toBe(a0);
     asUser(OWNER, `select public.auto_set_emergency_stop(false, 'E2E 해제');`);
     one(`update public.system_settings set value = value || '{"mode":"live","enabled":true}' where key = 'automation.worker'`);
+    cancel(id);
+  });
+
+  // ---- GPT 2차 검수(85점) 회귀 ------------------------------------------------------------
+  it('본문 정지: 헤더는 즉시 오고 본문이 멈춰도 설정한 제한 시간에 끊김 → 과금 불확실, 다음 tick 재호출 없음', async () => {
+    const id = newTask();
+    one(`update public.system_settings set value = value || '{"call_timeout_seconds":5}' where key = 'automation.worker'`);
+    transport.anthropic.mode = 'stallBody';
+    const a0 = transport.anthropic.calls;
+    const started = Date.now();
+    await tick();
+    const elapsed = Date.now() - started;
+    one(`update public.system_settings set value = value || '{"call_timeout_seconds":25}' where key = 'automation.worker'`);
+    expect(transport.anthropic.calls - a0).toBe(1);
+    expect(elapsed).toBeGreaterThanOrEqual(5_000);
+    expect(elapsed).toBeLessThan(15_000);
+    expect(res(id)).toBe('execute:uncertain:true');
+    expect(one(`select error_message like '%BODY_TIMEOUT%' from public.task_runs where task_id = '${id}'`)).toBe('t');
+    expect(one(`select error_code from public.budget_reservations where task_id = '${id}'`)).toBe('BODY_TIMEOUT');
+    transport.anthropic.mode = 'ok';
+    one(`update public.work_tasks set status = 'assigned', lock_expires_at = null where id = '${id}'`);
+    const r2 = await tick();
+    expect(transport.anthropic.calls - a0).toBe(1);
+    expect(r2.events.some((e) => e.task_id === id && e.detail.includes('BILLING_UNCERTAIN'))).toBe(true);
+    cancel(id);
+  }, 30_000);
+
+  it('모델 조회와 예약 사이 모델 변경 → 예약 해제·점유·호출 없음, 다음 tick 은 새 모델로 호출(예약 모델 = 송신 모델)', async () => {
+    const id = newTask();
+    let changed = false;
+    hook = (fn) => {
+      if (fn === 'svc_budget_reserve' && !changed) {
+        changed = true;
+        asUser(OWNER, `select public.auto_set_agent_model('claude-main', 'e2e-live-b', 'E2E 가짜 모델 B', 1, 5);`);
+      }
+      return undefined;
+    };
+    const a0 = transport.anthropic.calls;
+    const r1 = await tick();
+    hook = null;
+    expect(transport.anthropic.calls).toBe(a0);
+    expect(r1.events.some((e) => e.task_id === id && e.detail.includes('MODEL_CHANGED'))).toBe(true);
+    expect(res(id)).toBe('execute:released:false');
+    expect(one(`select error_code from public.budget_reservations where task_id = '${id}'`)).toBe('MODEL_CHANGED');
+    expect(status(id)).toBe('assigned');  // 점유하지 않음 → 시도 횟수 소모 없음
+    expect(one(`select attempt_count from public.work_tasks where id = '${id}'`)).toBe('0');
+    one(`update public.system_settings set value = value || '{"auto_review":false}' where key = 'automation.worker'`);
+    await tick();
+    one(`update public.system_settings set value = value || '{"auto_review":true}' where key = 'automation.worker'`);
+    expect(transport.anthropic.calls - a0).toBe(1);
+    expect(transport.anthropic.lastModel).toBe('e2e-live-b');
+    expect(one(`select m.model_code from public.budget_reservations b join public.ai_models m on m.id = b.model_id
+                where b.task_id = '${id}' and b.status = 'committed'`)).toBe('e2e-live-b');
+    expect(transport.anthropic.lastMaxTokens).toBe(Number(one(`select max_output_tokens from public.budget_reservations
+                where task_id = '${id}' and status = 'committed'`)));
+    asUser(OWNER, `select public.auto_set_agent_model('claude-main', 'e2e-live-a', 'E2E 가짜 모델 A', 1, 5);`);
+    cancel(id);
+  });
+
+  it('예약과 점유 사이 지시가 늘어 실제 프롬프트가 예약 입력 상한 초과 → dispatch·호출 없이 해제, 다음 tick 에 새로 예약해 호출', async () => {
+    const id = newTask();
+    let grown = false;
+    hook = (fn, args) => {
+      if (!grown && isGw(fn, args, 'claim_task')) {
+        grown = true;
+        one(`update public.work_tasks set input = jsonb_set(input, '{instruction}', to_jsonb(repeat('추가 지시 ', 3000))) where id = '${id}'`);
+      }
+      return undefined;
+    };
+    const a0 = transport.anthropic.calls;
+    const r1 = await tick();
+    hook = null;
+    expect(transport.anthropic.calls).toBe(a0);
+    expect(r1.events.some((e) => e.task_id === id && e.detail.includes('PROMPT_EXCEEDS_RESERVATION'))).toBe(true);
+    expect(one(`select status || ':' || error_code from public.budget_reservations where task_id = '${id}'`))
+      .toBe('released:PROMPT_EXCEEDS_RESERVATION');
+    expect(one(`select count(*) from public.api_usage u join public.budget_reservations b on b.usage_id = u.id where b.task_id = '${id}'`)).toBe('0');
+    one(`update public.system_settings set value = value || '{"auto_review":false}' where key = 'automation.worker'`);
+    await tick();
+    one(`update public.system_settings set value = value || '{"auto_review":true}' where key = 'automation.worker'`);
+    expect(transport.anthropic.calls - a0).toBe(1);
+    expect(status(id)).toBe('review');
+    // 두 번째 예약은 늘어난 프롬프트를 덮는 상한으로 잡힘
+    expect(Number(one(`select max_input_tokens from public.budget_reservations where task_id = '${id}' and status = 'committed'`)))
+      .toBeGreaterThan(Number(one(`select max_input_tokens from public.budget_reservations where task_id = '${id}' and status = 'released'`)));
+    cancel(id);
+  });
+
+  it('개발(development) 작업은 텍스트 워커가 예약·점유·호출하지 않음 → 기존 수동 흐름 유지', async () => {
+    const id = newTask('development');
+    const a0 = transport.anthropic.calls;
+    const r = await tick();
+    expect(transport.anthropic.calls).toBe(a0);
+    expect(res(id)).toBe('');
+    expect(status(id)).toBe('assigned');
+    expect(r.events.some((e) => e.task_id === id && e.detail.includes('TASK_TYPE_NOT_SUPPORTED(development)'))).toBe(true);
+    // 서버도 예약을 거부(워커 코드를 우회해도 차단)
+    const t = await pgRpc.call<{ started: boolean; tick_id: string }>('svc_worker_begin_tick', { p_trigger: 'test' });
+    const denied = await pgRpc.call<{ ok: boolean; error: string }>('svc_budget_reserve', {
+      p_tick_id: t.tick_id, p_agent: 'claude-main', p_task_id: id, p_purpose: 'execute', p_max_input_tokens: 1000, p_max_output_tokens: 500 });
+    await pgRpc.call('svc_worker_end_tick', { p_tick_id: t.tick_id, p_status: 'completed' });
+    expect(denied).toMatchObject({ ok: false, error: 'TASK_TYPE_NOT_SUPPORTED' });
     cancel(id);
   });
 });

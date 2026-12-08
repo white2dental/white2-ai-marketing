@@ -103,6 +103,97 @@ describe('HTTP 오류 분류 — 공식 근거 없는 무과금 단정 금지: �
   });
 });
 
+/**
+ * GPT 2차 검수 회귀: 헤더는 즉시 오고 본문이 지연·정지하는 경우.
+ * 이전 구현은 헤더 수신 즉시 타이머를 해제해 본문 대기에 제한 시간이 없었다.
+ * signalAware=false 는 fetch 구현이 abort 를 본문 스트림에 전달하지 않는 최악의 경우.
+ */
+function slowBodyFetch(opts: {
+  status?: number;
+  headerDelayMs?: number;
+  /** 첫 조각 뒤 나머지 본문까지 지연. null 이면 영원히 정지 */
+  bodyDelayMs: number | null;
+  body: unknown;
+  signalAware: boolean;
+  headers?: Record<string, string>;
+}): { fn: FetchLike; state: { cancelled: boolean; aborted: boolean } } {
+  const state = { cancelled: false, aborted: false };
+  const fn: FetchLike = async (_url, init) => {
+    if (opts.headerDelayMs) await new Promise((r) => setTimeout(r, opts.headerDelayMs));
+    const full = JSON.stringify(opts.body);
+    const enc = new TextEncoder();
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode(full.slice(0, 5)));
+        if (opts.signalAware) {
+          init.signal?.addEventListener('abort', () => {
+            state.aborted = true;
+            clearTimeout(pending);
+            try { c.error(Object.assign(new Error('aborted'), { name: 'AbortError' })); } catch { /* closed */ }
+          });
+        }
+        if (opts.bodyDelayMs !== null) {
+          pending = setTimeout(() => {
+            try { c.enqueue(enc.encode(full.slice(5))); c.close(); } catch { /* errored */ }
+          }, opts.bodyDelayMs);
+        }
+      },
+      cancel() {
+        state.cancelled = true;
+        clearTimeout(pending);
+      },
+    });
+    return new Response(stream, { status: opts.status ?? 200, headers: opts.headers ?? { 'request-id': 'req_slow' } });
+  };
+  return { fn, state };
+}
+
+const ANTHROPIC_OK = { content: [{ type: 'text', text: '늦은 본문' }], usage: { input_tokens: 4, output_tokens: 2 }, stop_reason: 'end_turn' };
+const OPENAI_OK = { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: '늦은 본문' }] }], usage: { input_tokens: 4, output_tokens: 2 } };
+
+describe('제한 시간은 요청 시작~본문 파싱 완료까지 (GPT 2차 검수 1)', () => {
+  for (const signalAware of [true, false]) {
+    it(`헤더 즉시 + 본문 정지 → BODY_TIMEOUT·불확실·재시도 금지, 제한 시간 안에 반환 (signal 전달 ${signalAware})`, async () => {
+      const f = slowBodyFetch({ bodyDelayMs: null, body: ANTHROPIC_OK, signalAware });
+      const t0 = Date.now();
+      const r = await new AnthropicProvider('k', f.fn).complete({ ...REQ, timeoutMs: 80 });
+      const took = Date.now() - t0;
+      expect(r).toMatchObject({ ok: false, billing: 'uncertain', retryable: false, code: 'BODY_TIMEOUT', httpStatus: 200, requestId: 'req_slow' });
+      expect(took).toBeGreaterThanOrEqual(70);
+      expect(took).toBeLessThan(400);
+      if (signalAware) expect(f.state.aborted).toBe(true);
+    });
+  }
+  it('OpenAI: 헤더 즉시 + 본문 지연(제한 초과) → BODY_TIMEOUT', async () => {
+    const f = slowBodyFetch({ bodyDelayMs: 1000, body: OPENAI_OK, signalAware: false, headers: { 'x-request-id': 'r_slow' } });
+    const r = await new OpenAIProvider('k', f.fn).complete({ ...REQ, timeoutMs: 60 });
+    expect(r).toMatchObject({ ok: false, billing: 'uncertain', code: 'BODY_TIMEOUT', requestId: 'r_slow' });
+  });
+  it('헤더 지연 + 본문 지연의 합이 제한을 넘으면 실패 (절대 deadline, 단계별 타이머 아님)', async () => {
+    const f = slowBodyFetch({ headerDelayMs: 60, bodyDelayMs: 60, body: ANTHROPIC_OK, signalAware: false });
+    const r = await new AnthropicProvider('k', f.fn).complete({ ...REQ, timeoutMs: 100 });
+    expect(r).toMatchObject({ ok: false, code: 'BODY_TIMEOUT', billing: 'uncertain' });
+  });
+  it('오류 상태(500) 본문이 정지해도 제한 시간 안에 불확실로 반환', async () => {
+    const f = slowBodyFetch({ status: 500, bodyDelayMs: null, body: { error: {} }, signalAware: false });
+    const r = await new OpenAIProvider('k', f.fn).complete({ ...REQ, timeoutMs: 50 });
+    expect(r).toMatchObject({ ok: false, billing: 'uncertain', code: 'BODY_TIMEOUT', httpStatus: 500 });
+  });
+  it('본문이 제한 시간 안에 끝나면 정상', async () => {
+    const f = slowBodyFetch({ bodyDelayMs: 20, body: ANTHROPIC_OK, signalAware: true });
+    const r = await new AnthropicProvider('k', f.fn).complete({ ...REQ, timeoutMs: 500 });
+    expect(r).toMatchObject({ ok: true, text: '늦은 본문', usage: { inputTokens: 4, outputTokens: 2 } });
+  });
+  it('본문 수신 중 연결 끊김 → BODY_READ_ERROR·불확실', async () => {
+    const fn: FetchLike = async () => new Response(new ReadableStream({
+      start(c) { c.enqueue(new TextEncoder().encode('{"con')); setTimeout(() => c.error(new TypeError('socket hang up')), 5); },
+    }), { status: 200 });
+    const r = await new AnthropicProvider('k', fn).complete({ ...REQ, timeoutMs: 500 });
+    expect(r).toMatchObject({ ok: false, billing: 'uncertain', code: 'BODY_READ_ERROR', retryable: false });
+  });
+});
+
 describe('검수 응답 파싱', () => {
   it('정상 JSON', () => {
     expect(parseReviewVerdict('결과: {"score": 88.5, "passed": true, "comment": "좋음"}')).toEqual({ score: 88.5, passed: true, comment: '좋음' });

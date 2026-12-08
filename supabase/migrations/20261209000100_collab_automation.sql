@@ -606,6 +606,20 @@ as $$
   end;
 $$;
 
+-- 텍스트 공급사 워커(한 번의 텍스트 응답)가 수행·검수할 수 있는 작업 유형.
+--   코드 실행·저장소 변경·외부 도구·이미지/영상·발행이 필요한 작업(develop, development, image, video, publish 등)과
+--   목록에 없는 유형은 자동 워커 대상이 아니다 → 기존 2-A 수동 흐름(Claude Code 세션 등) 또는 전용 실행기로 처리.
+--   목록 변경은 새 마이그레이션으로만 (워커 코드 netlify/lib/worker/engine.ts WORKER_TASK_TYPES 와 같게 유지)
+create or replace function private.auto_worker_task_type_ok(p_task_type text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+  select coalesce(p_task_type = any (array['plan', 'write', 'draft', 'draft_review', 'review', 'summary', 'copywriting',
+                                           'collab_smoke_test', 'test_task']), false);
+$$;
+
 -- 한도 검사 (예약 시 + 호출 직전 재검사). p_add_krw 는 아직 합계에 포함되지 않은 금액
 create or replace function private.auto_limit_violation(p_est_krw numeric, p_add_krw numeric, p_platform uuid,
                                                         p_platform_code text, p_task uuid)
@@ -1001,6 +1015,9 @@ begin
   end if;
   if v_task.is_test then
     v_deny := 'TEST_TASK';
+  elsif not private.auto_worker_task_type_ok(v_task.task_type) then
+    -- 코드·외부 도구 실행이 필요한 작업(development 등)은 텍스트 공급사 워커가 수행·검수하지 않는다(수동/전용 실행기)
+    v_deny := 'TASK_TYPE_NOT_SUPPORTED';
   end if;
 
   -- 결과 버전 (서버가 결정)
@@ -1036,15 +1053,35 @@ begin
     v_deny := private.auto_task_unresolved(v_task.id);
   end if;
 
-  -- 진행 중 예약: 같은 용도·결과버전·에이전트면 그대로 돌려줌(아직 호출 전, dispatch 는 1회만 가능), 아니면 거부
+  -- 진행 중 예약(아직 호출 전): 같은 용도·결과버전·에이전트이고, 모델이 그대로이며 입력·출력 상한이 이번 요청을 덮으면 재사용.
+  --   상한이 부족하거나 모델이 바뀌었으면 기존 예약을 해제(호출 없음)하고 새로 예약한다. 다른 용도·에이전트면 거부
   if v_deny is null then
-    select * into v_active from public.budget_reservations where task_id = v_task.id and status = 'reserved';
+    select * into v_active from public.budget_reservations where task_id = v_task.id and status = 'reserved' for update;
     if found then
       if v_active.purpose = p_purpose and v_active.result_ref = v_ref and v_active.agent_id = v_agent.id then
-        return jsonb_build_object('ok', true, 'reservation_id', v_active.id, 'status', v_active.status, 'reused', true,
-                                  'request_key', v_active.request_key, 'estimated_krw', v_active.estimated_krw);
+        if v_active.model_id is not distinct from v_agent.default_model_id
+           and v_active.max_input_tokens >= p_max_input_tokens
+           and v_active.max_output_tokens = p_max_output_tokens
+           and v_active.expires_at > now() then
+          select * into v_model from public.ai_models where id = v_active.model_id;
+          select * into v_platform from public.ai_platforms where id = v_active.platform_id;
+          return jsonb_build_object('ok', true, 'reservation_id', v_active.id, 'status', v_active.status, 'reused', true,
+                                    'request_key', v_active.request_key, 'estimated_krw', v_active.estimated_krw,
+                                    'model', v_model.model_code, 'platform', v_platform.code,
+                                    'max_input_tokens', v_active.max_input_tokens,
+                                    'max_output_tokens', v_active.max_output_tokens,
+                                    'result_ref', v_active.result_ref, 'call_seq', v_active.call_seq);
+        end if;
+        update public.budget_reservations
+           set status = 'released', settled_at = now(), error_code = 'RESERVATION_SUPERSEDED'
+         where id = v_active.id;
+        perform private.collab_audit('budget.reservation_superseded', 'budget_reservations', v_active.id::text,
+          jsonb_build_object('reserved_input', v_active.max_input_tokens, 'requested_input', p_max_input_tokens,
+                             'reserved_output', v_active.max_output_tokens, 'requested_output', p_max_output_tokens,
+                             'model_changed', v_active.model_id is distinct from v_agent.default_model_id), v_agent.id);
+      else
+        v_deny := 'CALL_IN_PROGRESS';
       end if;
-      v_deny := 'CALL_IN_PROGRESS';
     end if;
   end if;
 
@@ -1096,18 +1133,24 @@ begin
                        'model', v_model.model_code, 'estimated_krw', v_est_krw), v_agent.id);
   return jsonb_build_object('ok', true, 'reservation_id', v_id, 'status', 'reserved', 'estimated_krw', v_est_krw,
                             'estimated_usd', v_est_usd, 'model', v_model.model_code, 'platform', v_platform.code,
+                            'max_input_tokens', p_max_input_tokens, 'max_output_tokens', p_max_output_tokens,
                             'result_ref', v_ref, 'call_seq', v_seq + 1);
 end;
 $$;
 
 -- 8-7. 호출 직전 원자적 기록(dispatch). 예약 1건당 1회만 성공한다.
 --   직전 재확인: tick 펜싱·비상 정지, 실제 모드·스위치, 모델·가격·환율 변경 여부, 한도(설정이 낮아졌는지), 실행 run 일치
+--   실제 송신 값 확인: 워커가 보낼 입력 추정 토큰(p_input_tokens)이 예약 입력 상한 이하이고,
+--   출력 상한(p_max_output_tokens)이 예약값과 같아야 한다. 없거나 다르면 호출 없이 해제
 --   재확인 실패 → 예약 해제(released, 호출 없음). 성공 → dispatched, 만료 = 호출 제한 시간 + 60초
+--   응답의 model·platform·상한이 공급사 호출에 쓸 권위 있는 값이다(워커는 이 값과 다르면 호출하지 않는다)
 create or replace function public.svc_budget_dispatch(
   p_reservation_id uuid,
   p_tick_id uuid,
   p_run_id uuid default null,
-  p_call_timeout_seconds integer default 25
+  p_call_timeout_seconds integer default 25,
+  p_input_tokens integer default null,
+  p_max_output_tokens integer default null
 )
 returns jsonb
 language plpgsql
@@ -1138,6 +1181,12 @@ begin
     v_deny := 'RESERVATION_EXPIRED';
   elsif v_cfg ->> 'mode' is distinct from 'live' or not coalesce((v_cfg ->> 'enabled')::boolean, false) then
     v_deny := 'MODE_CHANGED';
+  elsif p_input_tokens is null or p_max_output_tokens is null or p_input_tokens <= 0 then
+    v_deny := 'TOKEN_LIMITS_REQUIRED';
+  elsif p_input_tokens > r.max_input_tokens then
+    v_deny := 'INPUT_EXCEEDS_RESERVATION';
+  elsif p_max_output_tokens is distinct from r.max_output_tokens then
+    v_deny := 'OUTPUT_LIMIT_MISMATCH';
   end if;
 
   if v_deny is null then
@@ -1185,7 +1234,8 @@ begin
   perform private.collab_audit('budget.dispatch', 'budget_reservations', r.id::text,
     jsonb_build_object('tick_id', p_tick_id, 'run_id', r.run_id, 'purpose', r.purpose, 'result_ref', r.result_ref), r.agent_id);
   return jsonb_build_object('ok', true, 'reservation_id', r.id, 'status', r.status, 'expires_at', r.expires_at,
-                            'model', v_model.model_code, 'platform', v_platform.code);
+                            'model', v_model.model_code, 'platform', v_platform.code,
+                            'max_input_tokens', r.max_input_tokens, 'max_output_tokens', r.max_output_tokens);
 end;
 $$;
 

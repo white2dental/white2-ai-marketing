@@ -7,17 +7,28 @@
 
 - Phase 1: 실제 운영 환경 적용 완료 (Supabase 22개 테이블·RLS, 소유자 로그인, Netlify 배포)
 - Phase 2-A 공동 협업 엔진: 실제 Supabase 에 적용되어 GPT↔Claude 공동 작업에 사용 중
-- Phase 2-B 자동 협업 엔진: 브랜치 `claude/funny-fermi-952vxd`. GPT 1차 검수 불합격(75점) → 지적 5개 항목 수정 완료, **GPT 재검수 대기**. 마이그레이션 `20261209000100_collab_automation.sql` 은 **운영 DB 미적용**
+- Phase 2-B 자동 협업 엔진: 브랜치 `claude/funny-fermi-952vxd`. GPT 1차 75점 → 수정, 2차 85점(필수 2건 + 추가 안전장치) → 수정 완료(3번째 시도), **GPT 3차 검수 대기**. 마이그레이션 `20261209000100_collab_automation.sql` 은 **운영 DB 미적용**
 - 실행 방식: 수동(관리자가 GPT/Claude 세션에서 확인 지시). 자동 실행 워커는 코드만 있고 꺼짐·미연동
 
 ## 관리자 대기 항목 (awaiting_approval)
 
 1. GPT 검수(Phase 2-B 작업 424f1019) → 관리자 승인 후 main 병합
-2. 승인 시 SQL Editor 에서 `supabase/migrations/20261209000100_collab_automation.sql` 1회 실행(기존 SQL 재실행 금지) → `supabase/snippets/check_collab_automation.sql` 14행 모두 true
+2. 승인 시 SQL Editor 에서 `supabase/migrations/20261209000100_collab_automation.sql` 1회 실행(기존 SQL 재실행 금지) → `supabase/snippets/check_collab_automation.sql` 16행 모두 true
 3. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시, SQL 로 불가)
 4. (별도 승인) Netlify 환경변수 `SUPABASE_SERVICE_ROLE_KEY`, `AGENT_TOKEN_GPT_MAIN`/`AGENT_TOKEN_CLAUDE_MAIN`, 필요 시 신규 전용 AI 키 → 모의 실행 확인 → 한도·모델·가격 입력 → 실제 모드 → 정기 실행 (docs/AUTOMATION.md 9절)
 
 ## 작업 기록
+
+### 2026-12-08 · Claude · Phase 2-B GPT 2차 검수(85점) 반영 · review (GPT 3차 검수 대기)
+- (1) 공급사 제한 시간: 요청 시작~본문 수신·JSON 파싱 완료까지 하나의 AbortController·절대 deadline(`providers.ts send`). 헤더 즉시·본문 정지 = `BODY_TIMEOUT`(불확실, 재호출 차단), 본문 끊김 = `BODY_READ_ERROR`
+- (1) 엔진 deadline: tick 진입(첫 RPC 전) 기준, 모든 서버 RPC 제한 시간(기본 8초, 호출 전 단계는 남은 시간으로 축소), dispatch 후 남은 시간 재계산 → 호출 제한 시간(부족하면 미호출 해제 `DEADLINE_AFTER_DISPATCH`), 기록 여유 8초. dispatch 무응답 = 해제 시도 후 tick 중단, 정산 무응답 = `SETTLE_FAILED`(불확실)
+- (2) 권위 있는 모델·상한: 예약·dispatch 응답의 모델·플랫폼·입출력 상한으로만 호출, 직전 조회 모델과 다르면 `MODEL_CHANGED`, dispatch 응답 불일치면 `DISPATCH_MISMATCH` → 해제. 모델 캐시 제거(작업마다 조회). 예약 프롬프트는 점유 후 시도 횟수 반영, 실제 프롬프트 추정 > 예약 상한이면 `PROMPT_EXCEEDS_RESERVATION`(dispatch·호출 없음)
+- (2) DB: `svc_budget_reserve` 응답에 모델·플랫폼·상한, 재사용은 모델 동일·입력 상한 ≥ 요청·출력 상한 = 요청일 때만(아니면 `RESERVATION_SUPERSEDED` 해제 후 새 예약). `svc_budget_dispatch(…, p_input_tokens, p_max_output_tokens)` 가 송신 값을 예약과 대조
+- 추가 안전장치: 텍스트 워커 허용 작업 유형(문서형 9종) — 엔진 `WORKER_TASK_TYPES` + DB `private.auto_worker_task_type_ok`(예약 거부 `TASK_TYPE_NOT_SUPPORTED`). development 등은 수동/전용 실행기(2-A 수동 흐름 유지)
+- 함께 고친 결함: dispatch 전에 해제한 예약(run 미연결)을 `fail_run` ack 로 붙여 서버가 실패 기록 전체를 거부하던 문제(이전 커밋의 dispatch 전 deadline 경로 포함) → 연결된 예약만 ack. E2E 로 발견
+- 검증: 단위 131(엔진 44·어댑터 21 포함, 신규 회귀 26), E2E 19(모의 7 + 실제 모드 12, 신규 4), 로컬 DB 3종(collab_auto_test 7-1b 신규), 확인 SQL 16행 true, typecheck·lint·build·민감정보(번들 포함). 새 어댑터 회귀 테스트 6개는 이전 구현에서 실패함을 확인
+- 마이그레이션 `20261209000100_collab_automation.sql` 은 운영 미적용 신규 파일이라 직접 수정(운영 적용 시 1회 실행)
+- 하지 않은 것: 운영 DB 적용, main 병합, 실제 유료 호출, 정기 실행 활성화, 전문칼럼·홈페이지 변경
 
 ### 2026-12-07 · Claude · Phase 2-B GPT 1차 검수(75점) 반영 · review (GPT 재검수 대기)
 - (1) 검수 호출: tick 무관 서버 결정 키(`review:작업:run:<결과 실행>:순번`), 결과당 검수 호출 한도(`max_review_calls`, 기본 2), 과금 불확실이면 대사 전 재검수 금지

@@ -2,7 +2,7 @@
  * 서버(Netlify 함수) 전용 연결 구성. 브라우저 번들에 포함되지 않는다.
  * 비밀 값은 서버 환경변수에서만 읽고, 응답·로그에 남기지 않는다.
  */
-import type { AgentCredential, Rpc } from './engine.ts';
+import type { AgentCredential, Rpc, RpcOptions } from './engine.ts';
 import { AnthropicProvider, OpenAIProvider, PROVIDER_KEY_ENV, type FetchLike, type Provider } from './providers.ts';
 
 export function envSet(name: string): boolean {
@@ -29,14 +29,22 @@ export function serviceRpc(fetchFn: FetchLike = fetch): Rpc | null {
   const headers: Record<string, string> = { apikey: key, 'content-type': 'application/json' };
   if (key.startsWith('eyJ')) headers.authorization = `Bearer ${key}`;
   return {
-    async call<T>(fn: string, args: Record<string, unknown>): Promise<T> {
-      const res = await fetchFn(`${url}/rest/v1/rpc/${fn}`, { method: 'POST', headers, body: JSON.stringify(args) });
-      const body = (await res.json().catch(() => null)) as unknown;
-      if (!res.ok) {
-        const b = body as { message?: string; code?: string } | null;
-        throw new RpcError(b?.message ?? `rpc ${fn} failed (${res.status})`, res.status, b?.code ?? null);
+    async call<T>(fn: string, args: Record<string, unknown>, opts?: RpcOptions): Promise<T> {
+      // 제한 시간: 요청 시작~본문 수신까지 같은 AbortController (엔진도 별도로 경합 타이머를 둔다)
+      const ctrl = new AbortController();
+      const timer = opts?.timeoutMs ? setTimeout(() => ctrl.abort(), opts.timeoutMs) : undefined;
+      try {
+        const res = await fetchFn(`${url}/rest/v1/rpc/${fn}`, { method: 'POST', headers, body: JSON.stringify(args), signal: ctrl.signal });
+        const body = (await res.json().catch(() => null)) as unknown;
+        if (ctrl.signal.aborted) throw new RpcError(`rpc ${fn} timed out`, 0, 'RPC_TIMEOUT');
+        if (!res.ok) {
+          const b = body as { message?: string; code?: string } | null;
+          throw new RpcError(b?.message ?? `rpc ${fn} failed (${res.status})`, res.status, b?.code ?? null);
+        }
+        return body as T;
+      } finally {
+        clearTimeout(timer);
       }
-      return body as T;
     },
   };
 }

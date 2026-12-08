@@ -313,6 +313,9 @@ select set_config('w2test.task_b', public.collab_create_task('운영 B', 'test_t
 select set_config('w2test.task_c', public.collab_create_task('운영 C', 'test_task', 'c', 'claude-main', 3, false, true, 3) ->> 'task_id', false);
 select set_config('w2test.task_d', public.collab_create_task('운영 D', 'test_task', 'd', 'claude-main', 3, false, true, 3) ->> 'task_id', false);
 select set_config('w2test.task_e', public.collab_create_task('운영 E', 'test_task', 'e', 'claude-main', 3, false, true, 3) ->> 'task_id', false);
+select set_config('w2test.task_f', public.collab_create_task('운영 F', 'test_task', 'f', 'claude-main', 3, false, true, 3) ->> 'task_id', false);
+-- 코드 실행이 필요한 개발 작업: 텍스트 워커 대상 아님
+select set_config('w2test.task_dev', public.collab_create_task('운영 개발', 'development', 'dev', 'claude-main', 3, false, true, 3) ->> 'task_id', false);
 reset role;
 set role service_role;
 do $$
@@ -355,7 +358,7 @@ begin
   j2 := public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.task_b')::uuid, 'execute', 1000, 200000);
   if (j2 ->> 'error') <> 'PER_CALL_LIMIT' then raise exception 'FAIL per call: %', j2; end if;
   -- 실행 예약은 점유한 run 없이 호출 허가(dispatch) 불가 → 해제
-  j2 := public.svc_budget_dispatch((j ->> 'reservation_id')::uuid, t, null, 25);
+  j2 := public.svc_budget_dispatch((j ->> 'reservation_id')::uuid, t, null, 25, 1000, 4000);
   if (j2 ->> 'error') <> 'RUN_MISMATCH' or (j2 ->> 'status') <> 'released' then raise exception 'FAIL dispatch without run: %', j2; end if;
   -- 해제(호출 없음)는 호출 횟수에 포함되지 않음 → 같은 결과버전에 새 예약(순번 2)
   j2 := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000);
@@ -363,6 +366,73 @@ begin
   perform set_config('w2test.res_a', j2 ->> 'reservation_id', false);
   raise notice 'ok: server-derived persistent key, reuse, assignment, per-call limit, dispatch needs claimed run';
 end $$;
+
+-- 7-1b) (GPT 2차 검수) 작업 유형 제한 · 예약이 돌려주는 권위 있는 모델·상한 · 재사용 예약 상한 비교 · dispatch 실제 송신값 검증
+do $$
+declare j jsonb; j2 jsonb; t uuid := current_setting('w2test.live_tick')::uuid; task uuid := current_setting('w2test.task_f')::uuid;
+begin
+  -- 코드·외부 도구 실행이 필요한 작업 유형은 자동 워커가 예약(실행·검수)할 수 없음
+  j := public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.task_dev')::uuid, 'execute', 1000, 500);
+  if (j ->> 'error') <> 'TASK_TYPE_NOT_SUPPORTED' then raise exception 'FAIL task type guard: %', j; end if;
+
+  -- 예약 응답 = 권위 있는 모델·플랫폼·입출력 상한
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 2000, 500);
+  if not (j ->> 'ok')::boolean or (j ->> 'model') <> 'test-model-a' or (j ->> 'platform') is null
+     or (j ->> 'max_input_tokens')::int <> 2000 or (j ->> 'max_output_tokens')::int <> 500 then
+    raise exception 'FAIL authoritative reserve fields: %', j;
+  end if;
+  -- 재사용: 기존 예약 상한이 요청을 덮을 때만(입력 이하·출력 같음), 같은 상한 값을 돌려줌
+  j2 := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 1500, 500);
+  if (j2 ->> 'reservation_id') <> (j ->> 'reservation_id') or not (j2 ->> 'reused')::boolean
+     or (j2 ->> 'max_input_tokens')::int <> 2000 or (j2 ->> 'model') <> 'test-model-a' then
+    raise exception 'FAIL reuse within limits: %', j2;
+  end if;
+  -- 입력이 늘어남 → 기존 예약 해제(호출 없음) 후 새 예약
+  j2 := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 3000, 500);
+  if (j2 ->> 'reservation_id') = (j ->> 'reservation_id') or coalesce((j2 ->> 'reused')::boolean, false)
+     or (j2 ->> 'max_input_tokens')::int <> 3000 then raise exception 'FAIL supersede on larger input: %', j2; end if;
+  if (select status || ':' || error_code from public.budget_reservations where id = (j ->> 'reservation_id')::uuid)
+     <> 'released:RESERVATION_SUPERSEDED' then raise exception 'FAIL superseded reservation not released'; end if;
+  -- 출력 상한이 달라짐 → 다시 교체
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 3000, 600);
+  if (j ->> 'reservation_id') = (j2 ->> 'reservation_id') or (j ->> 'max_output_tokens')::int <> 600 then
+    raise exception 'FAIL supersede on output change: %', j;
+  end if;
+  if (select count(*) from public.budget_reservations where task_id = task and status = 'reserved') <> 1 then
+    raise exception 'FAIL more than one active reservation';
+  end if;
+
+  -- dispatch: 실제 송신 값이 없거나 예약을 넘으면 호출 없이 해제
+  j2 := public.svc_budget_dispatch((j ->> 'reservation_id')::uuid, t, null, 25, null, null);
+  if (j2 ->> 'error') <> 'TOKEN_LIMITS_REQUIRED' or (j2 ->> 'status') <> 'released' then raise exception 'FAIL dispatch needs limits: %', j2; end if;
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 3000, 600);
+  j2 := public.svc_budget_dispatch((j ->> 'reservation_id')::uuid, t, null, 25, 3001, 600);
+  if (j2 ->> 'error') <> 'INPUT_EXCEEDS_RESERVATION' or (j2 ->> 'status') <> 'released' then raise exception 'FAIL input over reservation: %', j2; end if;
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 3000, 600);
+  j2 := public.svc_budget_dispatch((j ->> 'reservation_id')::uuid, t, null, 25, 3000, 500);
+  if (j2 ->> 'error') <> 'OUTPUT_LIMIT_MISMATCH' then raise exception 'FAIL output mismatch: %', j2; end if;
+  -- 정확한 값이면 토큰 검사는 통과하고 다음 검사(점유한 run 필요)로 진행
+  j := public.svc_budget_reserve(t, 'claude-main', task, 'execute', 3000, 600);
+  j2 := public.svc_budget_dispatch((j ->> 'reservation_id')::uuid, t, null, 25, 2999, 600);
+  if (j2 ->> 'error') <> 'RUN_MISMATCH' then raise exception 'FAIL exact limits should pass token checks: %', j2; end if;
+  -- 해제된 예약은 호출 횟수·비용에 포함되지 않음
+  if (select count(*) from public.budget_reservations where task_id = task and status <> 'released') <> 0 then
+    raise exception 'FAIL released reservations counted';
+  end if;
+  raise notice 'ok: task type allowlist, authoritative reserve fields, reuse only within limits, dispatch checks sent limits';
+end $$;
+reset role;
+do $$ begin
+  if private.auto_worker_task_type_ok('development') or private.auto_worker_task_type_ok('develop')
+     or private.auto_worker_task_type_ok(null) or not private.auto_worker_task_type_ok('draft_review') then
+    raise exception 'FAIL task type list';
+  end if;
+  if has_function_privilege('service_role', 'private.auto_worker_task_type_ok(text)', 'execute')
+     or has_function_privilege('authenticated', 'private.auto_worker_task_type_ok(text)', 'execute') then
+    raise exception 'FAIL task type helper must not be executable by API roles';
+  end if;
+end $$;
+set role service_role;
 
 -- 7-2) dispatch 1회만 · 호출 중 재예약 차단 · 결과 미기록(ack 없음) 차단 · 관리자 대사 후 해제
 do $$
@@ -374,9 +444,10 @@ begin
   if not (k ->> 'ok')::boolean then raise exception 'FAIL live claim: %', k; end if;
   run := (k -> 'result' ->> 'run_id')::uuid;
   perform set_config('w2test.run_a', run::text, false);
-  j := public.svc_budget_dispatch(res, t, run, 25);
-  if not (j ->> 'ok')::boolean then raise exception 'FAIL dispatch: %', j; end if;
-  if (public.svc_budget_dispatch(res, t, run, 25) ->> 'error') <> 'NOT_RESERVED' then raise exception 'FAIL double dispatch'; end if;
+  j := public.svc_budget_dispatch(res, t, run, 25, 1000, 4000);
+  if not (j ->> 'ok')::boolean or (j ->> 'model') <> 'test-model-a' or (j ->> 'max_output_tokens')::int <> 4000
+     or (j ->> 'max_input_tokens')::int <> 10000 then raise exception 'FAIL dispatch: %', j; end if;
+  if (public.svc_budget_dispatch(res, t, run, 25, 1000, 4000) ->> 'error') <> 'NOT_RESERVED' then raise exception 'FAIL double dispatch'; end if;
   -- 호출 중(정산 전)에는 같은 작업 어떤 예약도 불가
   update public.work_tasks set lock_expires_at = now() - interval '1 second' where id = task;
   if (public.svc_budget_reserve(t, 'claude-main', task, 'execute', 10000, 4000) ->> 'error') <> 'CALL_IN_FLIGHT' then
@@ -433,7 +504,7 @@ begin
   res := (j ->> 'reservation_id')::uuid;
   k := public.svc_agent_call(current_setting('w2test.claude'), 'claim_task', jsonb_build_object('task_id', task, 'via', 'worker_live', 'tick_id', t));
   run := (k -> 'result' ->> 'run_id')::uuid;
-  perform public.svc_budget_dispatch(res, t, run, 25);
+  perform public.svc_budget_dispatch(res, t, run, 25, 1000, 4000);
   perform public.svc_budget_settle(res, t, 'committed', 3000, 1000, 'req_b');
   -- 다른 실행의 run 으로 ack 시도 → 결과 기록까지 롤백
   k := public.svc_agent_call(current_setting('w2test.claude'), 'submit_result',
@@ -455,10 +526,10 @@ begin
   j := public.svc_budget_reserve(t, 'gpt-main', task, 'review', 10000, 4000);
   if (j ->> 'result_ref') <> 'run:' || run then raise exception 'FAIL review ref: %', j; end if;
   res := (j ->> 'reservation_id')::uuid;
-  if (public.svc_budget_dispatch(res, t, run, 25) ->> 'error') <> 'RUN_MISMATCH' then raise exception 'FAIL review dispatch with run'; end if;
+  if (public.svc_budget_dispatch(res, t, run, 25, 1000, 4000) ->> 'error') <> 'RUN_MISMATCH' then raise exception 'FAIL review dispatch with run'; end if;
   j := public.svc_budget_reserve(t, 'gpt-main', task, 'review', 10000, 4000);
   res := (j ->> 'reservation_id')::uuid;
-  if not (public.svc_budget_dispatch(res, t, null, 25) ->> 'ok')::boolean then raise exception 'FAIL review dispatch'; end if;
+  if not (public.svc_budget_dispatch(res, t, null, 25, 1000, 4000) ->> 'ok')::boolean then raise exception 'FAIL review dispatch'; end if;
   -- 검수 호출 과금 불확실(시간 초과) → 추정액 기록, ack(메모) 후에도 관리자 대사 전 재검수 금지
   j := public.svc_budget_settle(res, t, 'uncertain', null, null, null, 'TIMEOUT');
   if (j ->> 'actual_krw')::numeric <> 45 then raise exception 'FAIL uncertain at estimate'; end if;
@@ -485,7 +556,7 @@ begin
   j := public.svc_budget_reserve(t, 'gpt-main', task, 'review', 10000, 4000);
   if (j ->> 'call_seq')::int <> 3 then raise exception 'FAIL review seq: %', j; end if;  -- 1(해제) 2(불확실) 3
   res := (j ->> 'reservation_id')::uuid;
-  perform public.svc_budget_dispatch(res, t, null, 25);
+  perform public.svc_budget_dispatch(res, t, null, 25, 1000, 4000);
   perform public.svc_budget_settle(res, t, 'committed', 500, 100, 'req_r2');
   k := public.svc_agent_call(current_setting('w2test.gpt'), 'post_message',
          jsonb_build_object('task_id', task, 'type', 'note', 'body', '[자동 검수] 형식 오류', 'reservation_id', res,
@@ -516,7 +587,7 @@ set role service_role;
 do $$
 declare j jsonb; k jsonb; t uuid := current_setting('w2test.live_tick')::uuid;
 begin
-  j := public.svc_budget_dispatch(current_setting('w2test.res_c')::uuid, t, current_setting('w2test.run_c')::uuid, 25);
+  j := public.svc_budget_dispatch(current_setting('w2test.res_c')::uuid, t, current_setting('w2test.run_c')::uuid, 25, 1000, 4000);
   if (j ->> 'error') <> 'PRICING_CHANGED' or (j ->> 'status') <> 'released' then raise exception 'FAIL pricing race: %', j; end if;
   -- 호출 전 해제도 결과(실패)와 함께 ack
   k := public.svc_agent_call(current_setting('w2test.claude'), 'fail_run',
@@ -537,7 +608,7 @@ set role service_role;
 do $$
 declare j jsonb; t uuid := current_setting('w2test.live_tick')::uuid;
 begin
-  j := public.svc_budget_dispatch(current_setting('w2test.res_d')::uuid, t, null, 25);
+  j := public.svc_budget_dispatch(current_setting('w2test.res_d')::uuid, t, null, 25, 1000, 4000);
   if (j ->> 'status') <> 'released' then raise exception 'FAIL limit race: %', j; end if;
   j := public.svc_budget_reserve(t, 'claude-main', current_setting('w2test.task_d')::uuid, 'execute', 10000, 4000);
   if (j ->> 'error') <> 'DAILY_LIMIT' then raise exception 'FAIL daily limit: %', j; end if;
@@ -559,7 +630,7 @@ set role service_role;
 do $$
 declare j jsonb;
 begin
-  j := public.svc_budget_dispatch(current_setting('w2test.res_d2')::uuid, current_setting('w2test.live_tick')::uuid, null, 25);
+  j := public.svc_budget_dispatch(current_setting('w2test.res_d2')::uuid, current_setting('w2test.live_tick')::uuid, null, 25, 1000, 4000);
   if (j ->> 'error') <> 'MODE_CHANGED' then raise exception 'FAIL mode race: %', j; end if;
   raise notice 'ok: switching off live mode blocks pending calls';
 end $$;
@@ -582,7 +653,7 @@ reset role;
 update public.system_settings set value = value || '{"emergency_stop":true}' where key = 'automation.worker';
 set role service_role;
 do $$ begin
-  begin perform public.svc_budget_dispatch(current_setting('w2test.res_d3')::uuid, current_setting('w2test.live_tick')::uuid, null, 25);
+  begin perform public.svc_budget_dispatch(current_setting('w2test.res_d3')::uuid, current_setting('w2test.live_tick')::uuid, null, 25, 1000, 4000);
     raise exception 'FAIL dispatch during emergency stop';
   exception when object_not_in_prerequisite_state then raise notice 'ok: emergency stop re-checked right before call'; end;
   begin perform public.svc_budget_reserve(current_setting('w2test.live_tick')::uuid, 'claude-main',
@@ -595,7 +666,7 @@ update public.system_settings set value = value || '{"emergency_stop":false}' wh
 set role service_role;
 do $$ begin
   if not (public.svc_budget_dispatch(current_setting('w2test.res_e')::uuid, current_setting('w2test.live_tick')::uuid,
-                                     current_setting('w2test.run_e')::uuid, 25) ->> 'ok')::boolean then
+                                     current_setting('w2test.run_e')::uuid, 25, 1000, 4000) ->> 'ok')::boolean then
     raise exception 'FAIL dispatch e';
   end if;
 end $$;
