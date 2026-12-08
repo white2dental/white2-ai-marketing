@@ -13,6 +13,8 @@ export interface ServerConnections {
   providers: Record<string, boolean>;
   worker_tokens: Record<string, boolean>;
   service_role: boolean;
+  /** 정기 실행 트리거 서명 비밀 설정 여부 (구버전 서버 함수는 없음) */
+  scheduler_secret?: boolean;
 }
 
 /**

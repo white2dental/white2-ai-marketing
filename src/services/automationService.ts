@@ -17,6 +17,10 @@ export const getAutomationStatus = () => rpc<AutomationStatus>('auto_get_status'
 export const setEmergencyStop = (stop: boolean, reason: string) =>
   rpc<{ emergency_stop: boolean; changed: boolean; aborted_ticks?: number }>('auto_set_emergency_stop', { p_stop: stop, p_reason: reason });
 
+/** 정기 자동 실행 켜기(owner) / 끄기(admin 이상). 서버가 역할 재검사·이력·감사 기록 */
+export const setSchedule = (enabled: boolean, reason: string) =>
+  rpc<{ enabled: boolean; changed: boolean; version?: number }>('auto_set_schedule', { p_enabled: enabled, p_reason: reason });
+
 export const issueAgentToken = (agent: string, label: string, expiresDays: number) =>
   rpc<{ id: string; agent: string; token: string; token_prefix: string; expires_at: string; notice: string }>('auto_issue_agent_token', {
     p_agent: agent,

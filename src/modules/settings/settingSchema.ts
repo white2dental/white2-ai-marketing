@@ -101,7 +101,7 @@ export const WORKER_MODE_OPTIONS: Record<string, string> = { mock: '모의 (테�
 export const WORKER_FIELDS = {
   max_tasks_per_tick: { label: '1회 실행당 최대 작업 수', min: 0, max: 5, unit: '건' },
   max_reviews_per_tick: { label: '1회 실행당 최대 검수 수', min: 0, max: 5, unit: '건' },
-  tick_interval_minutes: { label: '정기 실행 간격(배포 시)', min: 5, max: 1440, unit: '분' },
+  tick_interval_minutes: { label: '정기 실행 간격 (5분 단위)', min: 5, max: 1440, unit: '분' },
   call_timeout_seconds: { label: 'AI 호출 제한 시간 (동기 서버 함수 안에서 1회)', min: 5, max: 40, unit: '초' },
   max_output_tokens: { label: '호출당 최대 출력 토큰', min: 100, max: 32000, unit: '토큰' },
   max_review_calls: { label: '결과 1건당 자동 검수 호출 한도', min: 1, max: 5, unit: '회' },
@@ -208,6 +208,8 @@ export function validateSettingValue(key: string, value: Json): string | null {
       if (!(String(value.mode) in WORKER_MODE_OPTIONS)) return '실행 모드는 모의 또는 실제 호출입니다.';
       for (const [k, f] of Object.entries(WORKER_FIELDS))
         if (!inRange(value[k], f.min, f.max)) return `${f.label}: ${f.min}~${f.max}${f.unit} 입니다.`;
+      // 예약 함수는 5분마다 점검하므로 실제 주기와 맞추려면 5의 배수만 허용(서버도 거부)
+      if (Number(value.tick_interval_minutes) % 5 !== 0) return '정기 실행 간격은 5분 단위(5, 10, 15, …)로 입력하십시오.';
       return null;
     }
     case 'automation.agent_api': {

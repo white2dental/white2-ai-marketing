@@ -1,0 +1,219 @@
+import { describe, expect, it } from 'vitest';
+import type { Rpc } from '../netlify/lib/worker/engine';
+import {
+  BACKGROUND_TICK_BUDGET_MS,
+  SCHEDULER_CRON,
+  SCHEDULE_CHECK_EVERY_MINUTES,
+  SIGNATURE_HEADER,
+  TRIGGER_MAX_AGE_MS,
+  TRIGGER_PATH,
+  runScheduledWorker,
+  runSchedulerCheck,
+  signTrigger,
+  verifyTrigger,
+} from '../netlify/lib/worker/scheduler';
+import { config as schedulerConfig } from '../netlify/functions/collab-scheduler';
+import { config as workerRunConfig } from '../netlify/functions/collab-worker-run';
+
+const SECRET = 's'.repeat(40);
+const RUN = '11111111-2222-4333-8444-555555555555';
+const NONCE = 'a'.repeat(64);
+const NOW = 1_800_000_000_000;
+const body = (o: Record<string, unknown> = {}) => JSON.stringify({ v: 1, run_id: RUN, nonce: NONCE, ts: NOW, ...o });
+
+type Call = { fn: string; args: Record<string, unknown>; timeoutMs?: number };
+function fakeRpc(h: Record<string, (a: Record<string, unknown>) => unknown>) {
+  const calls: Call[] = [];
+  const rpc: Rpc = {
+    async call<T>(fn: string, args: Record<string, unknown>, o?: { timeoutMs?: number }): Promise<T> {
+      calls.push({ fn, args, timeoutMs: o?.timeoutMs });
+      const f = h[fn];
+      if (!f) throw new Error(`unexpected rpc ${fn}`);
+      return (await f(args)) as T;
+    },
+  };
+  return { rpc, calls };
+}
+
+describe('설정 정합성', () => {
+  it('예약 함수 cron 은 5분 점검이며 상수와 같다 (서버 주기는 5의 배수만 허용)', () => {
+    expect(schedulerConfig).toEqual({ schedule: '*/5 * * * *' });
+    expect(SCHEDULER_CRON).toBe(`*/${SCHEDULE_CHECK_EVERY_MINUTES} * * * *`);
+  });
+  it('워커는 백그라운드 함수 + 고정 경로, 실행 예산은 15분 제한보다 충분히 작음', () => {
+    expect(workerRunConfig).toEqual({ path: TRIGGER_PATH, background: true });
+    expect(BACKGROUND_TICK_BUDGET_MS).toBeLessThanOrEqual(5 * 60_000);
+  });
+});
+
+describe('트리거 서명 검증 (재전송 방지의 1단계, 2단계는 DB 1회용 nonce)', () => {
+  it('정상 서명 통과', () => {
+    const b = body();
+    expect(verifyTrigger(SECRET, b, signTrigger(SECRET, b), NOW)).toEqual({ ok: true, payload: { v: 1, run_id: RUN, nonce: NONCE, ts: NOW } });
+  });
+  it('비밀 미설정·짧은 비밀 → NOT_CONFIGURED (실행 안 함)', () => {
+    const b = body();
+    expect(verifyTrigger(null, b, signTrigger(SECRET, b), NOW)).toMatchObject({ ok: false, reason: 'NOT_CONFIGURED' });
+    expect(verifyTrigger('short', b, signTrigger('short', b), NOW)).toMatchObject({ ok: false, reason: 'NOT_CONFIGURED' });
+  });
+  it('서명 없음·형식 오류·다른 비밀·본문 변조 → BAD_SIGNATURE', () => {
+    const b = body();
+    expect(verifyTrigger(SECRET, b, null, NOW)).toMatchObject({ reason: 'BAD_SIGNATURE' });
+    expect(verifyTrigger(SECRET, b, 'v1=xyz', NOW)).toMatchObject({ reason: 'BAD_SIGNATURE' });
+    expect(verifyTrigger(SECRET, b, signTrigger('t'.repeat(40), b), NOW)).toMatchObject({ reason: 'BAD_SIGNATURE' });
+    expect(verifyTrigger(SECRET, body({ run_id: '99999999-2222-4333-8444-555555555555' }), signTrigger(SECRET, b), NOW))
+      .toMatchObject({ reason: 'BAD_SIGNATURE' });
+  });
+  it('5분이 지난(또는 미래의) 서명 → STALE', () => {
+    const b = body();
+    expect(verifyTrigger(SECRET, b, signTrigger(SECRET, b), NOW + TRIGGER_MAX_AGE_MS + 1)).toMatchObject({ reason: 'STALE' });
+    expect(verifyTrigger(SECRET, b, signTrigger(SECRET, b), NOW - TRIGGER_MAX_AGE_MS - 1)).toMatchObject({ reason: 'STALE' });
+    expect(verifyTrigger(SECRET, b, signTrigger(SECRET, b), NOW + TRIGGER_MAX_AGE_MS)).toMatchObject({ ok: true });
+  });
+  it('서명은 맞아도 형식이 틀리면 MALFORMED, 큰 본문은 TOO_LARGE', () => {
+    for (const b of [body({ v: 2 }), body({ run_id: 'x' }), body({ nonce: 'A'.repeat(64) }), body({ ts: 'now' }), '{not json']) {
+      expect(verifyTrigger(SECRET, b, signTrigger(SECRET, b), NOW)).toMatchObject({ ok: false, reason: 'MALFORMED' });
+    }
+    const big = body({ pad: 'x'.repeat(3000) });
+    expect(verifyTrigger(SECRET, big, signTrigger(SECRET, big), NOW)).toMatchObject({ reason: 'TOO_LARGE' });
+  });
+});
+
+const DEPLOY = { id: 'dep-1', context: 'production', published: true };
+const POLL_DUE = { due: true, reason: null, run_id: RUN, nonce: NONCE, slot_at: '2027-01-01T00:15:00Z' };
+
+describe('예약 함수 점검', () => {
+  it('차례 아님 → 신호만 남기고 전송 없음 (배포 정보 전달)', async () => {
+    const f = fakeRpc({ svc_sched_poll: () => ({ due: false, reason: 'SCHEDULE_DISABLED' }) });
+    let sent = 0;
+    const r = await runSchedulerCheck({ rpc: f.rpc, secret: SECRET, siteUrl: 'https://x.netlify.app', deploy: DEPLOY,
+      fetchFn: async () => { sent++; return new Response(null, { status: 202 }); } });
+    expect(r).toEqual({ dispatched: false, reason: 'SCHEDULE_DISABLED' });
+    expect(sent).toBe(0);
+    expect(f.calls[0].args).toEqual({ p_deploy_id: 'dep-1', p_deploy_context: 'production', p_published: true });
+    expect(f.calls[0].timeoutMs).toBe(8_000);
+  });
+
+  it('차례 → 서명된 트리거를 백그라운드 경로로 1회 전송, 서명은 워커 검증을 통과', async () => {
+    const f = fakeRpc({ svc_sched_poll: () => POLL_DUE });
+    const sent: Array<{ url: string; init: RequestInit }> = [];
+    const r = await runSchedulerCheck({ rpc: f.rpc, secret: SECRET, siteUrl: 'https://x.netlify.app/', deploy: DEPLOY, now: () => NOW,
+      fetchFn: async (url, init) => { sent.push({ url, init }); return new Response(null, { status: 202 }); } });
+    expect(r).toMatchObject({ dispatched: true, run_id: RUN });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toBe(`https://x.netlify.app${TRIGGER_PATH}`);
+    expect(sent[0].init.redirect).toBe('manual');
+    const sig = (sent[0].init.headers as Record<string, string>)[SIGNATURE_HEADER];
+    expect(verifyTrigger(SECRET, String(sent[0].init.body), sig, NOW)).toMatchObject({ ok: true, payload: { run_id: RUN, nonce: NONCE } });
+    expect(String(sent[0].init.body)).not.toContain(SECRET);
+  });
+
+  for (const [name, deps, reason] of [
+    ['비밀 미설정', { secret: null, siteUrl: 'https://x.netlify.app' }, 'TRIGGER_SECRET_NOT_CONFIGURED'],
+    ['http 주소', { secret: SECRET, siteUrl: 'http://x.netlify.app' }, 'SITE_URL_NOT_AVAILABLE'],
+    ['주소 없음', { secret: SECRET, siteUrl: null }, 'SITE_URL_NOT_AVAILABLE'],
+  ] as const) {
+    it(`${name} → 전송하지 않고 실행을 닫음(${reason})`, async () => {
+      const f = fakeRpc({ svc_sched_poll: () => POLL_DUE, svc_sched_abandon: () => ({ ok: true }) });
+      let sent = 0;
+      const r = await runSchedulerCheck({ rpc: f.rpc, ...deps, deploy: DEPLOY, fetchFn: async () => { sent++; return new Response(null, { status: 202 }); } });
+      expect(r).toMatchObject({ dispatched: false, reason });
+      expect(sent).toBe(0);
+      expect(f.calls.find((c) => c.fn === 'svc_sched_abandon')!.args).toEqual({ p_run_id: RUN, p_reason: reason });
+    });
+  }
+
+  it('202 가 아닌 응답(예: 404 미배포, 500) → 실행 닫음', async () => {
+    for (const status of [404, 500, 200, 301]) {
+      const f = fakeRpc({ svc_sched_poll: () => POLL_DUE, svc_sched_abandon: () => ({ ok: true }) });
+      const r = await runSchedulerCheck({ rpc: f.rpc, secret: SECRET, siteUrl: 'https://x.netlify.app', deploy: DEPLOY,
+        fetchFn: async () => new Response(null, { status }) });
+      expect(r).toMatchObject({ dispatched: false, reason: `TRIGGER_HTTP_${status}` });
+    }
+  });
+
+  it('전송 실패·무응답 → 실행 닫음(늦게 도착해도 서버가 시작 거부), 닫기 실패도 예외 없음', async () => {
+    const f = fakeRpc({ svc_sched_poll: () => POLL_DUE, svc_sched_abandon: () => { throw new Error('db down'); } });
+    const r = await runSchedulerCheck({ rpc: f.rpc, secret: SECRET, siteUrl: 'https://x.netlify.app', deploy: DEPLOY,
+      fetchFn: async () => { throw new TypeError('fetch failed'); } });
+    expect(r).toMatchObject({ dispatched: false, reason: 'TRIGGER_SEND_FAILED' });
+  });
+});
+
+function workerRpc(over: Record<string, (a: Record<string, unknown>) => unknown> = {}) {
+  return fakeRpc({
+    svc_sched_start: () => ({ ok: true, run_id: RUN, mode: 'mock' }),
+    svc_sched_finish: () => ({ ok: true }),
+    svc_worker_begin_tick: () => ({ started: false, reason: 'ALREADY_RUNNING', message: '다른 워커 실행이 진행 중입니다.' }),
+    ...over,
+  });
+}
+const signed = (b = body()) => ({ body: b, signature: signTrigger(SECRET, b) });
+const AGENTS = [{ code: 'claude-main', token: 't1' }];
+
+describe('백그라운드 워커', () => {
+  it('서명 실패·오래된 요청 → DB 를 건드리지 않고 거부', async () => {
+    const f = workerRpc();
+    expect(await runScheduledWorker({ body: body(), signature: 'v1=' + '0'.repeat(64) },
+      { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW })).toMatchObject({ accepted: false, reason: 'BAD_SIGNATURE' });
+    expect(await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW + 400_000 }))
+      .toMatchObject({ accepted: false, reason: 'STALE' });
+    expect(await runScheduledWorker(signed(), { rpc: f.rpc, secret: null, agents: AGENTS, providerFor: () => null, now: () => NOW }))
+      .toMatchObject({ accepted: false, reason: 'NOT_CONFIGURED' });
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it('서버가 nonce 를 거부(재전송·플랫폼 재시도) → tick 시작하지 않음', async () => {
+    const f = workerRpc({ svc_sched_start: () => ({ ok: false, reason: 'ALREADY_STARTED_OR_CLOSED' }) });
+    const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
+    expect(r).toMatchObject({ accepted: false, reason: 'ALREADY_STARTED_OR_CLOSED' });
+    expect(f.calls.map((c) => c.fn)).toEqual(['svc_sched_start']);
+    expect(f.calls[0].args).toEqual({ p_run_id: RUN, p_nonce: NONCE });
+  });
+
+  it('시작 RPC 실패(처리 여부 불명) → 실행하지 않음, 예외 없음', async () => {
+    const f = workerRpc({ svc_sched_start: () => { throw new Error('timeout'); } });
+    const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
+    expect(r).toMatchObject({ accepted: false, reason: 'START_RPC_FAILED' });
+    expect(f.calls.some((c) => c.fn === 'svc_worker_begin_tick')).toBe(false);
+  });
+
+  it('워커 토큰 없음 → 실행 실패로 기록(tick 없음)', async () => {
+    const f = workerRpc();
+    const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: [], providerFor: () => null, now: () => NOW });
+    expect(r).toMatchObject({ accepted: true, status: 'failed', reason: 'WORKER_TOKENS_NOT_CONFIGURED' });
+    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_status: 'failed', p_tick_id: null });
+  });
+
+  it('수동 실행과 경쟁: tick 을 시작하지 못하면 skipped 로 기록(다음 슬롯으로 이월)', async () => {
+    const f = workerRpc();
+    const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
+    expect(r).toMatchObject({ accepted: true, status: 'skipped', reason: 'ALREADY_RUNNING' });
+    expect(f.calls.find((c) => c.fn === 'svc_worker_begin_tick')!.args).toMatchObject({ p_trigger: 'scheduled', p_requested_by: null });
+    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_status: 'skipped', p_reason: 'ALREADY_RUNNING' });
+  });
+
+  it('정상: trigger=scheduled 로 tick 실행 → tick 연결해 completed 기록', async () => {
+    const f = workerRpc({
+      svc_worker_begin_tick: () => ({ started: true, tick_id: 'tick-1', mode: 'mock',
+        config: { enabled: true, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 0, max_reviews_per_tick: 0, auto_review: false,
+                  tick_interval_minutes: 15, call_timeout_seconds: 25, max_output_tokens: 500, max_review_calls: 2 } }),
+      svc_worker_end_tick: () => ({ ok: true }),
+    });
+    const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
+    expect(r).toMatchObject({ accepted: true, status: 'completed', reason: null, tick: { tick_id: 'tick-1' } });
+    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_status: 'completed', p_tick_id: 'tick-1' });
+  });
+
+  it('엔진 예외·종료 기록 실패에도 예외를 던지지 않음(플랫폼 재시도 방지)', async () => {
+    const f = workerRpc({
+      svc_worker_begin_tick: () => { throw new Error('boom'); },
+      svc_sched_finish: () => { throw new Error('db down'); },
+    });
+    const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
+    expect(r).toMatchObject({ accepted: true, status: 'failed' });
+    expect(r.reason).toContain('WORKER_ERROR');
+  });
+});
+
+it('서명 헤더 이름은 소문자(HTTP 헤더 정규화와 무관하게 일치)', () => expect(SIGNATURE_HEADER).toBe(SIGNATURE_HEADER.toLowerCase()));

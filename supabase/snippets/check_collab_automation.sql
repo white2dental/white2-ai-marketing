@@ -8,16 +8,17 @@ select check_name, pass from (values
   ('신규 테이블 브라우저 직접 접근 불가',
     not exists (select 1 from unnest(array['agent_credentials','agent_api_requests','worker_ticks','budget_reservations']) t
       where has_table_privilege('authenticated', 'public.' || t, 'SELECT') or has_table_privilege('anon', 'public.' || t, 'SELECT'))),
-  ('설정 3개 (안전한 기본값: 꺼짐·모의·한도 미설정)',
-    (select count(*) = 3 from public.system_settings where key in ('automation.worker','automation.agent_api','budget.limits'))
-    and (select value ->> 'mode' = 'mock' and value ->> 'enabled' = 'false' from public.system_settings where key = 'automation.worker')),
-  ('svc_* 8개는 service_role 만 실행',
+  ('설정 3개 존재 (적용 직후 기본값: 꺼짐·모의·한도 미설정 — 운영 중에는 관리자가 바꾼 값일 수 있음)',
+    (select count(*) = 3 from public.system_settings where key in ('automation.worker','automation.agent_api','budget.limits'))),
+  ('2-B svc_* 8개는 service_role 만 실행 (2-C 의 svc_sched_* 는 check_collab_scheduler.sql)',
     (select count(*) = 8 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-      where n.nspname = 'public' and p.proname like 'svc\_%' and has_function_privilege('service_role', p.oid, 'execute')
+      where n.nspname = 'public' and p.proname like 'svc\_%' and p.proname not like 'svc\_sched\_%'
+        and has_function_privilege('service_role', p.oid, 'execute')
         and not has_function_privilege('authenticated', p.oid, 'execute') and not has_function_privilege('anon', p.oid, 'execute'))),
-  ('auto_* 관리자 래퍼 6개 = SECURITY INVOKER',
+  ('2-B auto_* 관리자 래퍼 6개 = SECURITY INVOKER',
     (select count(*) = 6 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-      where n.nspname = 'public' and p.proname like 'auto\_%' and not p.prosecdef)),
+      where n.nspname = 'public' and p.proname in ('auto_get_status', 'auto_issue_agent_token', 'auto_revoke_agent_token',
+        'auto_set_emergency_stop', 'auto_reconcile_reservation', 'auto_set_agent_model') and not p.prosecdef)),
   ('Advisor 0029: authenticated 실행 가능한 public SECURITY DEFINER 함수 0개',
     not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.prosecdef and has_function_privilege('authenticated', p.oid, 'execute'))),

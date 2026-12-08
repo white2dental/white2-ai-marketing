@@ -108,8 +108,13 @@ describe('상태 표시와 오류 변환', () => {
 });
 
 // ---- Phase 2-B 자동화 화면 로직 ----
-import { liveBlockers, nextCheckLabel, usagePct, validateIssueToken, validateModelForm } from '../src/modules/collaboration/automationLogic';
-import type { AutomationStatus } from '../src/types/automation';
+import { liveBlockers, nextCheckLabel, scheduleBlockLabel, scheduleState, usagePct, validateIssueToken, validateModelForm } from '../src/modules/collaboration/automationLogic';
+import type { AutomationStatus, ScheduleStatus } from '../src/types/automation';
+
+const baseSchedule = (): ScheduleStatus => ({
+  enabled: false, interval_minutes: 15, check_every_minutes: 5, deployed: false, heartbeat: null,
+  blocked_reason: 'NOT_DEPLOYED', next_run_at: null, last_success: null, last_failure: null, active: null, recent_runs: [],
+});
 
 const baseStatus = (): AutomationStatus => ({
   worker: { enabled: false, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 1, max_reviews_per_tick: 1, auto_review: true, tick_interval_minutes: 15, call_timeout_seconds: 25, max_output_tokens: 2000, max_review_calls: 2 },
@@ -148,11 +153,30 @@ describe('자동화 화면 로직', () => {
     expect(liveBlockers(s, { providers: { anthropic: true }, worker_tokens: { 'claude-main': true }, service_role: true })).toEqual([]);
     expect(liveBlockers(s, null)).toEqual(['Claude 에이전트: API 키 설정 여부 확인 불가']);
   });
-  it('다음 점검: 정기 실행 미배포·비상 정지 우선 표시', () => {
+  it('다음 점검: 서버 값만 사용 — 미연동·미배포·차단 사유·비상 정지 우선, 정상일 때만 시각', () => {
     const s = baseStatus();
+    expect(nextCheckLabel(s, (x) => x)).toContain('미연동');           // Phase 2-C 마이그레이션 전(구버전 서버)
+    s.schedule = baseSchedule();
     expect(nextCheckLabel(s, (x) => x)).toContain('미배포');
+    s.scheduled_deployed = true;
+    s.schedule = { ...baseSchedule(), deployed: true, blocked_reason: 'SCHEDULE_DISABLED' };
+    expect(nextCheckLabel(s, (x) => x)).toContain('정기 실행 스위치 꺼짐');
+    s.schedule = { ...baseSchedule(), deployed: true, enabled: true, blocked_reason: null, next_run_at: '2027-01-01T00:15:00Z' };
+    s.next_tick_at = '2027-01-01T00:15:00Z';
+    expect(nextCheckLabel(s, (x) => `T(${x})`)).toBe('T(2027-01-01T00:15:00Z) 이후 첫 5분 점검');
     s.worker.emergency_stop = true;
     expect(nextCheckLabel(s, (x) => x)).toContain('비상 정지');
+  });
+  it('정기 실행 상태 배지: 고정값 없이 신호·차단 사유로만 판단', () => {
+    expect(scheduleState(undefined).label).toContain('미연동');
+    expect(scheduleState(baseSchedule()).label).toContain('미배포');
+    expect(scheduleState({ ...baseSchedule(), deployed: true, blocked_reason: 'WORKER_DISABLED' })).toEqual({ tone: 'serious', label: '배포됨 · 실행 차단' });
+    expect(scheduleState({ ...baseSchedule(), deployed: true, enabled: true, blocked_reason: null })).toEqual({ tone: 'good', label: '동작' });
+    expect(scheduleBlockLabel('TICK_RUNNING')).toContain('다음 점검');
+    expect(scheduleBlockLabel('SOMETHING_NEW')).toBe('SOMETHING_NEW');   // 모르는 코드는 그대로 표시(숨기지 않음)
+    expect(scheduleBlockLabel(null)).toBeNull();
+    expect(scheduleBlockLabel('TRIGGER_HTTP_404')).toContain('HTTP 404');
+    expect(scheduleBlockLabel('NOT_FINISHED')).toContain('회수');
   });
   it('사용률: 한도 미설정이면 null', () => {
     expect(usagePct(50, 0)).toBeNull();

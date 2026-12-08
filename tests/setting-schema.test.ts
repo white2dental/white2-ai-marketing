@@ -62,6 +62,8 @@ describe('Phase 2-B 설정', () => {
     expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), enabled: 'yes' } as never)).toBeTruthy();
     // 동기 서버 함수 제한: 호출 제한 시간 40초 초과 거부, 검수 호출 한도 1~5
     expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), call_timeout_seconds: 600 } as never)).toMatch(/5~40/);
+    expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), tick_interval_minutes: 7 } as never)).toMatch(/5분 단위/);
+    expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), tick_interval_minutes: 30 } as never)).toBeNull();
     expect(validateSettingValue('automation.worker', { ...(DEFAULTS['automation.worker'] as object), max_review_calls: 0 } as never)).toMatch(/1~5/);
   });
   it('에이전트 API 정책 범위', () => {

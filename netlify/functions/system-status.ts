@@ -17,6 +17,7 @@ const SERVER_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'AGENT_TOKEN_GPT_MAIN',
   'AGENT_TOKEN_CLAUDE_MAIN',
+  'SCHEDULER_TRIGGER_SECRET',
 ] as const;
 
 const PUBLIC_BUILD_KEYS = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY'] as const;
@@ -75,6 +76,8 @@ export default async (req: Request): Promise<Response> => {
     providers: { anthropic: isSet('ANTHROPIC_API_KEY'), openai: isSet('OPENAI_API_KEY') },
     worker_tokens: { 'gpt-main': isSet('AGENT_TOKEN_GPT_MAIN'), 'claude-main': isSet('AGENT_TOKEN_CLAUDE_MAIN') },
     service_role: isSet('SUPABASE_SERVICE_ROLE_KEY'),
+    // Phase 2-C: 정기 실행 트리거 서명 비밀(32자 이상일 때만 설정됨으로 본다 — 값은 반환하지 않음)
+    scheduler_secret: (process.env.SCHEDULER_TRIGGER_SECRET ?? '').trim().length >= 32,
   };
 
   return json(200, { ok: true, checked_at: new Date().toISOString(), server_env, connections });

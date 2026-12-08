@@ -15,12 +15,17 @@ import {
   runWorkerOnce,
   setAgentModel,
   setEmergencyStop,
+  setSchedule,
 } from '../../services/automationService';
 import { toDataError } from '../../services/errors';
 import { fetchServerStatus, type ServerConnections } from '../../services/systemService';
 import type { AutomationStatus, TickEvent, WorkerRunResponse } from '../../types/automation';
 import {
   RESERVATION_STATUS_LABELS,
+  SCHEDULE_RUN_STATUS_LABELS,
+  scheduleBlockLabel,
+  scheduleRunTone,
+  scheduleState,
   TICK_STATUS_LABELS,
   TICK_TRIGGER_LABELS,
   WORKER_MODE_LABELS,
@@ -73,6 +78,7 @@ export function AutomationPage() {
       {s && (
         <>
           <ModePanel s={s} conn={env.data ?? null} isAdmin={isAdmin} isOwner={isOwner} onChanged={status.reload} />
+          <SchedulePanel s={s} conn={env.data ?? null} isAdmin={isAdmin} isOwner={isOwner} onChanged={status.reload} />
           <BudgetPanel s={s} isOwner={isOwner} onChanged={status.reload} />
           <AgentsPanel s={s} conn={env.data ?? null} isOwner={isOwner} onChanged={status.reload} />
           {s.tokens && <TokensPanel s={s} isOwner={isOwner} isAdmin={isAdmin} onChanged={status.reload} />}
@@ -157,8 +163,9 @@ function ModePanel({ s, conn, isAdmin, isOwner, onChanged }: {
         />
         <StatTile
           label="자동 실행 (정기 · 실제 호출)"
-          value={s.scheduled_deployed && w.enabled && w.mode === 'live' && blockers.length === 0 ? <Badge tone="good">동작</Badge> : <NotConnectedBadge text="미활성" />}
-          hint={`실행 모드: ${WORKER_MODE_LABELS[w.mode]} · 스위치 ${w.enabled ? 'ON' : 'OFF'}`}
+          value={s.schedule && s.scheduled_deployed && !s.schedule.blocked_reason && w.mode === 'live' && blockers.length === 0
+            ? <Badge tone="good">동작</Badge> : <NotConnectedBadge text="미활성" />}
+          hint={`실행 모드: ${WORKER_MODE_LABELS[w.mode]} · 실제 호출 스위치 ${w.enabled ? 'ON' : 'OFF'} · 정기 실행 ${s.schedule?.enabled ? 'ON' : 'OFF'}`}
         />
         <StatTile label="다음 자동 점검" value={<span className="small">{nextCheckLabel(s, fmtDateTime)}</span>} />
         <StatTile
@@ -182,6 +189,105 @@ function ModePanel({ s, conn, isAdmin, isOwner, onChanged }: {
       </div>
       {msg && <div className="alert alert-info">{msg}</div>}
       {run && <RunResult r={run} />}
+    </Panel>
+  );
+}
+
+/** Phase 2-C 정기 자동 실행: 모든 값은 서버 기록(예약 함수 신호·실행 기록) 근거. 고정값 없음 */
+function SchedulePanel({ s, conn, isAdmin, isOwner, onChanged }: {
+  s: AutomationStatus; conn: ServerConnections | null; isAdmin: boolean; isOwner: boolean; onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const sc = s.schedule;
+  const st = scheduleState(sc);
+
+  const toggle = async () => {
+    if (!sc) return;
+    const on = !sc.enabled;
+    if (on && !window.confirm('정기 자동 실행을 켭니다. 실제 호출 모드이면 예산 한도 안에서 유료 API 가 주기적으로 호출될 수 있습니다. 진행하시겠습니까?')) return;
+    const reason = window.prompt(on ? '정기 실행 켜기 사유를 입력하십시오 (소유자만 가능).' : '정기 실행 끄기 사유를 입력하십시오.');
+    if (!reason?.trim()) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await setSchedule(on, reason.trim());
+      setMsg(r.changed ? (on ? '정기 실행을 켰습니다. 다음 5분 점검부터 적용됩니다.' : '정기 실행을 껐습니다.') : '변경 사항이 없습니다.');
+      onChanged();
+    } catch (e) {
+      setMsg(toDataError(e).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const hb = sc?.heartbeat ?? null;
+  const canToggle = sc && ((sc.enabled && isAdmin) || (!sc.enabled && isOwner));
+  return (
+    <Panel
+      title="정기 자동 실행"
+      subtitle="Netlify 예약 함수가 5분마다 점검하고, 서버가 정한 주기에 맞을 때만 서명된 1회용 트리거로 백그라운드 워커를 실행합니다."
+      actions={canToggle ? (
+        <button className={`btn ${sc!.enabled ? 'btn-danger' : ''}`} onClick={toggle} disabled={busy}>
+          {sc!.enabled ? '정기 실행 끄기' : '정기 실행 켜기'}
+        </button>
+      ) : undefined}
+    >
+      {!sc ? (
+        <EmptyState title="미연동">정기 실행 마이그레이션(20261210000100_collab_scheduler.sql)이 적용되지 않았습니다. GPT 검수와 관리자 승인 후 적용됩니다.</EmptyState>
+      ) : (
+        <>
+          <div className="stat-grid">
+            <StatTile label="상태" value={<Badge tone={st.tone}>{st.label}</Badge>}
+              hint={sc.blocked_reason ? scheduleBlockLabel(sc.blocked_reason) ?? undefined : undefined} />
+            <StatTile label="정기 실행 스위치" value={<Badge tone={sc.enabled ? 'good' : 'neutral'}>{sc.enabled ? 'ON' : 'OFF (기본)'}</Badge>}
+              hint="켜기 소유자 · 끄기 관리자" />
+            <StatTile label="실행 주기 (서버 설정)" value={sc.interval_minutes != null ? `${fmtNumber(sc.interval_minutes)}분` : '—'}
+              hint={`점검 ${sc.check_every_minutes}분마다 · 주기 시작 후 첫 점검에 실행`} />
+            <StatTile label="예약 함수 신호" value={hb ? <span className="small">{fmtDateTime(hb.last_seen_at)}</span> : '신호 없음'}
+              hint={hb ? `${hb.deploy_context ?? '?'}${hb.deploy_published ? ' · 게시됨' : ' · 미게시'} · 마지막 판정 ${hb.last_decision === 'dispatched' ? '실행' : `건너뜀(${scheduleBlockLabel(hb.last_reason) ?? '—'})`}` : '배포 후 5분 안에 표시'} />
+            <StatTile label="다음 예정" value={<span className="small">{sc.next_run_at ? fmtDateTime(sc.next_run_at) : '없음'}</span>}
+              hint={sc.next_run_at ? '이 시각 이후 첫 5분 점검' : '차단 사유가 해소되면 계산'} />
+            <StatTile label="최근 성공" value={<span className="small">{sc.last_success ? fmtDateTime(sc.last_success.finished_at ?? sc.last_success.dispatched_at) : '기록 없음'}</span>} />
+            <StatTile label="최근 실패" value={<span className="small">{sc.last_failure ? fmtDateTime(sc.last_failure.dispatched_at) : '기록 없음'}</span>}
+              hint={scheduleBlockLabel(sc.last_failure?.reason) ?? undefined} />
+            <StatTile label="트리거 서명 비밀" value={conn == null ? '확인 불가' : conn.scheduler_secret ? <Badge tone="good">설정됨</Badge> : <NotConnectedBadge text="미설정" />}
+              hint="SCHEDULER_TRIGGER_SECRET (서버 전용, 32자 이상)" />
+          </div>
+          <p className="small muted">
+            정기 실행도 비상 정지·실제 호출 스위치·예산 한도·작업 유형 제한이 모두 적용되며, 과금이 불확실한 작업은 대사 전까지 자동으로 다시 호출하지 않습니다.
+            승인이 필요한 결과는 관리자 승인 전 완료되지 않습니다.
+          </p>
+          {sc.recent_runs.length === 0 ? (
+            <EmptyState title="정기 실행 기록 없음">정기 실행이 켜지고 운영 배포의 예약 함수가 동작하면 기록됩니다.</EmptyState>
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table compact">
+                <thead>
+                  <tr><th>주기 시작</th><th>상태</th><th>모드</th><th>처리</th><th>사유</th><th>시작 요청</th></tr>
+                </thead>
+                <tbody>
+                  {sc.recent_runs.map((r) => (
+                    <tr key={r.id}>
+                      <td>{fmtDateTime(r.slot_at)}</td>
+                      <td><Badge tone={scheduleRunTone(r.status)}>{SCHEDULE_RUN_STATUS_LABELS[r.status]}</Badge></td>
+                      <td>{WORKER_MODE_LABELS[r.mode]}</td>
+                      <td className="small">
+                        {r.summary && typeof r.summary.executed === 'number'
+                          ? `실행 ${r.summary.executed} · 검수 ${String(r.summary.reviewed ?? 0)}${r.summary.deadline_hit ? ' · 일부 다음으로' : ''}`
+                          : '—'}
+                      </td>
+                      <td className="small">{scheduleBlockLabel(r.reason) ?? '—'}</td>
+                      <td className="small">{r.start_attempts}회{r.start_attempts > 1 ? ' (재전송 거부)' : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+      {msg && <div className="alert alert-info">{msg}</div>}
     </Panel>
   );
 }

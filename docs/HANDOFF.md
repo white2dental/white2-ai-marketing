@@ -7,17 +7,30 @@
 
 - Phase 1: 실제 운영 환경 적용 완료 (Supabase 22개 테이블·RLS, 소유자 로그인, Netlify 배포)
 - Phase 2-A 공동 협업 엔진: 실제 Supabase 에 적용되어 GPT↔Claude 공동 작업에 사용 중
-- Phase 2-B 자동 협업 엔진: 브랜치 `claude/funny-fermi-952vxd`. GPT 1차 75점 → 수정, 2차 85점(필수 2건 + 추가 안전장치) → 수정 완료(3번째 시도), **GPT 3차 검수 대기**. 마이그레이션 `20261209000100_collab_automation.sql` 은 **운영 DB 미적용**
-- 실행 방식: 수동(관리자가 GPT/Claude 세션에서 확인 지시). 자동 실행 워커는 코드만 있고 꺼짐·미연동
+- Phase 2-B 자동 협업 엔진: main(`d906af2`) 병합·운영 DB 적용 완료. 2026-12-08 운영 실측: 모의 1회 성공(90점·done), 실제 1회 성공(19.4초, Claude 6.69원·GPT 2.22원, 100점·관리자 승인 done). 그 전 실제 1회는 HTTP 401 → 과금 불확실 35원(미대사, 변경 금지)
+- 현재 워커: 모드 live, 실제 호출 스위치 OFF, 비상 정지 OFF, 간격 15분
+- Phase 2-C 정기 자동 실행: 브랜치 `phase2c-scheduler`(main `d906af2` 기준). 개발·로컬 검증 완료, **GPT 검수 대기**. 신규 마이그레이션 `20261210000100_collab_scheduler.sql` **운영 미적용**, Netlify 미배포, 정기 실행 스위치 기본 OFF
+- 실행 방식: 수동(세션 지시) + 관리자 1회 실행(/api/collab-worker). 정기 실행은 미배포
 
 ## 관리자 대기 항목 (awaiting_approval)
 
-1. GPT 검수(Phase 2-B 작업 424f1019) → 관리자 승인 후 main 병합
-2. 승인 시 SQL Editor 에서 `supabase/migrations/20261209000100_collab_automation.sql` 1회 실행(기존 SQL 재실행 금지) → `supabase/snippets/check_collab_automation.sql` 16행 모두 true
-3. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시, SQL 로 불가)
-4. (별도 승인) Netlify 환경변수 `SUPABASE_SERVICE_ROLE_KEY`, `AGENT_TOKEN_GPT_MAIN`/`AGENT_TOKEN_CLAUDE_MAIN`, 필요 시 신규 전용 AI 키 → 모의 실행 확인 → 한도·모델·가격 입력 → 실제 모드 → 정기 실행 (docs/AUTOMATION.md 9절)
+1. GPT 검수(Phase 2-C 작업 24e389e0) → 관리자 승인 후 `phase2c-scheduler` main 병합
+2. 승인 시 SQL Editor 에서 `supabase/migrations/20261210000100_collab_scheduler.sql` 1회 실행(기존 SQL 재실행 금지) → `check_collab_scheduler.sql` 14행 + `check_collab_automation.sql` 16행 모두 true
+3. Netlify 환경변수 `SCHEDULER_TRIGGER_SECRET`(관리자 생성, 32자 이상) → 운영 배포 → 화면에서 신호 확인 → 모의로 정기 실행 1회 확인 → (별도 승인) 실제 모드 정기 실행 (docs/AUTOMATION.md 11-5)
+4. 과금 불확실 35원(HTTP 401, 2026-12-08) 대사 — Anthropic 콘솔 사용량과 비교 후 owner 가 화면에서 확정
+5. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시, SQL 로 불가)
 
 ## 작업 기록
+
+### 2026-12-08 · Claude · Phase 2-C 정기 자동 실행 및 운영 안정화 · review (GPT 검수 대기)
+- Netlify 공식 문서 확인: 예약 30초·게시 배포만·URL 호출 불가·UTC / 백그라운드 15분·즉시 202·1분·2분 재시도·인증 안내 없음 / 동기 60초 / GB-Hour 과금 → 예약 함수에서 runTick 직접 실행 안(25초) 폐기
+- 구조: 예약 함수(5분, 점검·신호·서명 트리거만) → 백그라운드 워커(HMAC + 5분 창 + DB 1회용 nonce, runTick 'scheduled' 240초) → 실행 기록. 주기 = 서버 설정(5의 배수, UTC 슬롯), 슬롯당 1회, 진행 중 1개, 회수(10분·30분)
+- 정기 실행 스위치 `automation.schedule` 기본 OFF(켜기 owner·끄기 admin), 비상 정지·실제 호출 스위치·모드 경계·예산·작업 유형 제한 그대로. 신원 강제 정책 변경 없음
+- 화면: "정기 자동 실행" 패널(근거 있는 값만: 신호·차단 사유·최근 성공/실패·다음 예정·비밀 설정 여부), 고정 `scheduled_deployed=false` 제거
+- 신규 마이그레이션 `20261210000100_collab_scheduler.sql`(추가만, 기존 마이그레이션 무수정). 운영 함수 8개 해시가 main 과 같음을 읽기 전용 확인. 롤백 SQL 로컬 검증
+- 검증: DB 4종(collab_sched_test 신규), E2E 31(정기 12 신규), 단위 154, typecheck·lint·build·민감정보, 화면(Chrome 3상태×2역할), 확인 SQL 14+16행 true
+- 미검증: 실제 Netlify 예약·백그라운드 동작, 실제 PostgREST 경유, 실제 공급사 호출, 실제 Netlify 청구액
+- 하지 않은 것: 운영 DB 적용, main 병합, Netlify 배포, 실제 유료 호출, 정기 실행 활성화, white2-column·카페24 변경
 
 ### 2026-12-08 · Claude · Phase 2-B GPT 2차 검수(85점) 반영 · review (GPT 3차 검수 대기)
 - (1) 공급사 제한 시간: 요청 시작~본문 수신·JSON 파싱 완료까지 하나의 AbortController·절대 deadline(`providers.ts send`). 헤더 즉시·본문 정지 = `BODY_TIMEOUT`(불확실, 재호출 차단), 본문 끊김 = `BODY_READ_ERROR`

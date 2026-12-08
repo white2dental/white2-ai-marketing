@@ -82,12 +82,55 @@ export interface AgentTokenRow {
   use_count: number;
 }
 
+/** Phase 2-C 정기 실행 기록 (schedule_runs, nonce 해시는 서버가 제외) */
+export interface ScheduleRun {
+  id: string;
+  slot_at: string;
+  interval_minutes: number;
+  mode: WorkerMode;
+  status: 'dispatched' | 'running' | 'completed' | 'failed' | 'skipped' | 'lost';
+  deploy_id: string | null;
+  dispatched_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  start_attempts: number;
+  tick_id: string | null;
+  reason: string | null;
+  summary: Record<string, unknown>;
+}
+
+/** Phase 2-C 정기 실행 현황 — 모두 서버 기록(예약 함수 신호·실행 기록)에서 계산된 값 */
+export interface ScheduleStatus {
+  enabled: boolean;
+  interval_minutes: number | null;
+  check_every_minutes: number;
+  /** 운영(published) 배포의 예약 함수 신호가 최근 12분 안에 있음 */
+  deployed: boolean;
+  heartbeat: {
+    last_seen_at: string;
+    deploy_id: string | null;
+    deploy_context: string | null;
+    deploy_published: boolean | null;
+    last_decision: 'dispatched' | 'skipped';
+    last_reason: string | null;
+    beats_total: number;
+  } | null;
+  blocked_reason: string | null;
+  next_run_at: string | null;
+  last_success: ScheduleRun | null;
+  last_failure: ScheduleRun | null;
+  active: ScheduleRun | null;
+  recent_runs: ScheduleRun[];
+}
+
 export interface AutomationStatus {
   worker: WorkerConfig;
   agent_api: { require_verified_identity: boolean; rate_limit_per_minute: number; max_token_days: number };
   budget_limits: { daily_krw: number; per_task_krw: number; per_call_max_krw: number; usd_krw_rate: number };
   budget_monthly: { total?: number; by_platform?: Record<string, number> };
   scheduled_deployed: boolean;
+  /** Phase 2-C 마이그레이션 적용 전(구버전 서버)에는 없음 */
+  schedule?: ScheduleStatus;
   last_tick: WorkerTick | null;
   next_tick_at: string | null;
   recent_ticks: WorkerTick[];

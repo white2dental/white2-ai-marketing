@@ -1,21 +1,30 @@
-# AUTOMATION — GPT·Claude 자동 협업 엔진 (Phase 2-B)
+# AUTOMATION — GPT·Claude 자동 협업 엔진 (Phase 2-B · 2-C)
 
-> 상태(2026-12-07): **개발 완료 · 운영 미적용.** 코드·신규 마이그레이션·테스트는 개발 브랜치에 있으며,
-> 운영 DB 적용·main 병합·자동 실행 활성화·API 키 등록·유료 호출은 **GPT 검수 + 관리자 승인 후**에만 진행한다.
-> 기존 전문칼럼 저장소·예약 작업·키·예산, 카페24 홈페이지는 사용하지도 변경하지도 않는다.
+> **운영 상태(2026-12-08 실측, 운영 DB 읽기 전용 조회)** — Phase 2-B 는 main(`d906af2`) 병합·운영 DB 적용 완료.
+> - 모의 실행(관리자 1회): 13:25 KST 성공 — 테스트 작업 실행 → GPT 모의 검수 90점 → 관리자 승인 `done`
+> - 실제 실행(관리자 1회): 16:02 KST 성공 — **19.4초**, 실행+교차 검수 2회 호출, **Claude 6.69원 · GPT 2.22원**(공급사 보고 사용량으로 정산),
+>   GPT 검수 **100점** → 관리자 승인 `done`
+> - 그 전 15:46 KST 실제 실행 1건은 공급사 인증 오류(HTTP 401, `PROVIDER_AUTH`)로 실패 → 규칙대로 **과금 불확실 35원(추정액) 기록, 미대사**.
+>   이 기록은 변경하지 않는다(401 의 무과금 여부는 공식 근거 미확인 → 판정 변경 금지).
+> - 현재 워커 설정: 실행 모드 `live`, 실제 호출 스위치 **OFF**(`enabled=false`), 비상 정지 OFF, 정기 실행 간격 15분.
+>
+> **Phase 2-C 정기 자동 실행(11절)**: 개발 브랜치 `phase2c-scheduler` · **운영 미적용**. 신규 마이그레이션 `20261210000100_collab_scheduler.sql`,
+> Netlify 예약 함수·백그라운드 함수는 배포하지 않았고 정기 실행 스위치는 기본 OFF.
+> 운영 DB 적용·main 병합·Netlify 배포·실제 유료 호출·정기 실행 활성화는 **GPT 검수 + 관리자 별도 승인 후**에만 진행한다.
+> 기존 전문칼럼 저장소(white2-column)·예약 작업·키·예산, 카페24 홈페이지는 사용하지도 변경하지도 않는다.
 
 ## 1. 요약
 
 | 항목 | 상태 |
 |---|---|
 | 수동 실행 (관리자가 GPT·Claude 세션에 지시, Phase 2-A) | 동작 (운영) |
-| 에이전트 토큰 게이트웨이 `/api/agent` · 서버 신원 확인 | 구현 · **운영 미적용** |
-| 서버 워커 1회 실행 `/api/collab-worker` (모의/실제) | 구현 · **운영 미적용** |
-| 모의 실행 (테스트 작업만, 비용 없음) | 구현 · 로컬 E2E 검증 |
-| 실제 호출 (Anthropic Messages / OpenAI Responses) | 구현 · **키·모델·한도 미설정 → 자동 차단(fail closed)** |
-| 정기 자동 실행 (예약 함수) | **미배포** — 활성화 절차만 문서화(9절) |
-| 예산 예약·정산·대사 | 구현 · 로컬 DB 검증 |
-| 비상 정지 | 구현 · 로컬 DB/화면 검증 |
+| 에이전트 토큰 게이트웨이 `/api/agent` · 서버 신원 확인 | 운영 적용 (신원 강제 정책은 OFF 유지) |
+| 서버 워커 1회 실행 `/api/collab-worker` (모의/실제) | 운영 적용 · 모의·실제 각 1회 성공(2026-12-08) |
+| 모의 실행 (테스트 작업만, 비용 없음) | 운영 성공 |
+| 실제 호출 (Anthropic Messages / OpenAI Responses) | 운영 성공 1회 · 현재 실제 호출 스위치 OFF |
+| 정기 자동 실행 (예약 트리거 → 백그라운드 워커, Phase 2-C) | **개발 완료 · 운영 미적용 · 기본 OFF** (11절) |
+| 예산 예약·정산·대사 | 운영 적용 · 불확실 1건(35원) 미대사 |
+| 비상 정지 | 운영 적용 |
 
 ## 2. 공식 문서 조사 결과 (2026-12-07)
 
@@ -228,25 +237,8 @@
 4. 테스트 작업 등록 → "모의 1회 실행" → 실행 기록·검수·승인 대기 확인 (비용 0).
 5. (실제 호출 승인 시) 이 프로젝트 전용 신규 키 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` 등록, 공급사 콘솔 지출 한도 설정,
    화면에서 모델 ID·단가 지정(공식 가격 페이지 확인), 운영 설정에서 예산 한도·월 예산·환율 입력, 워커 모드 `실제 호출` + 자동 실행 스위치 ON → "실제 1회 실행".
-6. (정기 실행 승인 시) 예약 함수 추가·배포. 예약 함수는 30초 제한이므로 `budgetMs: 25_000` 으로 실행한다 → 남은 시간에 맞춰 호출 제한 시간이
-   자동으로 줄고(최대 20초), 부족하면 다음 실행으로 미룬다. 더 긴 호출이 필요하면 백그라운드 함수(15분)로 분리하되, 플랫폼 자동 재시도가 있어도
-   dispatch 1회·미해결 호출 차단으로 같은 호출이 반복되지 않는다:
-
-```ts
-// netlify/functions/collab-worker-scheduled.ts (관리자 승인 전 배포 금지)
-import { runTick } from '../lib/worker/engine.ts';
-import { providerFromEnv, serviceRpc, workerAgents } from '../lib/worker/server.ts';
-export default async () => {
-  const rpc = serviceRpc();
-  const agents = workerAgents();
-  if (!rpc || agents.length === 0) return; // 연결 미설정 → 아무것도 하지 않음
-  await runTick({ rpc, agents, providerFor: (p) => providerFromEnv(p), executorRef: 'netlify scheduled' },
-                { trigger: 'scheduled', budgetMs: 25_000 });
-};
-export const config = { schedule: '*/15 * * * *' };
-```
-
-   배포 후 `auto_get_status.scheduled_deployed` 표시는 별도 변경으로 true 로 바꾼다(현재 고정 false).
+6. (정기 실행) **Phase 2-C 의 11절 절차를 따른다.** 예전 초안(예약 함수에서 `runTick` 을 25초 예산으로 직접 실행)은 폐기했다:
+   예약 함수 30초 제한 안에서는 호출 1회 + 기록 여유 8초가 빠듯해 시간 초과·과금 불확실 위험이 있기 때문이다(11-1).
 7. 두 AI 모두 토큰 경로 사용이 확인되면 "검증된 신원 강제" ON.
 
 ### 필요한 키·설정·비용
@@ -270,3 +262,157 @@ export const config = { schedule: '*/15 * * * *' };
   tick 을 중단한다(해제가 늦게 도착한 dispatch 보다 먼저면 그 dispatch 는 `NOT_RESERVED` 로 거부되고, 늦으면 dispatch 가 해제로 덮인다 — 어느 쪽이든 공급사 호출은 없다).
 - 텍스트 워커 허용 작업 유형은 고정 목록이다. 새 문서형 유형은 새 마이그레이션과 엔진 목록을 함께 바꿔야 한다.
 - DB 소유자 권한(MCP·SQL Editor)은 모든 통제를 우회할 수 있으므로 사람·AI 모두 수동 개발·점검에만 사용한다.
+
+---
+
+## 11. Phase 2-C — 정기 자동 실행 (예약 트리거 → 인증된 백그라운드 워커)
+
+> 개발 브랜치 `phase2c-scheduler`(main `d906af2` 기준) · **운영 미적용** · 정기 실행 스위치 기본 OFF.
+> 기존 예산 예약·dispatch·ack·대사·작업 유형 허용 목록·비상 정지·모의/실제 경계·관리자 수동 실행·수동 MCP 흐름은 그대로이며,
+> 신원 강제 정책(`require_verified_identity`)은 바꾸지 않았다(OFF 유지).
+
+### 11-1. Netlify 공식 문서 확인(2026-12-08 조회)과 설계 비교
+
+| 사실 (공식 문서) | 근거 | 설계 반영 |
+|---|---|---|
+| 동기 함수 60초, 예약 함수 30초, 백그라운드 함수 15분 — 모두 변경 불가 | https://docs.netlify.com/build/functions/configuration/ | 예약 함수에서는 AI 호출을 하지 않는다. 실행은 백그라운드 함수(예산 240초) |
+| 예약 함수는 **게시된(published) 운영 배포에서만** 예약대로 실행, 미리보기·브랜치 배포는 실행 안 함 | https://docs.netlify.com/build/functions/scheduled-functions/ | 서버도 `context=production`·`published=true` 가 아니면 판정 거부(`NOT_PRODUCTION_DEPLOY`) |
+| 예약 함수는 URL 로 직접 호출할 수 없음, cron 은 UTC, POST 본문 사용 불가 | 같은 문서 | 예약 함수 = 점검·트리거 전용. cron `*/5 * * * *`(UTC) |
+| 예약 함수 실패 시 재시도 규칙은 문서에 없음 | 같은 문서 | 재시도에 의존하지 않음. 놓친 점검은 다음 5분 점검이 같은 슬롯을 처리 |
+| 백그라운드 함수: 호출자는 즉시 빈 202, 오류 시 **1분 뒤, 다시 실패하면 2분 뒤 재시도** | https://docs.netlify.com/build/functions/background-functions/ | 트리거는 202 가 아니면 실행을 닫음. 워커는 예외를 던지지 않고, 재시도는 1회용 nonce 로 거부 |
+| 백그라운드 함수 인증 방법은 문서에 없음(경로로 호출) | 같은 문서 | 공개 주소로 간주 → HMAC 서명 + 5분 창 + DB 1회용 nonce |
+| 백그라운드 요청·응답 256KB | configuration 문서 | 트리거 본문 2KB 이하(초과 거부) |
+| 함수 런타임 문맥: `context.deploy.{id, context, published}`, `context.site.url` | https://docs.netlify.com/build/functions/api/ | 배포 근거(신호) 기록, 트리거 주소 = 사이트 주 주소(https 만) |
+| 함수 런타임 환경변수 `URL` 제공 | https://docs.netlify.com/build/functions/environment-variables/ | `context.site.url` 없을 때만 사용 |
+| 과금: 함수 실행 시간 × 메모리(GB-Hour), 1 GB-Hour = 10 크레딧(크레딧 요금제) | https://docs.netlify.com/build/functions/usage-and-billing/ , https://docs.netlify.com/manage/accounts-and-billing/billing/billing-for-credit-based-plans/how-credits-work/ | 아래 비용 추정 |
+
+**이전 초안(예약 함수에서 runTick 25초 직접 실행)을 버린 이유**: 실측 수동 실행 19.4초(호출 2회)는 30초 안에 들어오지만, 호출 1회 최대 40초 + 기록 여유 8초를
+보장할 수 없다. 남은 시간이 부족하면 엔진이 호출을 미루므로 실제 호출이 거의 일어나지 않거나, 늦은 응답이 잘려 과금 불확실이 쌓인다.
+
+**비용 추정(Netlify, 크레딧 요금제·기본 1GB)**: 점검 함수 하루 288회 × 약 0.5초 ≈ 2.4분/일 ≈ 0.04 GB-Hour/일 → 월 약 12 크레딧.
+워커는 실행한 주기만(15분 주기면 최대 96회/일, 회당 약 20초 실측) ≈ 32분/일 ≈ 0.53 GB-Hour/일 → 월 약 160 크레딧(최대치, 할 일이 없으면 수 초).
+AI 비용은 기존 예산 한도(작업당·일·월)가 그대로 막는다. 실제 청구는 Netlify 사용량 화면으로 확인(추정치).
+
+### 11-2. 구조
+
+```
+ [Netlify 예약 함수 collab-scheduler]  5분마다(UTC), 운영 게시 배포에서만
+   └─ svc_sched_poll(deploy id·context·published)
+        · 신호 기록(scheduler_beats) ← 화면의 "배포 확인" 근거
+        · 오래된 실행 회수: 시작 안 됨 10분 / 종료 안 됨 30분 → lost
+        · 차단 판정: 비운영 배포 / 정기 실행 OFF / 비상 정지 / 실제 호출 스위치 OFF / 간격 5분 단위 아님
+                    / 진행 중 정기 실행 있음 / 이번 슬롯 이미 실행 / 다른 tick(수동 등) 진행 중
+        · 차례면 슬롯(UTC epoch ÷ 간격) 기록 1건 + 1회용 nonce(DB 에는 SHA-256 만)
+   └─ 차례면 POST {site}/api/collab-worker-run  (x-w2-trigger-signature: v1=HMAC-SHA256(본문), 본문 {run_id, nonce, ts})
+        · 202 가 아니거나 전송 실패·8초 초과 → svc_sched_abandon(실행 닫음, 늦게 도착한 요청도 거부)
+
+ [Netlify 백그라운드 함수 collab-worker-run]  최대 15분
+   └─ 서명·형식·5분 창 검증 → svc_sched_start(nonce 1회 소모 + 스위치·비상 정지·모드 재확인)
+   └─ runTick({trigger: 'scheduled', budgetMs: 240초})  ← 2-B 엔진 그대로(svc_worker_begin_tick 이 다시 검사)
+   └─ svc_sched_finish(completed / failed / skipped, tick 연결, 요약)
+```
+
+- **주기 = 서버 설정**: `automation.worker.tick_interval_minutes`(기본 15). 5분 점검과 실제 주기가 어긋나지 않도록 **5의 배수만 허용**
+  (DB 트리거 + 설정 화면 검증, 서버 판정도 `INTERVAL_NOT_ALIGNED` 로 차단). 슬롯은 UTC epoch 정렬 → 15분이면 :00/:15/:30/:45 이후 첫 점검.
+- **멱등성**: 슬롯당 실행 기록 1건(유니크) + 진행 중 정기 실행 1개(유니크 인덱스) + tick 동시 1개(2-B `worker_ticks_one_running`).
+- **재전송·재시도 방지**: HMAC 서명(서버 전용 비밀) + 발급 5분 창 + DB 1회용 nonce. 플랫폼 재시도·가로챈 요청 재전송은 `ALREADY_STARTED_OR_CLOSED`.
+- **강제 종료 안전**: 워커가 죽으면 정기 실행은 30분 뒤 `lost`, tick 은 임대 만료로 회수, 공급사 호출 중이던 예약은 2-B 규칙대로 만료 시 과금 불확실
+  → 대사 전 같은 작업 자동 재호출 없음. 다음 슬롯은 정상 실행.
+- **이월**: 한 번에 실행 1건·검수 1건(설정값). 남은 일은 다음 슬롯에서. 시간 부족 시 엔진이 호출 없이 다음으로 미룸(2-B deadline 규칙).
+- **수동 실행과 경쟁**: 수동 tick 진행 중이면 슬롯을 쓰지 않고 다음 점검에서 다시 판정(`TICK_RUNNING`). 트리거 후 수동이 먼저 시작하면 정기 실행은 `skipped`.
+- **실패 작업 자동 재호출 금지**: 정기 실행은 `assigned/queued` 작업만 점유(2-A·2-B 규칙). 과금 불확실·결과 미기록 작업은 대사 전 차단(E2E 확인).
+- **권한**: 정기 실행 켜기 = owner, 끄기 = admin 이상(비상 정지와 같은 원칙). 모든 변경은 설정 이력·감사 로그. `svc_sched_*` = service_role 전용.
+
+### 11-3. 추가·변경 파일
+
+| 파일 | 내용 |
+|---|---|
+| `supabase/migrations/20261210000100_collab_scheduler.sql` | **신규(추가만)**: 설정 `automation.schedule`(기본 OFF, owner), 값 검증 트리거, `schedule_runs`·`scheduler_beats`(RLS·브라우저 접근 없음), `svc_sched_poll/start/finish/abandon`, `auto_set_schedule`, `private.auto_get_status` 교체(`scheduled_deployed`·`next_tick_at` 을 근거 있는 값으로, `schedule` 항목 추가) |
+| `netlify/lib/worker/scheduler.ts` | 서명·검증, 예약 점검·백그라운드 워커 처리(테스트 가능한 순수 함수) |
+| `netlify/functions/collab-scheduler.ts` | 예약 함수(`*/5 * * * *`) |
+| `netlify/functions/collab-worker-run.ts` | 백그라운드 함수(`/api/collab-worker-run`) |
+| `netlify/functions/system-status.ts` | 트리거 서명 비밀 설정 여부(boolean, 32자 이상) |
+| 화면 `AutomationPage`·`automationLogic` | "정기 자동 실행" 패널: 상태(미연동/미배포/차단/동작), 스위치(owner 켜기·admin 끄기), 주기, 최근 신호, 다음 예정, 최근 성공·실패, 비밀 설정 여부, 실행 기록 |
+| 설정 화면 검증 | 정기 실행 간격 5분 단위 |
+| `supabase/snippets/check_collab_scheduler.sql` | 신규 읽기 전용 확인(14행) |
+| `supabase/snippets/check_collab_automation.sql` | 2-C 적용 후에도 맞도록 개수 검사를 2-B 함수 이름으로 고정, 설정 행은 존재만 확인(운영 값이 바뀌었으므로) |
+| `supabase/tests/rls_test.sql` | 설정 개수 12 → 13 |
+
+운영 DB 의 `private.auto_get_status` 등 8개 함수 정의 해시가 저장소(main)와 같음을 읽기 전용으로 확인(2026-12-08) → 교체 시 운영에만 있던 변경이 사라질 위험 없음.
+
+### 11-4. 테스트 결과 (로컬 DB·가짜 공급사, 유료 호출·운영 DB 변경 없음)
+
+| 구분 | 결과 |
+|---|---|
+| 로컬 DB `./scripts/test-db.sh` | rls_test · collab_test · collab_auto_test(2-B 그대로) · **collab_sched_test(신규 10단계)** 모두 PASSED: 권한 구조, 값 검증, 스위치 역할(owner 켜기·admin 끄기·viewer 불가·설정 화면 우회 불가), 차단 사유 5종(신호는 기록·실행 없음), 슬롯 1회·nonce 해시만·잘못된/재전송 nonce 거부·running 만 종료, 수동 tick 경쟁·트리거 실패 후 늦은 시작 거부, 트리거~시작 사이 스위치·모드 변경, 회수(10분·30분)·늦은 시작 거부, 현황 근거(최근 운영 신호만 배포 확인), 감사 로그 7종 |
+| E2E `./scripts/test-worker-e2e.sh` | 31/31: 모의 7 + 실제 모드 12(2-B 그대로) + **정기 실행 12(신규)** — OFF/신호만, 비운영 배포, 모의만(운영 작업·공급사 호출 없음·tick 연결), 같은 슬롯·재전송·위조 거부, 실제 모드 가짜 공급사(승인 대기·관리자 승인 필요), 과금 불확실 후 정기 실행 재호출 없음, 수동 경쟁 2종, 비상 정지 3종(시작 전·정지 중·실행 중), 예산 한도 차단, 장애 후 복구(lost → 다음 슬롯 정상), 트리거 404, 끄기·admin 켜기 불가 |
+| 단위 `npm test` | 154 PASS(이전 131): 서명·검증(위조·변조·5분 창·형식·크기), 예약 점검(전송·차단·202 외·전송 실패), 백그라운드 워커(거부·시작 실패·토큰 없음·경쟁 skipped·정상·예외 미전파), cron·경로·예산 상수, 화면 로직(미연동·미배포·차단·정상, 사유 문구), 설정 5분 단위 |
+| 정적 | typecheck·lint(경고 0)·build·민감정보(dist 번들 포함) PASS |
+| 화면 | 실제 Chrome + 빌드 결과 + 가짜 Supabase 응답으로 3상태(동작·꺼짐/미배포·구버전 서버) × 2역할(owner·admin) 렌더링, 콘솔 오류 0, 역할별 버튼(owner 켜기, admin 끄기만) 확인 |
+| 확인 SQL | 새 DB 에 전체 마이그레이션 적용 후 `check_collab_scheduler.sql` 14행·`check_collab_automation.sql` 16행 모두 true |
+| **미검증** | 실제 Netlify 배포에서의 예약 실행·백그라운드 재시도 동작, 실제 Supabase PostgREST 경유 호출(로컬은 psql 로 service_role 흉내), 실제 공급사 호출(가짜 전송만), Netlify 실제 청구액 |
+
+### 11-5. 배포 절차 (관리자 승인 후, 순서대로)
+
+1. GPT 검수 통과 + 관리자 승인 → `phase2c-scheduler` 를 main 에 병합.
+2. Supabase SQL Editor 에서 `supabase/migrations/20261210000100_collab_scheduler.sql` **1회 실행**(기존 SQL 재실행 금지)
+   → `check_collab_scheduler.sql` 14행·`check_collab_automation.sql` 16행 모두 true → Security Advisor 재확인.
+3. Netlify 환경변수(Functions 범위, 비밀 값) `SCHEDULER_TRIGGER_SECRET` 등록: 관리자가 직접 32자 이상 무작위 값 생성
+   (예: 터미널 `openssl rand -hex 32`). **채팅·문서에 값을 남기지 않는다.**
+4. Netlify 운영 배포(main). 이때부터 예약 함수가 5분마다 신호만 남긴다(정기 실행 OFF → `SCHEDULE_DISABLED`, 실행 없음).
+5. 자동 실행 관리 화면에서 "정기 자동 실행" 상태가 **미배포 → 배포됨 · 실행 차단(정기 실행 스위치 꺼짐)** 으로 바뀌는지, 신호 시각이 5분마다 갱신되는지,
+   "트리거 서명 비밀: 설정됨" 인지 확인.
+6. (모의 먼저) 워커 모드 `모의` + 실제 호출 스위치 ON + 테스트 작업 1건 → owner 가 "정기 실행 켜기" → 다음 슬롯에서 실행 기록 `완료`, 작업이 승인 대기인지 확인
+   → 확인 후 "정기 실행 끄기".
+7. (실제, 별도 승인) 예산 한도·모델·키 확인 → 모드 `실제 호출` → owner "정기 실행 켜기" → 첫 실행 기록·비용 확인.
+
+### 11-6. 롤백
+
+- **즉시 중지(코드·DB 변경 없음)**: 화면 "정기 실행 끄기"(admin 이상) 또는 "비상 정지". 다음 점검부터 실행 없음, 실행 중 tick 은 비상 정지로 즉시 중단.
+- **함수 중지**: Netlify 에서 이전 배포로 되돌리기(예약·백그라운드 함수가 빠진 배포) 또는 `SCHEDULER_TRIGGER_SECRET` 삭제
+  (예약 함수가 트리거를 보내지 않고 실행을 닫음 — `TRIGGER_SECRET_NOT_CONFIGURED`).
+- **DB 되돌리기(필요할 때만, owner, SQL Editor)**: 기록 보존을 원하면 하지 않는다. 되돌릴 경우 아래 순서. `auto_get_status` 는 2-B 정의로
+  복원해야 하므로 `20261209000100_collab_automation.sql` 의 `private.auto_get_status` 정의 블록만 다시 실행한다(파일 전체 재실행 금지).
+
+```sql
+-- 2-C 롤백 (정기 실행 기록·신호 삭제됨 — 필요하면 먼저 내보내기)
+update public.system_settings set value = '{"enabled":false}' where key = 'automation.schedule';
+drop function if exists public.auto_set_schedule(boolean, text);
+drop function if exists private.auto_set_schedule(boolean, text);
+drop function if exists public.svc_sched_poll(text, text, boolean);
+drop function if exists public.svc_sched_start(uuid, text);
+drop function if exists public.svc_sched_finish(uuid, text, uuid, text, jsonb);
+drop function if exists public.svc_sched_abandon(uuid, text);
+-- ↓ 이 시점에 20261209000100 의 private.auto_get_status 정의 블록을 다시 실행(그 함수가 private.sched_status 를 참조하지 않게 됨)
+drop function if exists private.sched_status();
+drop function if exists private.sched_block_reason(text, boolean);
+drop function if exists private.sched_slot(timestamptz, integer);
+drop function if exists private.sched_reap();
+drop trigger if exists system_settings_sched_validate on public.system_settings;
+drop function if exists private.sched_validate_settings();
+drop table if exists public.schedule_runs;
+drop table if exists public.scheduler_beats;
+delete from public.system_settings where key = 'automation.schedule';
+-- setting_history·audit_logs 의 2-C 기록은 감사 목적상 삭제하지 않는다
+```
+
+롤백 검증(로컬, 2026-12-08): 전체 마이그레이션 적용 → 위 SQL(+ `auto_get_status` 2-B 정의 블록) 실행 → 오류 없음,
+`check_collab_automation.sql` 16행 true, `private.auto_get_status` 정의 해시가 운영(2-B)과 동일, 2-C 함수 0개, 설정 12개.
+
+### 11-7. 필요한 설정·비용 (추가분)
+
+| 항목 | 필요 시점 | 비용 |
+|---|---|---|
+| `SCHEDULER_TRIGGER_SECRET` (Netlify, 비밀, 32자 이상, 관리자 생성) | 정기 실행 배포 | 없음 |
+| 정기 실행 스위치(owner) | 활성화 | — |
+| Netlify 함수 실행량 | 배포 후 | 11-1 추정(점검 월 약 12 크레딧 + 워커 최대 월 약 160 크레딧) |
+| AI 호출 | 실제 모드 | 기존 예산 한도 안 |
+
+### 11-8. 알려진 한계
+
+- 실제 실행 시각은 슬롯 시작 후 **첫 5분 점검 + 함수 기동 지연**(대개 수 초)이다. 점검 1회가 플랫폼 사정으로 빠지면 같은 슬롯 안 다음 점검(5분 뒤)이 처리한다.
+  간격이 5분이면 빠진 점검의 슬롯은 건너뛴다.
+- 배포 확인은 "최근 12분 안의 운영 게시 배포 신호"로 판단한다. 함수가 배포됐어도 아직 첫 점검 전이면 최대 5분간 "미배포"로 보인다.
+- 백그라운드 함수 주소는 공개 경로다(Netlify 문서에 인증 방식 없음). 서명·5분 창·1회용 nonce 로 실행은 막지만, 잘못된 요청도 함수 실행량(수 ms)은 발생한다.
+- 백그라운드 워커 예산 240초 안에서 실행 1 + 검수 1 을 처리한다. 작업량이 늘면 주기·1회 처리량 설정으로 조정한다(호출 제한 40초 상한은 그대로).
+- 401 등 공급사 오류의 과금 판정은 바꾸지 않았다(공식 근거 없음). 기존 불확실 35원은 그대로 남아 있으며 대사는 관리자 작업이다.
