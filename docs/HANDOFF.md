@@ -9,18 +9,28 @@
 - Phase 2-A 공동 협업 엔진: 실제 Supabase 에 적용되어 GPT↔Claude 공동 작업에 사용 중
 - Phase 2-B 자동 협업 엔진: main(`d906af2`) 병합·운영 DB 적용 완료. 2026-12-08 운영 실측: 모의 1회 성공(90점·done), 실제 1회 성공(19.4초, Claude 6.69원·GPT 2.22원, 100점·관리자 승인 done). 그 전 실제 1회는 HTTP 401 → 과금 불확실 35원(미대사, 변경 금지)
 - 현재 워커: 모드 live, 실제 호출 스위치 OFF, 비상 정지 OFF, 간격 15분
-- Phase 2-C 정기 자동 실행: 브랜치 `phase2c-scheduler`(main `d906af2` 기준). 개발·로컬 검증 완료, **GPT 검수 대기**. 신규 마이그레이션 `20261210000100_collab_scheduler.sql` **운영 미적용**, Netlify 미배포, 정기 실행 스위치 기본 OFF
+- Phase 2-C 정기 자동 실행: 브랜치 `phase2c-scheduler`(main `d906af2` 기준). GPT 1차 84점 → 필수 2건·권장 2건 반영(2번째 시도), **GPT 재검수 대기**. 신규 마이그레이션 `20261210000100_collab_scheduler.sql` **운영 미적용**, Netlify 미배포, 정기 실행 스위치 기본 OFF
 - 실행 방식: 수동(세션 지시) + 관리자 1회 실행(/api/collab-worker). 정기 실행은 미배포
 
 ## 관리자 대기 항목 (awaiting_approval)
 
 1. GPT 검수(Phase 2-C 작업 24e389e0) → 관리자 승인 후 `phase2c-scheduler` main 병합
-2. 승인 시 SQL Editor 에서 `supabase/migrations/20261210000100_collab_scheduler.sql` 1회 실행(기존 SQL 재실행 금지) → `check_collab_scheduler.sql` 14행 + `check_collab_automation.sql` 16행 모두 true
-3. Netlify 환경변수 `SCHEDULER_TRIGGER_SECRET`(관리자 생성, 32자 이상) → 운영 배포 → 화면에서 신호 확인 → 모의로 정기 실행 1회 확인 → (별도 승인) 실제 모드 정기 실행 (docs/AUTOMATION.md 11-5)
+2. 배포 순서(docs/AUTOMATION.md 11-5): **Netlify 자동 게시 잠금 → main 병합 → SQL Editor 에서 `20261210000100_collab_scheduler.sql` 1회 실행 → `check_collab_scheduler.sql` 16행 + `check_collab_automation.sql` 16행 true → `SCHEDULER_TRIGGER_SECRET`(관리자 생성 32자+) → 새 배포 수동 게시 → 신호 확인 → 잠금 해제**
+3. 모의로 정기 실행 1회 확인 → (별도 승인) 실제 모드 정기 실행
 4. 과금 불확실 35원(HTTP 401, 2026-12-08) 대사 — Anthropic 콘솔 사용량과 비교 후 owner 가 화면에서 확정
 5. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시, SQL 로 불가)
 
 ## 작업 기록
+
+### 2026-12-08 · Claude · Phase 2-C GPT 1차 검수(84점) 반영 · review (GPT 재검수 대기)
+- P1 경쟁: 정기 tick 시작을 `svc_sched_begin_tick` 으로 원자화(설정 행 FOR SHARE 잠금 + 기록 running·미연결·고정 모드·스위치 확인 + 같은 트랜잭션 tick 생성·1회 연결). 진행 중에는 `private.sched_tick_guard` 를 heartbeat·예약·dispatch 에만 추가(정산·게이트웨이 무변경) → 정기 OFF·모드 변경·실제 호출 OFF 시 새 예약·호출·다음 단계 거부, 이미 보낸 호출은 정산·결과 기록 완료. 정책 문서화
+- P1 판정: `svc_sched_finish(p_kind)` 로 서버가 저장된 tick 상태·요약·예약(불확실·미정산)으로 결과 판정. 엔진 completed 여도 작업 실패·불확실이면 실패, tick 미종료면 `TICK_NOT_CLOSED`, 정기 OFF 중지는 `STOPPED_*`. 최근 성공 = 실제 처리만
+- P2 배포 순서: 자동 게시 잠금 → 병합 → DB → 확인(2-B 호환 포함) → 비밀 → 수동 게시 → 잠금 해제
+- P2 신호: 운영(prod_*)·비운영(other_*) 신호 분리, 트리거 준비 여부 신호화(`TRIGGER_NOT_CONFIGURED` 시 슬롯 미사용), 진행 중 표시
+- 공개 백그라운드 경로: `method: 'POST'`, `rateLimit`(IP·도메인별 60초 10회), 남은 위험(분산 요청 전체 상한 없음, 백그라운드 적용 여부 미확인) 문서화
+- 교체한 2-B 함수 3개(heartbeat·reserve·dispatch)의 운영 정의 해시 = main 확인. 롤백 3단계로 갱신·로컬 검증(복원 해시 = 운영)
+- 검증: DB 4종(collab_sched_test 15단계), E2E 36(정기 17), 단위 159, typecheck·lint·build·민감정보, 화면 4상태×2역할, 확인 SQL 16+16행
+- 하지 않은 것: 운영 DB 적용, main 병합, Netlify 배포, 실제 유료 호출, 정기 실행 활성화, 신원 강제 정책 변경, white2-column·카페24 변경
 
 ### 2026-12-08 · Claude · Phase 2-C 정기 자동 실행 및 운영 안정화 · review (GPT 검수 대기)
 - Netlify 공식 문서 확인: 예약 30초·게시 배포만·URL 호출 불가·UTC / 백그라운드 15분·즉시 202·1분·2분 재시도·인증 안내 없음 / 동기 60초 / GB-Hour 과금 → 예약 함수에서 runTick 직접 실행 안(25초) 폐기

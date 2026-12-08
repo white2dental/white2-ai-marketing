@@ -106,18 +106,25 @@ export interface ScheduleStatus {
   check_every_minutes: number;
   /** 운영(published) 배포의 예약 함수 신호가 최근 12분 안에 있음 */
   deployed: boolean;
+  /** 운영(production·published) 배포의 예약 함수 신호만 */
   heartbeat: {
     last_seen_at: string;
     deploy_id: string | null;
-    deploy_context: string | null;
-    deploy_published: boolean | null;
-    last_decision: 'dispatched' | 'skipped';
+    trigger_ready: boolean | null;
+    last_decision: 'dispatched' | 'skipped' | null;
     last_reason: string | null;
     beats_total: number;
   } | null;
+  /** 비운영(미리보기·브랜치·미게시) 배포 신호 — 참고용, 배포 확인 근거 아님 */
+  other_signal?: { last_seen_at: string; deploy_id: string | null; deploy_context: string | null; deploy_published: boolean | null; beats_total: number } | null;
   blocked_reason: string | null;
+  /** 진행 중(트리거 전송·실행 중)인 정기 실행이 있음 */
+  running_now?: boolean;
   next_run_at: string | null;
+  /** 실제 처리(실행·검수)했고 실패·불확실 없는 최근 실행 */
   last_success: ScheduleRun | null;
+  /** 완료(할 일 없음·건너뜀만 포함) 최근 실행 */
+  last_completed?: ScheduleRun | null;
   last_failure: ScheduleRun | null;
   active: ScheduleRun | null;
   recent_runs: ScheduleRun[];

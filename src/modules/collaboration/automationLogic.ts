@@ -64,6 +64,7 @@ export const SCHEDULE_BLOCK_LABELS: Record<string, string> = {
   PREVIOUS_RUN_ACTIVE: '이전 정기 실행이 아직 진행 중',
   SLOT_DONE: '이번 주기는 이미 실행함',
   TICK_RUNNING: '다른 실행(수동 등)이 진행 중 — 다음 점검에서 다시 판정',
+  TRIGGER_NOT_CONFIGURED: '트리거 서명 비밀 또는 사이트 주소 미설정 — 실행 안 함',
   // 실행 기록 사유
   ALREADY_RUNNING: '다른 실행(수동 등)이 먼저 시작 — 다음 주기로 이월',
   MODE_CHANGED: '트리거 후 실행 모드 변경 — 시작하지 않음',
@@ -77,7 +78,34 @@ export const SCHEDULE_BLOCK_LABELS: Record<string, string> = {
   WORKER_TOKENS_NOT_CONFIGURED: '워커 토큰 미설정 — 실행 안 함',
   TICK_FAILED: '워커 실행 실패(작업 실행 기록 참조)',
   TICK_ABORTED: '워커 실행 중단(비상 정지 등)',
+  TICK_EXPIRED: '워커 실행 임대 만료(중단 추정)',
+  TICK_NOT_CLOSED: '워커 종료 기록 없음 — 완료 확인 불가(실패로 처리)',
+  CALL_UNSETTLED: '정산되지 않은 AI 호출이 있음 — 대사 필요',
+  BILLING_UNCERTAIN: '과금 불확실 호출 발생 — 대사 전 같은 작업 자동 재호출 없음',
+  PARTIAL_FAILURE: '일부 처리 후 실패·오류 발생',
+  TASK_FAILED: '작업 실패',
+  NO_TICK: '워커 실행이 시작되지 않음',
+  SCHEDULE_RUN_NOT_STARTABLE: '정기 실행 기록이 시작 가능한 상태가 아님',
+  STOPPED_SCHEDULE_DISABLED: '정기 실행 끄기로 다음 단계 전에 중지',
+  STOPPED_MODE_CHANGED: '실행 모드 변경으로 다음 단계 전에 중지',
+  STOPPED_WORKER_DISABLED: '실제 호출 스위치 끄기로 다음 단계 전에 중지',
+  STOPPED_SCHEDULE_RUN_NOT_ACTIVE: '정기 실행 기록 비활성으로 중지',
+  LIVE_DISABLED: '실제 호출 스위치 꺼짐',
 };
+
+/** 정기 실행 결과(서버 판정) → 화면 문구 */
+export const SCHEDULE_OUTCOME_LABELS: Record<string, string> = {
+  success: '처리 완료',
+  no_work: '할 일 없음',
+  skipped_only: '건너뜀만(예산·설정·유형·시간)',
+  partial_failure: '부분 실패',
+  task_failed: '작업 실패',
+  uncertain: '과금 불확실',
+  stopped: '설정 변경으로 중지',
+  not_started: '시작 전 차단',
+  error: '오류',
+};
+export const scheduleOutcomeLabel = (o: unknown) => (typeof o === 'string' ? (SCHEDULE_OUTCOME_LABELS[o] ?? o) : null);
 export const SCHEDULE_RUN_STATUS_LABELS: Record<ScheduleRun['status'], string> = {
   dispatched: '트리거 전송',
   running: '실행 중',
@@ -101,6 +129,7 @@ export function scheduleState(sc: ScheduleStatus | undefined): { tone: BadgeTone
   if (!sc) return { tone: 'neutral', label: '미연동 (Phase 2-C 마이그레이션 미적용)' };
   if (!sc.deployed) return { tone: 'neutral', label: '미배포 (신호 없음)' };
   if (sc.blocked_reason) return { tone: 'serious', label: '배포됨 · 실행 차단' };
+  if (sc.running_now) return { tone: 'info', label: '동작 · 실행 중' };
   return { tone: 'good', label: '동작' };
 }
 

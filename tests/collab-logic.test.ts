@@ -172,6 +172,10 @@ describe('자동화 화면 로직', () => {
     expect(scheduleState(baseSchedule()).label).toContain('미배포');
     expect(scheduleState({ ...baseSchedule(), deployed: true, blocked_reason: 'WORKER_DISABLED' })).toEqual({ tone: 'serious', label: '배포됨 · 실행 차단' });
     expect(scheduleState({ ...baseSchedule(), deployed: true, enabled: true, blocked_reason: null })).toEqual({ tone: 'good', label: '동작' });
+    expect(scheduleState({ ...baseSchedule(), deployed: true, enabled: true, blocked_reason: null, running_now: true }).label).toContain('실행 중');
+    expect(scheduleBlockLabel('TRIGGER_NOT_CONFIGURED')).toContain('서명 비밀');
+    expect(scheduleBlockLabel('TICK_NOT_CLOSED')).toContain('실패로 처리');
+    expect(scheduleBlockLabel('STOPPED_SCHEDULE_DISABLED')).toContain('중지');
     expect(scheduleBlockLabel('TICK_RUNNING')).toContain('다음 점검');
     expect(scheduleBlockLabel('SOMETHING_NEW')).toBe('SOMETHING_NEW');   // 모르는 코드는 그대로 표시(숨기지 않음)
     expect(scheduleBlockLabel(null)).toBeNull();

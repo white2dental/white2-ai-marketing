@@ -29,4 +29,11 @@ export default async (req: Request): Promise<void> => {
   }
 };
 
-export const config = { path: '/api/collab-worker-run', background: true };
+// POST 만 호출(그 외 메서드는 함수가 실행되지 않음), 방문자 IP·도메인별 분당 10회 제한(예약 트리거는 5분에 1회).
+// 공개 경로이므로 서명 위조 요청도 함수 실행량은 발생할 수 있다 → 위 제한으로 줄이고, 실행·AI 호출은 서명·nonce 로 차단
+export const config = {
+  path: '/api/collab-worker-run',
+  background: true,
+  method: 'POST',
+  rateLimit: { windowLimit: 10, windowSize: 60, aggregateBy: ['ip', 'domain'], action: 'rate_limit' },
+};

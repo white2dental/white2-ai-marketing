@@ -40,8 +40,9 @@ describe('설정 정합성', () => {
     expect(schedulerConfig).toEqual({ schedule: '*/5 * * * *' });
     expect(SCHEDULER_CRON).toBe(`*/${SCHEDULE_CHECK_EVERY_MINUTES} * * * *`);
   });
-  it('워커는 백그라운드 함수 + 고정 경로, 실행 예산은 15분 제한보다 충분히 작음', () => {
-    expect(workerRunConfig).toEqual({ path: TRIGGER_PATH, background: true });
+  it('워커는 백그라운드 함수 + 고정 경로 + POST 만 + IP·도메인별 호출 제한, 실행 예산은 15분 제한보다 충분히 작음', () => {
+    expect(workerRunConfig).toEqual({ path: TRIGGER_PATH, background: true, method: 'POST',
+      rateLimit: { windowLimit: 10, windowSize: 60, aggregateBy: ['ip', 'domain'], action: 'rate_limit' } });
     expect(BACKGROUND_TICK_BUDGET_MS).toBeLessThanOrEqual(5 * 60_000);
   });
 });
@@ -90,7 +91,7 @@ describe('예약 함수 점검', () => {
       fetchFn: async () => { sent++; return new Response(null, { status: 202 }); } });
     expect(r).toEqual({ dispatched: false, reason: 'SCHEDULE_DISABLED' });
     expect(sent).toBe(0);
-    expect(f.calls[0].args).toEqual({ p_deploy_id: 'dep-1', p_deploy_context: 'production', p_published: true });
+    expect(f.calls[0].args).toEqual({ p_deploy_id: 'dep-1', p_deploy_context: 'production', p_published: true, p_trigger_ready: true });
     expect(f.calls[0].timeoutMs).toBe(8_000);
   });
 
@@ -106,6 +107,21 @@ describe('예약 함수 점검', () => {
     const sig = (sent[0].init.headers as Record<string, string>)[SIGNATURE_HEADER];
     expect(verifyTrigger(SECRET, String(sent[0].init.body), sig, NOW)).toMatchObject({ ok: true, payload: { run_id: RUN, nonce: NONCE } });
     expect(String(sent[0].init.body)).not.toContain(SECRET);
+  });
+
+  it('트리거 준비 여부(비밀·https 주소)만 서버에 알림 — 값은 보내지 않음', async () => {
+    for (const [deps, ready] of [
+      [{ secret: SECRET, siteUrl: 'https://x.netlify.app' }, true],
+      [{ secret: null, siteUrl: 'https://x.netlify.app' }, false],
+      [{ secret: 'short', siteUrl: 'https://x.netlify.app' }, false],
+      [{ secret: SECRET, siteUrl: 'http://x.netlify.app' }, false],
+      [{ secret: SECRET, siteUrl: null }, false],
+    ] as const) {
+      const f = fakeRpc({ svc_sched_poll: () => ({ due: false, reason: ready ? 'SLOT_DONE' : 'TRIGGER_NOT_CONFIGURED' }) });
+      await runSchedulerCheck({ rpc: f.rpc, ...deps, deploy: DEPLOY, fetchFn: async () => new Response(null, { status: 202 }) });
+      expect(f.calls[0].args.p_trigger_ready).toBe(ready);
+      expect(JSON.stringify(f.calls[0].args)).not.toContain(SECRET);
+    }
   });
 
   for (const [name, deps, reason] of [
@@ -143,8 +159,10 @@ describe('예약 함수 점검', () => {
 function workerRpc(over: Record<string, (a: Record<string, unknown>) => unknown> = {}) {
   return fakeRpc({
     svc_sched_start: () => ({ ok: true, run_id: RUN, mode: 'mock' }),
-    svc_sched_finish: () => ({ ok: true }),
-    svc_worker_begin_tick: () => ({ started: false, reason: 'ALREADY_RUNNING', message: '다른 워커 실행이 진행 중입니다.' }),
+    // 서버 판정 흉내: not_started → skipped, error → failed, tick_done → completed
+    svc_sched_finish: (a) => ({ ok: true, status: a.p_kind === 'not_started' ? 'skipped' : a.p_kind === 'error' ? 'failed' : 'completed',
+                               outcome: a.p_kind === 'tick_done' ? 'no_work' : a.p_kind, reason: a.p_reason ?? null }),
+    svc_sched_begin_tick: () => ({ started: false, reason: 'ALREADY_RUNNING', message: '다른 워커 실행이 진행 중입니다.' }),
     ...over,
   });
 }
@@ -175,44 +193,73 @@ describe('백그라운드 워커', () => {
     const f = workerRpc({ svc_sched_start: () => { throw new Error('timeout'); } });
     const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
     expect(r).toMatchObject({ accepted: false, reason: 'START_RPC_FAILED' });
-    expect(f.calls.some((c) => c.fn === 'svc_worker_begin_tick')).toBe(false);
+    expect(f.calls.some((c) => c.fn === 'svc_sched_begin_tick' || c.fn === 'svc_worker_begin_tick')).toBe(false);
   });
 
   it('워커 토큰 없음 → 실행 실패로 기록(tick 없음)', async () => {
     const f = workerRpc();
     const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: [], providerFor: () => null, now: () => NOW });
     expect(r).toMatchObject({ accepted: true, status: 'failed', reason: 'WORKER_TOKENS_NOT_CONFIGURED' });
-    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_status: 'failed', p_tick_id: null });
+    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_kind: 'error', p_reason: 'WORKER_TOKENS_NOT_CONFIGURED' });
   });
 
   it('수동 실행과 경쟁: tick 을 시작하지 못하면 skipped 로 기록(다음 슬롯으로 이월)', async () => {
     const f = workerRpc();
     const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
     expect(r).toMatchObject({ accepted: true, status: 'skipped', reason: 'ALREADY_RUNNING' });
-    expect(f.calls.find((c) => c.fn === 'svc_worker_begin_tick')!.args).toMatchObject({ p_trigger: 'scheduled', p_requested_by: null });
-    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_status: 'skipped', p_reason: 'ALREADY_RUNNING' });
+    // 정기 tick 은 원자적 시작 함수로만 시작(일반 begin 사용 안 함), 실행 기록 id 전달
+    expect(f.calls.find((c) => c.fn === 'svc_sched_begin_tick')!.args).toEqual({ p_run_id: RUN, p_lease_seconds: 120 });
+    expect(f.calls.some((c) => c.fn === 'svc_worker_begin_tick')).toBe(false);
+    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_kind: 'not_started', p_reason: 'ALREADY_RUNNING' });
   });
 
-  it('정상: trigger=scheduled 로 tick 실행 → tick 연결해 completed 기록', async () => {
+  it('정상: 원자적 시작으로 tick 실행 → 종료 보고(tick_done), 상태는 서버 응답', async () => {
     const f = workerRpc({
-      svc_worker_begin_tick: () => ({ started: true, tick_id: 'tick-1', mode: 'mock',
+      svc_sched_begin_tick: () => ({ started: true, tick_id: 'tick-1', mode: 'mock',
         config: { enabled: true, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 0, max_reviews_per_tick: 0, auto_review: false,
                   tick_interval_minutes: 15, call_timeout_seconds: 25, max_output_tokens: 500, max_review_calls: 2 } }),
       svc_worker_end_tick: () => ({ ok: true }),
     });
     const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
-    expect(r).toMatchObject({ accepted: true, status: 'completed', reason: null, tick: { tick_id: 'tick-1' } });
-    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_status: 'completed', p_tick_id: 'tick-1' });
+    expect(r).toMatchObject({ accepted: true, status: 'completed', outcome: 'no_work', tick: { tick_id: 'tick-1' } });
+    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_kind: 'tick_done', p_reason: null });
+  });
+
+  it('엔진은 완료라고 해도 서버가 실패로 판정하면 실패(예: 작업 실패·과금 불확실) — 보고로 성공을 주장할 수 없음', async () => {
+    const f = workerRpc({
+      svc_sched_begin_tick: () => ({ started: true, tick_id: 'tick-1', mode: 'live',
+        config: { enabled: true, mode: 'live', emergency_stop: false, max_tasks_per_tick: 0, max_reviews_per_tick: 0, auto_review: false,
+                  tick_interval_minutes: 15, call_timeout_seconds: 25, max_output_tokens: 500, max_review_calls: 2 } }),
+      svc_worker_end_tick: () => ({ ok: true }),
+      svc_sched_finish: () => ({ ok: true, status: 'failed', outcome: 'uncertain', reason: 'BILLING_UNCERTAIN' }),
+    });
+    const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
+    expect(r).toMatchObject({ accepted: true, status: 'failed', outcome: 'uncertain', reason: 'BILLING_UNCERTAIN' });
+  });
+
+  it('종료 기록 실패·거부 → 상태 없음(성공 표시 금지)', async () => {
+    for (const fin of [() => { throw new Error('db down'); }, () => ({ ok: false, reason: 'NOT_RUNNING' })]) {
+      const f = workerRpc({
+        svc_sched_begin_tick: () => ({ started: true, tick_id: 'tick-1', mode: 'mock',
+          config: { enabled: true, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 0, max_reviews_per_tick: 0, auto_review: false,
+                    tick_interval_minutes: 15, call_timeout_seconds: 25, max_output_tokens: 500, max_review_calls: 2 } }),
+        svc_worker_end_tick: () => ({ ok: true }),
+        svc_sched_finish: fin,
+      });
+      const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
+      expect(r.status).toBeUndefined();
+      expect(['FINISH_RPC_FAILED', 'NOT_RUNNING']).toContain(r.reason);
+    }
   });
 
   it('엔진 예외·종료 기록 실패에도 예외를 던지지 않음(플랫폼 재시도 방지)', async () => {
     const f = workerRpc({
-      svc_worker_begin_tick: () => { throw new Error('boom'); },
-      svc_sched_finish: () => { throw new Error('db down'); },
+      svc_sched_begin_tick: () => { throw new Error('boom'); },
     });
     const r = await runScheduledWorker(signed(), { rpc: f.rpc, secret: SECRET, agents: AGENTS, providerFor: () => null, now: () => NOW });
     expect(r).toMatchObject({ accepted: true, status: 'failed' });
-    expect(r.reason).toContain('WORKER_ERROR');
+    expect(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args).toMatchObject({ p_kind: 'error' });
+    expect(String(f.calls.find((c) => c.fn === 'svc_sched_finish')!.args.p_reason)).toContain('WORKER_ERROR');
   });
 });
 

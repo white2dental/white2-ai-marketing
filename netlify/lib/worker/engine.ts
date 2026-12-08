@@ -77,6 +77,11 @@ export interface TickOptions {
   budgetMs?: number;
   /** 서버 RPC 1회 제한 시간(ms). 기본 RPC_TIMEOUT_MS. 테스트에서 줄이는 용도 */
   rpcTimeoutMs?: number;
+  /**
+   * Phase 2-C 정기 실행 기록 id. 있으면 tick 시작을 svc_sched_begin_tick 으로 한다
+   * (설정 행 잠금 + 기록·고정 모드·스위치 확인 + tick 1회 연결을 서버가 원자적으로). trigger 는 'scheduled' 여야 한다
+   */
+  scheduleRunId?: string;
 }
 
 /** 동기 서버 함수용 기본 실행 시간 예산(목표). tick 진입(첫 RPC 전) 시점부터 잰다 */
@@ -258,14 +263,11 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
   /** 호출 후 정산·결과 기록 RPC 제한 시간: 고정. 목표 시간을 넘겨도 기록을 우선한다(플랫폼 강제 종료 = 불확실 차단) */
   const postMs = rpcMax;
 
-  const begin = await call<{
-    started: boolean;
-    reason?: string;
-    message?: string;
-    tick_id?: string;
-    mode?: 'mock' | 'live';
-    config?: WorkerConfig;
-  }>('svc_worker_begin_tick', { p_trigger: opts.trigger, p_requested_by: opts.requestedBy ?? null, p_lease_seconds: 120 }, preMs());
+  type Begin = { started: boolean; reason?: string; message?: string; tick_id?: string; mode?: 'mock' | 'live'; config?: WorkerConfig };
+  if (opts.scheduleRunId && opts.trigger !== 'scheduled') throw new Error('scheduleRunId requires trigger=scheduled');
+  const begin = opts.scheduleRunId
+    ? await call<Begin>('svc_sched_begin_tick', { p_run_id: opts.scheduleRunId, p_lease_seconds: 120 }, preMs())
+    : await call<Begin>('svc_worker_begin_tick', { p_trigger: opts.trigger, p_requested_by: opts.requestedBy ?? null, p_lease_seconds: 120 }, preMs());
   if (!begin.started || !begin.tick_id || !begin.config || !begin.mode) {
     return { started: false, reason: begin.reason, message: begin.message, events };
   }

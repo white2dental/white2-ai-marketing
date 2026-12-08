@@ -13,7 +13,13 @@
 --   - 정기 실행 스위치 automation.schedule.enabled 는 기본 OFF, 켜기는 owner 만. 끄기는 admin 도 가능(비상 정지와 같은 원칙).
 --   - 기존 실제 호출 스위치(automation.worker.enabled)·비상 정지·모의/실제 경계·예산 예약·dispatch·ack·대사·작업 유형 제한은 그대로 적용
 --     (백그라운드 워커는 기존 runTick 을 trigger='scheduled' 로 실행할 뿐이며 svc_worker_begin_tick 이 다시 검사한다).
---   - 배포 여부는 고정값이 아니라 예약 함수가 남긴 최근 신호(scheduler_beats)로만 판단한다.
+--   - 배포 여부는 고정값이 아니라 운영 게시 배포의 예약 함수가 남긴 최근 신호(scheduler_beats.prod_*)로만 판단한다.
+--     비운영 배포의 신호는 별도 열(other_*)에 기록해 운영 신호를 덮어쓰지 않는다.
+--   - (GPT 1차 검수 반영) 정기 tick 시작은 svc_sched_begin_tick 이 설정 행을 잠근 채 정기 실행 기록·고정 모드·스위치를 검사하고
+--     같은 트랜잭션에서 tick 을 만들어 기록에 1회 연결한다. 이후 정기 실행 OFF·모드 변경·실제 호출 스위치 OFF 가 되면
+--     새 예약·새 호출(dispatch)·다음 단계(heartbeat)를 거부한다(private.sched_tick_guard). 이미 보낸 호출의 정산·결과 기록은 막지 않는다.
+--   - (GPT 1차 검수 반영) 정기 실행의 성공/실패는 서버가 판정한다: 연결된 tick 의 저장된 상태·요약과 그 tick 의 예약(불확실·미정산)을
+--     읽어 completed(성공·할 일 없음·건너뜀만) / failed(작업 실패·부분 실패·과금 불확실·tick 미종료/중단) 로 기록한다.
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -61,14 +67,20 @@ create trigger system_settings_sched_validate
 -- ---------------------------------------------------------------------
 create table public.scheduler_beats (
   id                smallint primary key default 1 check (id = 1),
-  last_seen_at      timestamptz not null,
-  deploy_id         text,
-  deploy_context    text,
-  deploy_published  boolean,
-  last_decision     text not null,            -- dispatched | skipped
-  last_reason       text,                     -- 건너뛴 이유(차단 사유) 또는 null
-  last_run_id       uuid,
-  beats_total       bigint not null default 0
+  -- 운영(production + published) 배포의 신호만: 배포 확인·다음 예정·차단 사유 표시의 근거
+  prod_seen_at      timestamptz,
+  prod_deploy_id    text,
+  prod_trigger_ready boolean,                 -- 트리거 서명 비밀·사이트 주소 준비 여부(값 아님)
+  prod_decision     text,                     -- dispatched | skipped
+  prod_reason       text,                     -- 건너뛴 이유 또는 null
+  prod_run_id       uuid,
+  prod_beats        bigint not null default 0,
+  -- 비운영(미리보기·브랜치·미게시) 신호: 참고용, 운영 신호를 덮어쓰지 않음
+  other_seen_at     timestamptz,
+  other_deploy_id   text,
+  other_context     text,
+  other_published   boolean,
+  other_beats       bigint not null default 0
 );
 
 create table public.schedule_runs (
@@ -90,6 +102,8 @@ create table public.schedule_runs (
 );
 -- 동시에 진행 중인 정기 실행은 1개
 create unique index schedule_runs_one_active on public.schedule_runs ((true)) where status in ('dispatched', 'running');
+-- tick 1개는 정기 실행 기록 1건에만 연결
+create unique index schedule_runs_tick_once on public.schedule_runs (tick_id) where tick_id is not null;
 create index schedule_runs_dispatched_idx on public.schedule_runs (dispatched_at desc);
 
 alter table public.scheduler_beats enable row level security;
@@ -156,7 +170,8 @@ $$;
 -- 3. 서버 전용 RPC (service_role)
 -- ---------------------------------------------------------------------
 -- 3-1. 예약 함수 점검: 신호 기록 + 차례 판정 + 슬롯 기록(1회) + 1회용 nonce 발급
-create or replace function public.svc_sched_poll(p_deploy_id text, p_deploy_context text, p_published boolean)
+create or replace function public.svc_sched_poll(p_deploy_id text, p_deploy_context text, p_published boolean,
+                                                 p_trigger_ready boolean)
 returns jsonb
 language plpgsql
 security definer
@@ -177,6 +192,10 @@ begin
   v_w := private.auto_setting('automation.worker');
   v_int := (v_w ->> 'tick_interval_minutes')::integer;
   v_reason := private.sched_block_reason(p_deploy_context, p_published);
+  -- 트리거 서명 비밀·사이트 주소가 준비되지 않았으면 슬롯을 쓰지 않는다(매 주기 실패 기록 대신 차단 사유로 표시)
+  if v_reason is null and coalesce(p_trigger_ready, false) is not true then
+    v_reason := 'TRIGGER_NOT_CONFIGURED';
+  end if;
 
   if v_reason is null and exists (select 1 from public.schedule_runs where status in ('dispatched', 'running')) then
     v_reason := 'PREVIOUS_RUN_ACTIVE';
@@ -201,15 +220,19 @@ begin
       jsonb_build_object('slot_at', v_slot, 'interval_minutes', v_int, 'mode', v_run.mode, 'deploy_id', p_deploy_id));
   end if;
 
-  insert into public.scheduler_beats as b (id, last_seen_at, deploy_id, deploy_context, deploy_published,
-                                           last_decision, last_reason, last_run_id, beats_total)
-  values (1, now(), p_deploy_id, p_deploy_context, p_published,
-          case when v_run.id is null then 'skipped' else 'dispatched' end, v_reason, v_run.id, 1)
-  on conflict (id) do update
-     set last_seen_at = excluded.last_seen_at, deploy_id = excluded.deploy_id, deploy_context = excluded.deploy_context,
-         deploy_published = excluded.deploy_published, last_decision = excluded.last_decision,
-         last_reason = excluded.last_reason, last_run_id = coalesce(excluded.last_run_id, b.last_run_id),
-         beats_total = b.beats_total + 1;
+  insert into public.scheduler_beats (id) values (1) on conflict (id) do nothing;
+  if p_deploy_context = 'production' and coalesce(p_published, false) then
+    update public.scheduler_beats b
+       set prod_seen_at = now(), prod_deploy_id = p_deploy_id, prod_trigger_ready = coalesce(p_trigger_ready, false),
+           prod_decision = case when v_run.id is null then 'skipped' else 'dispatched' end, prod_reason = v_reason,
+           prod_run_id = coalesce(v_run.id, b.prod_run_id), prod_beats = b.prod_beats + 1
+     where id = 1;
+  else
+    update public.scheduler_beats b
+       set other_seen_at = now(), other_deploy_id = p_deploy_id, other_context = p_deploy_context,
+           other_published = p_published, other_beats = b.other_beats + 1
+     where id = 1;
+  end if;
 
   return jsonb_build_object('due', v_run.id is not null, 'reason', v_reason, 'run_id', v_run.id, 'nonce', v_nonce,
                             'slot_at', v_slot, 'interval_minutes', v_int, 'mode', v_run.mode, 'reaped', v_reaped);
@@ -267,9 +290,11 @@ begin
 end;
 $$;
 
--- 3-3. 정기 실행 종료 기록 (running 인 실행만)
-create or replace function public.svc_sched_finish(p_run_id uuid, p_status text, p_tick_id uuid default null,
-                                                   p_reason text default null, p_summary jsonb default '{}'::jsonb)
+-- 3-3. 정기 tick 시작(원자적): 설정 행을 잠근 채 정기 실행 기록(running·미연결)·고정 모드·스위치를 확인하고
+--       같은 트랜잭션에서 svc_worker_begin_tick('scheduled') 로 tick 을 만들어 기록에 1회 연결한다.
+--       설정 행 잠금(FOR SHARE) 동안 설정 변경(UPDATE)은 이 트랜잭션이 끝날 때까지 기다린다 → 검사와 tick 생성 사이의 경쟁 없음.
+--       관리자 수동 실행은 기존 svc_worker_begin_tick('manual') 그대로(호환).
+create or replace function public.svc_sched_begin_tick(p_run_id uuid, p_lease_seconds integer default 120)
 returns jsonb
 language plpgsql
 security definer
@@ -277,27 +302,163 @@ set search_path = ''
 as $$
 declare
   r public.schedule_runs;
+  v_reason text;
+  v_begin jsonb;
 begin
-  if p_status not in ('completed', 'failed', 'skipped') then
-    raise exception 'invalid status' using errcode = '22023';
+  select * into r from public.schedule_runs where id = p_run_id for update;
+  if not found or r.status <> 'running' or r.tick_id is not null then
+    return jsonb_build_object('started', false, 'reason', 'SCHEDULE_RUN_NOT_STARTABLE',
+                              'message', '정기 실행 기록이 시작 가능한 상태가 아닙니다(미시작·종료·이미 연결됨).');
   end if;
-  update public.schedule_runs
-     set status = p_status, finished_at = now(), reason = left(p_reason, 300),
-         tick_id = case when p_tick_id is not null and exists (select 1 from public.worker_ticks t where t.id = p_tick_id)
-                        then p_tick_id end,
-         summary = coalesce(p_summary, '{}'::jsonb)
-   where id = p_run_id and status = 'running'
-  returning * into r;
-  if not found then
-    return jsonb_build_object('ok', false, 'reason', 'NOT_RUNNING');
+  perform 1 from public.system_settings where key in ('automation.worker', 'automation.schedule') for share;
+  v_reason := private.sched_block_reason('production', true);
+  if v_reason is null and coalesce(private.auto_setting('automation.worker') ->> 'mode', 'mock') <> r.mode then
+    v_reason := 'MODE_CHANGED';
   end if;
-  perform private.collab_audit('scheduler.finish', 'schedule_runs', r.id::text,
-    jsonb_build_object('status', p_status, 'tick_id', r.tick_id, 'reason', p_reason));
-  return jsonb_build_object('ok', true, 'status', r.status);
+  if v_reason is not null then
+    return jsonb_build_object('started', false, 'reason', v_reason, 'message', '정기 실행 시작 직전 확인에서 차단되었습니다.');
+  end if;
+  v_begin := public.svc_worker_begin_tick('scheduled', null, p_lease_seconds);
+  if not coalesce((v_begin ->> 'started')::boolean, false) then
+    return v_begin;
+  end if;
+  if v_begin ->> 'mode' is distinct from r.mode then
+    raise exception 'scheduled tick mode mismatch (% <> %)', v_begin ->> 'mode', r.mode using errcode = '55000';
+  end if;
+  update public.schedule_runs set tick_id = (v_begin ->> 'tick_id')::uuid where id = r.id;
+  return v_begin || jsonb_build_object('schedule_run_id', r.id);
 end;
 $$;
 
--- 3-4. 트리거 전송 실패: 아직 시작되지 않은 실행만 닫는다(늦게 도착한 시작 요청은 ALREADY_STARTED_OR_CLOSED 로 거부됨)
+-- 3-4. 정기 tick 진행 중 차단: 정기 실행 OFF·모드 변경·실제 호출 스위치 OFF·실행 기록 비활성 → 새 예약·새 호출·다음 단계 거부
+--      (수동 tick 은 null = 해당 없음). 이미 보낸 호출의 정산(svc_budget_settle)·결과/실패 기록(게이트웨이)은 이 검사를 쓰지 않는다.
+create or replace function private.sched_tick_guard(p_tick_id uuid)
+returns text
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  t public.worker_ticks;
+  v_w jsonb;
+begin
+  select * into t from public.worker_ticks where id = p_tick_id;
+  if not found or t.trigger <> 'scheduled' then
+    return null;
+  end if;
+  if coalesce((private.auto_setting('automation.schedule') ->> 'enabled')::boolean, false) is not true then
+    return 'SCHEDULE_DISABLED';
+  end if;
+  v_w := private.auto_setting('automation.worker');
+  if coalesce(v_w ->> 'mode', 'mock') <> t.mode then
+    return 'MODE_CHANGED';
+  end if;
+  if coalesce((v_w ->> 'enabled')::boolean, false) is not true then
+    return 'WORKER_DISABLED';
+  end if;
+  if not exists (select 1 from public.schedule_runs r where r.tick_id = t.id and r.status = 'running') then
+    return 'SCHEDULE_RUN_NOT_ACTIVE';
+  end if;
+  return null;
+end;
+$$;
+
+-- 3-5. 정기 실행 종료 기록 (running 인 실행만). 결과는 서버가 판정한다
+--   p_kind: 'tick_done'(runTick 이 끝남) | 'not_started'(tick 시작 전 차단) | 'error'(워커 오류)
+--   연결된 tick 이 있으면 클라이언트 보고와 무관하게 저장된 tick 상태·요약·예약으로 판정:
+--     tick 미종료(running)            → failed  TICK_NOT_CLOSED (완료 확인 실패를 성공으로 표시하지 않음)
+--     정기 실행 OFF 등으로 단계 사이에서 멈춤(호출·실패 없음) → skipped  STOPPED_<사유>
+--     tick failed/aborted/expired     → failed  TICK_<상태>
+--     예약 dispatched(미정산)         → failed  CALL_UNSETTLED
+--     예약 uncertain(과금 불확실)      → failed  BILLING_UNCERTAIN
+--     실패·오류 > 0                    → failed  PARTIAL_FAILURE(처리 1건 이상) / TASK_FAILED
+--     처리(실행·검수) > 0              → completed  outcome=success
+--     건너뜀만(예산·설정·유형·시간)     → completed  outcome=skipped_only
+--     없음                             → completed  outcome=no_work
+create or replace function public.svc_sched_finish(p_run_id uuid, p_kind text, p_reason text default null,
+                                                   p_summary jsonb default '{}'::jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  r public.schedule_runs;
+  t public.worker_ticks;
+  v_status text;
+  v_reason text;
+  v_outcome text;
+  v_done integer;
+  v_failed integer;
+  v_errors integer;
+  v_skipped integer;
+  v_uncertain integer;
+  v_unsettled integer;
+begin
+  if p_kind not in ('tick_done', 'not_started', 'error') then
+    raise exception 'invalid kind' using errcode = '22023';
+  end if;
+  select * into r from public.schedule_runs where id = p_run_id for update;
+  if not found or r.status <> 'running' then
+    return jsonb_build_object('ok', false, 'reason', 'NOT_RUNNING');
+  end if;
+
+  if r.tick_id is null then
+    if p_kind = 'not_started' then
+      v_status := 'skipped'; v_outcome := 'not_started'; v_reason := coalesce(p_reason, 'TICK_NOT_STARTED');
+    else
+      v_status := 'failed'; v_outcome := 'error'; v_reason := coalesce(p_reason, 'NO_TICK');
+    end if;
+  else
+    select * into t from public.worker_ticks where id = r.tick_id;
+    select count(*) filter (where status = 'uncertain'), count(*) filter (where status = 'dispatched')
+      into v_uncertain, v_unsettled
+      from public.budget_reservations where tick_id = r.tick_id;
+    v_done := coalesce((t.summary ->> 'executed')::int, 0) + coalesce((t.summary ->> 'reviewed')::int, 0);
+    v_failed := coalesce((t.summary ->> 'failed')::int, 0);
+    v_errors := coalesce((t.summary ->> 'errors')::int, 0);
+    v_skipped := coalesce((t.summary ->> 'skipped')::int, 0);
+    v_status := 'failed';
+    if t.status = 'running' then
+      v_outcome := 'error'; v_reason := 'TICK_NOT_CLOSED';
+    elsif t.status = 'aborted' and t.error like '%scheduled tick stopped: %'
+          and v_unsettled = 0 and v_uncertain = 0 and v_failed = 0 then
+      -- 정기 실행 OFF·모드 변경 등으로 다음 단계 전에 멈춤(호출·실패 없음): 관리자 조치에 따른 중지
+      v_status := 'skipped'; v_outcome := 'stopped';
+      v_reason := 'STOPPED_' || coalesce(substring(t.error from 'scheduled tick stopped: ([A-Z_]+)'), 'BY_SETTING');
+    elsif t.status <> 'completed' then
+      v_outcome := 'error'; v_reason := 'TICK_' || upper(t.status);
+    elsif v_unsettled > 0 then
+      v_outcome := 'uncertain'; v_reason := 'CALL_UNSETTLED';
+    elsif v_uncertain > 0 then
+      v_outcome := 'uncertain'; v_reason := 'BILLING_UNCERTAIN';
+    elsif v_failed + v_errors > 0 then
+      v_outcome := case when v_done > 0 then 'partial_failure' else 'task_failed' end;
+      v_reason := case when v_done > 0 then 'PARTIAL_FAILURE' else 'TASK_FAILED' end;
+    else
+      v_status := 'completed';
+      v_outcome := case when v_done > 0 then 'success' when v_skipped > 0 then 'skipped_only' else 'no_work' end;
+      v_reason := null;
+    end if;
+  end if;
+
+  update public.schedule_runs
+     set status = v_status, finished_at = now(), reason = left(v_reason, 300),
+         summary = coalesce(p_summary, '{}'::jsonb) || jsonb_build_object(
+           'outcome', v_outcome, 'reported_kind', p_kind, 'reported_reason', left(p_reason, 300),
+           'tick_status', t.status, 'tick_summary', case when t.id is null then null else jsonb_build_object(
+             'executed', t.summary -> 'executed', 'reviewed', t.summary -> 'reviewed', 'failed', t.summary -> 'failed',
+             'skipped', t.summary -> 'skipped', 'errors', t.summary -> 'errors', 'deadline_hit', t.summary -> 'deadline_hit') end,
+           'uncertain_reservations', v_uncertain, 'unsettled_reservations', v_unsettled)
+   where id = r.id
+  returning * into r;
+  perform private.collab_audit('scheduler.finish', 'schedule_runs', r.id::text,
+    jsonb_build_object('status', r.status, 'outcome', v_outcome, 'tick_id', r.tick_id, 'reason', v_reason));
+  return jsonb_build_object('ok', true, 'status', r.status, 'outcome', v_outcome, 'reason', v_reason);
+end;
+$$;
+
+-- 3-6. 트리거 전송 실패: 아직 시작되지 않은 실행만 닫는다(늦게 도착한 시작 요청은 ALREADY_STARTED_OR_CLOSED 로 거부됨)
 create or replace function public.svc_sched_abandon(p_run_id uuid, p_reason text)
 returns jsonb
 language plpgsql
@@ -312,6 +473,314 @@ begin
   end if;
   perform private.collab_audit('scheduler.trigger_failed', 'schedule_runs', p_run_id::text, jsonb_build_object('reason', p_reason));
   return jsonb_build_object('ok', true);
+end;
+$$;
+
+
+-- ---------------------------------------------------------------------
+-- 3-7. 2-B 함수 교체(정기 tick 차단 검사 추가만): heartbeat·예약·dispatch
+--      본문은 20261209000100_collab_automation.sql 과 같고(운영 정의 해시 일치 확인), private.sched_tick_guard 검사 1곳씩만 추가.
+--      정산(svc_budget_settle)·게이트웨이(결과·실패 기록)는 바꾸지 않는다 → 이미 보낸 호출의 기록은 막지 않음
+-- ---------------------------------------------------------------------
+create or replace function public.svc_worker_heartbeat(p_tick_id uuid, p_lease_seconds integer default 120)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v public.worker_ticks := private.auto_running_tick(p_tick_id);
+  v_guard text := private.sched_tick_guard(p_tick_id);
+begin
+  -- Phase 2-C: 정기 tick 이 정기 실행 OFF·모드 변경 등으로 멈춰야 하면 다음 단계로 가지 않는다(워커는 tick 중단)
+  if v_guard is not null then
+    raise exception 'scheduled tick stopped: %', v_guard using errcode = '55000';
+  end if;
+  update public.worker_ticks
+     set lease_expires_at = now() + make_interval(secs => greatest(30, least(900, coalesce(p_lease_seconds, 120))))
+   where id = v.id
+  returning * into v;
+  return jsonb_build_object('tick_id', v.id, 'lease_expires_at', v.lease_expires_at);
+end;
+$$;
+
+create or replace function public.svc_budget_reserve(
+  p_tick_id uuid,
+  p_agent text,
+  p_task_id uuid,
+  p_purpose text,
+  p_max_input_tokens integer,
+  p_max_output_tokens integer
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_cfg jsonb := private.auto_setting('automation.worker');
+  v_limits jsonb := private.auto_setting('budget.limits');
+  v_task public.work_tasks;
+  v_active public.budget_reservations;
+  v_agent public.ai_agents;
+  v_model public.ai_models;
+  v_platform public.ai_platforms;
+  v_rate numeric;
+  v_est_usd numeric;
+  v_est_krw numeric;
+  v_ref text;
+  v_used integer;
+  v_seq integer;
+  v_max_calls integer;
+  v_id uuid;
+  v_deny text;
+begin
+  if p_purpose not in ('execute', 'review') then
+    raise exception 'purpose must be execute | review' using errcode = '22023';
+  end if;
+  if coalesce(p_max_input_tokens, 0) <= 0 or coalesce(p_max_output_tokens, 0) <= 0 then
+    raise exception 'max tokens must be > 0' using errcode = '22023';
+  end if;
+
+  -- 모든 예약은 하나의 잠금으로 직렬화 → 동시 작업이 같은 한도를 함께 통과하지 못함
+  perform pg_advisory_xact_lock(hashtext('w2.budget'));
+  perform private.auto_running_tick(p_tick_id, 'live');
+  perform private.auto_expire_reservations();
+  -- Phase 2-C: 정기 tick 은 정기 실행 ON·고정 모드·실제 호출 스위치·실행 기록 활성일 때만 새 예약
+  if private.sched_tick_guard(p_tick_id) is not null then
+    perform private.collab_audit('budget.reserve_denied', 'work_tasks', p_task_id::text,
+      jsonb_build_object('reason', private.sched_tick_guard(p_tick_id), 'purpose', p_purpose, 'tick_id', p_tick_id));
+    return jsonb_build_object('ok', false, 'error', private.sched_tick_guard(p_tick_id));
+  end if;
+
+  select * into v_agent from public.ai_agents where code = p_agent;
+  if not found then
+    raise exception 'unknown agent: %', p_agent using errcode = 'P0002';
+  end if;
+  select * into v_task from public.work_tasks where id = p_task_id;
+  if not found then
+    raise exception 'task not found' using errcode = 'P0002';
+  end if;
+  if v_task.is_test then
+    v_deny := 'TEST_TASK';
+  elsif not private.auto_worker_task_type_ok(v_task.task_type) then
+    -- 코드·외부 도구 실행이 필요한 작업(development 등)은 텍스트 공급사 워커가 수행·검수하지 않는다(수동/전용 실행기)
+    v_deny := 'TASK_TYPE_NOT_SUPPORTED';
+  end if;
+
+  -- 결과 버전 (서버가 결정)
+  if v_deny is null and p_purpose = 'execute' then
+    if not (v_task.status in ('queued', 'assigned')
+            or (v_task.status = 'in_progress' and v_task.lock_expires_at <= now())) then
+      v_deny := 'TASK_NOT_EXECUTABLE';
+    elsif v_task.assigned_agent_id is distinct from v_agent.id then
+      v_deny := 'NOT_ASSIGNED';
+    elsif v_task.attempt_count >= v_task.max_attempts then
+      v_deny := 'ATTEMPTS_EXHAUSTED';
+    else
+      v_ref := 'attempt:' || (v_task.attempt_count + 1);
+      v_max_calls := 1;
+    end if;
+  elsif v_deny is null then
+    if v_task.status <> 'review' then
+      v_deny := 'TASK_NOT_IN_REVIEW';
+    else
+      select 'run:' || r.id into v_ref from public.task_runs r
+       where r.task_id = v_task.id and r.status = 'succeeded' order by r.finished_at desc nulls last limit 1;
+      if v_ref is null then
+        v_deny := 'NO_RESULT';
+      elsif exists (select 1 from public.task_runs r where r.id = substr(v_ref, 5)::uuid and r.agent_id = v_agent.id) then
+        v_deny := 'SELF_REVIEW';
+      end if;
+      v_max_calls := greatest(1, least(5, coalesce((v_cfg ->> 'max_review_calls')::int, 2)));
+    end if;
+  end if;
+
+  -- 미해결 호출이 있으면 같은 작업 자동 호출 금지 (관리자 대사 필요)
+  if v_deny is null then
+    v_deny := private.auto_task_unresolved(v_task.id);
+  end if;
+
+  -- 진행 중 예약(아직 호출 전): 같은 용도·결과버전·에이전트이고, 모델이 그대로이며 입력·출력 상한이 이번 요청을 덮으면 재사용.
+  --   상한이 부족하거나 모델이 바뀌었으면 기존 예약을 해제(호출 없음)하고 새로 예약한다. 다른 용도·에이전트면 거부
+  if v_deny is null then
+    select * into v_active from public.budget_reservations where task_id = v_task.id and status = 'reserved' for update;
+    if found then
+      if v_active.purpose = p_purpose and v_active.result_ref = v_ref and v_active.agent_id = v_agent.id then
+        if v_active.model_id is not distinct from v_agent.default_model_id
+           and v_active.max_input_tokens >= p_max_input_tokens
+           and v_active.max_output_tokens = p_max_output_tokens
+           and v_active.expires_at > now() then
+          select * into v_model from public.ai_models where id = v_active.model_id;
+          select * into v_platform from public.ai_platforms where id = v_active.platform_id;
+          return jsonb_build_object('ok', true, 'reservation_id', v_active.id, 'status', v_active.status, 'reused', true,
+                                    'request_key', v_active.request_key, 'estimated_krw', v_active.estimated_krw,
+                                    'model', v_model.model_code, 'platform', v_platform.code,
+                                    'max_input_tokens', v_active.max_input_tokens,
+                                    'max_output_tokens', v_active.max_output_tokens,
+                                    'result_ref', v_active.result_ref, 'call_seq', v_active.call_seq);
+        end if;
+        update public.budget_reservations
+           set status = 'released', settled_at = now(), error_code = 'RESERVATION_SUPERSEDED'
+         where id = v_active.id;
+        perform private.collab_audit('budget.reservation_superseded', 'budget_reservations', v_active.id::text,
+          jsonb_build_object('reserved_input', v_active.max_input_tokens, 'requested_input', p_max_input_tokens,
+                             'reserved_output', v_active.max_output_tokens, 'requested_output', p_max_output_tokens,
+                             'model_changed', v_active.model_id is distinct from v_agent.default_model_id), v_agent.id);
+      else
+        v_deny := 'CALL_IN_PROGRESS';
+      end if;
+    end if;
+  end if;
+
+  -- 결과버전별 호출 횟수 (released = 호출되지 않았거나 과금 없음이 확인된 것만 제외)
+  if v_deny is null then
+    select count(*) filter (where status <> 'released'), count(*) into v_used, v_seq
+      from public.budget_reservations where task_id = v_task.id and purpose = p_purpose and result_ref = v_ref;
+    if v_used >= v_max_calls then
+      v_deny := case p_purpose when 'execute' then 'ALREADY_CALLED' else 'REVIEW_CALL_LIMIT' end;
+    end if;
+  end if;
+
+  if v_deny is null then
+    select * into v_platform from public.ai_platforms where id = v_agent.platform_id;
+    select * into v_model from public.ai_models where id = v_agent.default_model_id;
+    if v_model.id is null or not v_model.is_enabled or v_model.platform_id is distinct from v_platform.id
+       or (v_model.pricing ->> 'input_usd') is null or (v_model.pricing ->> 'output_usd') is null then
+      v_deny := 'MODEL_NOT_CONFIGURED';
+    end if;
+  end if;
+
+  if v_deny is null then
+    v_rate := coalesce((v_limits ->> 'usd_krw_rate')::numeric, 0);
+    v_est_usd := round((p_max_input_tokens * (v_model.pricing ->> 'input_usd')::numeric
+                       + p_max_output_tokens * (v_model.pricing ->> 'output_usd')::numeric) / 1000000.0, 6);
+    v_est_krw := ceil(v_est_usd * v_rate);
+    v_deny := private.auto_limit_violation(v_est_krw, v_est_krw, v_platform.id, v_platform.code, v_task.id);
+  end if;
+
+  if v_deny is not null then
+    perform private.collab_audit('budget.reserve_denied', 'work_tasks', p_task_id::text,
+      jsonb_build_object('reason', v_deny, 'agent', p_agent, 'purpose', p_purpose, 'result_ref', v_ref,
+                         'estimated_krw', v_est_krw, 'tick_id', p_tick_id));
+    return jsonb_build_object('ok', false, 'error', v_deny, 'estimated_krw', v_est_krw, 'result_ref', v_ref);
+  end if;
+
+  insert into public.budget_reservations (request_key, result_ref, call_seq, tick_id, task_id, agent_id, platform_id, model_id,
+                                          purpose, max_input_tokens, max_output_tokens, estimated_usd, estimated_krw,
+                                          pricing_snapshot, usd_krw_rate, expires_at)
+  values (format('%s:%s:%s:%s', p_purpose, v_task.id, v_ref, v_seq + 1), v_ref, v_seq + 1, p_tick_id, v_task.id,
+          v_agent.id, v_platform.id, v_model.id, p_purpose, p_max_input_tokens, p_max_output_tokens, v_est_usd, v_est_krw,
+          jsonb_build_object('input_usd', (v_model.pricing ->> 'input_usd')::numeric,
+                             'output_usd', (v_model.pricing ->> 'output_usd')::numeric),
+          v_rate, now() + interval '5 minutes')
+  returning id into v_id;
+
+  perform private.collab_audit('budget.reserve', 'budget_reservations', v_id::text,
+    jsonb_build_object('task_id', p_task_id, 'agent', p_agent, 'purpose', p_purpose, 'result_ref', v_ref,
+                       'model', v_model.model_code, 'estimated_krw', v_est_krw), v_agent.id);
+  return jsonb_build_object('ok', true, 'reservation_id', v_id, 'status', 'reserved', 'estimated_krw', v_est_krw,
+                            'estimated_usd', v_est_usd, 'model', v_model.model_code, 'platform', v_platform.code,
+                            'max_input_tokens', p_max_input_tokens, 'max_output_tokens', p_max_output_tokens,
+                            'result_ref', v_ref, 'call_seq', v_seq + 1);
+end;
+$$;
+
+create or replace function public.svc_budget_dispatch(
+  p_reservation_id uuid,
+  p_tick_id uuid,
+  p_run_id uuid default null,
+  p_call_timeout_seconds integer default 25,
+  p_input_tokens integer default null,
+  p_max_output_tokens integer default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_cfg jsonb := private.auto_setting('automation.worker');
+  v_limits jsonb := private.auto_setting('budget.limits');
+  r public.budget_reservations;
+  v_agent public.ai_agents;
+  v_model public.ai_models;
+  v_platform public.ai_platforms;
+  v_run public.task_runs;
+  v_deny text;
+begin
+  perform pg_advisory_xact_lock(hashtext('w2.budget'));
+  perform private.auto_running_tick(p_tick_id, 'live');   -- 비상 정지·펜싱: 예외 → 롤백(예약은 만료 후 released)
+
+  select * into r from public.budget_reservations where id = p_reservation_id for update;
+  if not found then
+    raise exception 'reservation not found' using errcode = 'P0002';
+  end if;
+  if r.status <> 'reserved' then
+    return jsonb_build_object('ok', false, 'error', 'NOT_RESERVED', 'status', r.status);
+  end if;
+  if r.expires_at <= now() then
+    v_deny := 'RESERVATION_EXPIRED';
+  elsif private.sched_tick_guard(p_tick_id) is not null then
+    -- Phase 2-C: 정기 tick 의 호출 직전 재확인(정기 실행 OFF·모드 변경 등) → 호출 없이 해제
+    v_deny := private.sched_tick_guard(p_tick_id);
+  elsif v_cfg ->> 'mode' is distinct from 'live' or not coalesce((v_cfg ->> 'enabled')::boolean, false) then
+    v_deny := 'MODE_CHANGED';
+  elsif p_input_tokens is null or p_max_output_tokens is null or p_input_tokens <= 0 then
+    v_deny := 'TOKEN_LIMITS_REQUIRED';
+  elsif p_input_tokens > r.max_input_tokens then
+    v_deny := 'INPUT_EXCEEDS_RESERVATION';
+  elsif p_max_output_tokens is distinct from r.max_output_tokens then
+    v_deny := 'OUTPUT_LIMIT_MISMATCH';
+  end if;
+
+  if v_deny is null then
+    select * into v_agent from public.ai_agents where id = r.agent_id;
+    select * into v_model from public.ai_models where id = r.model_id;
+    select * into v_platform from public.ai_platforms where id = r.platform_id;
+    if v_agent.default_model_id is distinct from r.model_id or not v_model.is_enabled or not v_agent.is_enabled then
+      v_deny := 'MODEL_CHANGED';
+    elsif (v_model.pricing ->> 'input_usd')::numeric is distinct from (r.pricing_snapshot ->> 'input_usd')::numeric
+       or (v_model.pricing ->> 'output_usd')::numeric is distinct from (r.pricing_snapshot ->> 'output_usd')::numeric
+       or coalesce((v_limits ->> 'usd_krw_rate')::numeric, 0) is distinct from r.usd_krw_rate then
+      v_deny := 'PRICING_CHANGED';
+    else
+      v_deny := private.auto_limit_violation(r.estimated_krw, 0, r.platform_id, v_platform.code, r.task_id);
+    end if;
+  end if;
+
+  if v_deny is null and r.purpose = 'execute' then
+    select * into v_run from public.task_runs where id = p_run_id;
+    if not found or v_run.task_id is distinct from r.task_id or v_run.agent_id is distinct from r.agent_id
+       or v_run.status <> 'running' or 'attempt:' || v_run.attempt_no is distinct from r.result_ref then
+      v_deny := 'RUN_MISMATCH';
+    end if;
+  elsif v_deny is null and p_run_id is not null then
+    v_deny := 'RUN_MISMATCH';
+  end if;
+  if v_deny is null and private.auto_task_unresolved(r.task_id) is not null then
+    v_deny := private.auto_task_unresolved(r.task_id);
+  end if;
+
+  if v_deny is not null then
+    update public.budget_reservations set status = 'released', settled_at = now(), error_code = v_deny,
+           run_id = coalesce(run_id, p_run_id)
+     where id = r.id;
+    perform private.collab_audit('budget.dispatch_denied', 'budget_reservations', r.id::text,
+      jsonb_build_object('reason', v_deny, 'tick_id', p_tick_id), r.agent_id);
+    return jsonb_build_object('ok', false, 'error', v_deny, 'status', 'released');
+  end if;
+
+  update public.budget_reservations
+     set status = 'dispatched', dispatched_at = now(), tick_id = p_tick_id, run_id = coalesce(p_run_id, run_id),
+         expires_at = now() + make_interval(secs => greatest(5, least(40, coalesce(p_call_timeout_seconds, 25))) + 60)
+   where id = r.id
+  returning * into r;
+  perform private.collab_audit('budget.dispatch', 'budget_reservations', r.id::text,
+    jsonb_build_object('tick_id', p_tick_id, 'run_id', r.run_id, 'purpose', r.purpose, 'result_ref', r.result_ref), r.agent_id);
+  return jsonb_build_object('ok', true, 'reservation_id', r.id, 'status', r.status, 'expires_at', r.expires_at,
+                            'model', v_model.model_code, 'platform', v_platform.code,
+                            'max_input_tokens', r.max_input_tokens, 'max_output_tokens', r.max_output_tokens);
 end;
 $$;
 
@@ -377,9 +846,13 @@ declare
   v_next timestamptz;
 begin
   select * into v_b from public.scheduler_beats where id = 1;
-  v_deployed := v_b.id is not null and v_b.last_seen_at > now() - interval '12 minutes'
-                and v_b.deploy_context = 'production' and coalesce(v_b.deploy_published, false);
+  -- 운영 게시 배포 신호만 근거(비운영 신호는 other_* 에 따로 기록되어 여기에 영향 없음)
+  v_deployed := v_b.prod_seen_at is not null and v_b.prod_seen_at > now() - interval '12 minutes';
   v_block := case when not v_deployed then 'NOT_DEPLOYED' else private.sched_block_reason('production', true) end;
+  if v_block is null and v_b.prod_trigger_ready is not true then
+    v_block := 'TRIGGER_NOT_CONFIGURED';
+  end if;
+  -- 다음 예정은 실행 가능할 때만 계산(진행 중 실행이 있어도 다음 슬롯은 계산하되 현재 상태는 active 로 표시)
   if v_block is null and v_int is not null and v_int >= 5 and v_int % 5 = 0 then
     v_slot := private.sched_slot(now(), v_int);
     v_next := case when exists (select 1 from public.schedule_runs where slot_at = v_slot)
@@ -391,13 +864,20 @@ begin
     'interval_minutes', v_int,
     'check_every_minutes', 5,
     'deployed', v_deployed,
-    'heartbeat', case when v_b.id is null then null else jsonb_build_object(
-        'last_seen_at', v_b.last_seen_at, 'deploy_id', v_b.deploy_id, 'deploy_context', v_b.deploy_context,
-        'deploy_published', v_b.deploy_published, 'last_decision', v_b.last_decision, 'last_reason', v_b.last_reason,
-        'beats_total', v_b.beats_total) end,
+    'heartbeat', case when v_b.prod_seen_at is null then null else jsonb_build_object(
+        'last_seen_at', v_b.prod_seen_at, 'deploy_id', v_b.prod_deploy_id, 'trigger_ready', v_b.prod_trigger_ready,
+        'last_decision', v_b.prod_decision, 'last_reason', v_b.prod_reason, 'beats_total', v_b.prod_beats) end,
+    'other_signal', case when v_b.other_seen_at is null then null else jsonb_build_object(
+        'last_seen_at', v_b.other_seen_at, 'deploy_id', v_b.other_deploy_id, 'deploy_context', v_b.other_context,
+        'deploy_published', v_b.other_published, 'beats_total', v_b.other_beats) end,
     'blocked_reason', v_block,
+    'running_now', exists (select 1 from public.schedule_runs where status in ('dispatched', 'running')),
     'next_run_at', v_next,
-    'last_success', (select to_jsonb(r) - 'nonce_hash' from public.schedule_runs r where status = 'completed'
+    -- 최근 성공 = 실제로 처리(실행·검수)했고 실패·불확실 없음. 할 일 없음·건너뜀만은 성공으로 세지 않는다
+    'last_success', (select to_jsonb(r) - 'nonce_hash' from public.schedule_runs r
+                      where status = 'completed' and r.summary ->> 'outcome' = 'success'
+                      order by dispatched_at desc limit 1),
+    'last_completed', (select to_jsonb(r) - 'nonce_hash' from public.schedule_runs r where status = 'completed'
                       order by dispatched_at desc limit 1),
     'last_failure', (select to_jsonb(r) - 'nonce_hash' from public.schedule_runs r where status in ('failed', 'lost')
                       order by dispatched_at desc limit 1),
@@ -522,10 +1002,10 @@ begin
   for f in
     select p.oid::regprocedure as sig, p.proname, n.nspname
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where (n.nspname = 'public' and p.proname in ('svc_sched_poll', 'svc_sched_start', 'svc_sched_finish', 'svc_sched_abandon',
-                                                  'auto_set_schedule'))
+    where (n.nspname = 'public' and p.proname in ('svc_sched_poll', 'svc_sched_start', 'svc_sched_begin_tick', 'svc_sched_finish',
+                                                  'svc_sched_abandon', 'auto_set_schedule'))
        or (n.nspname = 'private' and p.proname in ('sched_reap', 'sched_block_reason', 'sched_slot', 'sched_status',
-                                                   'auto_set_schedule'))
+                                                   'sched_tick_guard', 'auto_set_schedule'))
   loop
     execute format('revoke all on function %s from public, anon, authenticated, service_role', f.sig);
     if f.nspname = 'public' and f.proname like 'svc\_%' then

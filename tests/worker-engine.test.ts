@@ -530,6 +530,23 @@ describe('추가 안전장치: 텍스트 워커 허용 작업 유형', () => {
   });
 });
 
+describe('Phase 2-C: 정기 tick 시작', () => {
+  it('scheduleRunId 가 있으면 원자적 시작 함수(svc_sched_begin_tick)로만 시작, 일반 begin 미사용', async () => {
+    const base = baseHandlers();
+    const f = fakeRpc({ ...base, svc_sched_begin_tick: (a) => ({ ...(base.svc_worker_begin_tick(a) as object) }) });
+    const r = await runTick({ rpc: f.rpc, agents: AGENTS, providerFor: () => provider(OK) }, { trigger: 'scheduled', scheduleRunId: 'run-9' });
+    expect(r.started).toBe(true);
+    expect(f.calls[0]).toMatchObject({ fn: 'svc_sched_begin_tick', args: { p_run_id: 'run-9', p_lease_seconds: 120 } });
+    expect(f.actions()).not.toContain('svc_worker_begin_tick');
+  });
+  it('scheduleRunId 는 trigger=scheduled 에서만 허용', async () => {
+    const f = fakeRpc(baseHandlers());
+    await expect(runTick({ rpc: f.rpc, agents: AGENTS, providerFor: () => null }, { trigger: 'manual', scheduleRunId: 'run-9' }))
+      .rejects.toThrow('scheduleRunId requires trigger=scheduled');
+    expect(f.calls).toHaveLength(0);
+  });
+});
+
 describe('helpers', () => {
   it('입력 토큰 추정은 보수적', () => {
     expect(estimateInputTokens('가나다', 'ab')).toBe(10 + 500);

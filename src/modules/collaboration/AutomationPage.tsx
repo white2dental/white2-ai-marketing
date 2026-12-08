@@ -24,6 +24,7 @@ import {
   RESERVATION_STATUS_LABELS,
   SCHEDULE_RUN_STATUS_LABELS,
   scheduleBlockLabel,
+  scheduleOutcomeLabel,
   scheduleRunTone,
   scheduleState,
   TICK_STATUS_LABELS,
@@ -193,6 +194,19 @@ function ModePanel({ s, conn, isAdmin, isOwner, onChanged }: {
   );
 }
 
+/** 실행 기록의 tick 처리 수(서버가 저장한 tick 요약) */
+function tickCounts(summary: Record<string, unknown> | null | undefined): string {
+  const t = summary?.tick_summary as Record<string, unknown> | null | undefined;
+  if (!t) return '—';
+  const n = (k: string) => Number(t[k] ?? 0);
+  const parts = [`실행 ${n('executed')}`, `검수 ${n('reviewed')}`];
+  if (n('failed')) parts.push(`실패 ${n('failed')}`);
+  if (n('errors')) parts.push(`오류 ${n('errors')}`);
+  if (n('skipped')) parts.push(`건너뜀 ${n('skipped')}`);
+  if (t.deadline_hit) parts.push('일부 다음으로');
+  return parts.join(' · ');
+}
+
 /** Phase 2-C 정기 자동 실행: 모든 값은 서버 기록(예약 함수 신호·실행 기록) 근거. 고정값 없음 */
 function SchedulePanel({ s, conn, isAdmin, isOwner, onChanged }: {
   s: AutomationStatus; conn: ServerConnections | null; isAdmin: boolean; isOwner: boolean; onChanged: () => void;
@@ -244,17 +258,26 @@ function SchedulePanel({ s, conn, isAdmin, isOwner, onChanged }: {
               hint="켜기 소유자 · 끄기 관리자" />
             <StatTile label="실행 주기 (서버 설정)" value={sc.interval_minutes != null ? `${fmtNumber(sc.interval_minutes)}분` : '—'}
               hint={`점검 ${sc.check_every_minutes}분마다 · 주기 시작 후 첫 점검에 실행`} />
-            <StatTile label="예약 함수 신호" value={hb ? <span className="small">{fmtDateTime(hb.last_seen_at)}</span> : '신호 없음'}
-              hint={hb ? `${hb.deploy_context ?? '?'}${hb.deploy_published ? ' · 게시됨' : ' · 미게시'} · 마지막 판정 ${hb.last_decision === 'dispatched' ? '실행' : `건너뜀(${scheduleBlockLabel(hb.last_reason) ?? '—'})`}` : '배포 후 5분 안에 표시'} />
+            <StatTile label="예약 함수 신호 (운영 배포)" value={hb ? <span className="small">{fmtDateTime(hb.last_seen_at)}</span> : '신호 없음'}
+              hint={hb ? `마지막 판정 ${hb.last_decision === 'dispatched' ? '실행' : `건너뜀(${scheduleBlockLabel(hb.last_reason) ?? '—'})`}` : '운영 배포 후 5분 안에 표시'} />
             <StatTile label="다음 예정" value={<span className="small">{sc.next_run_at ? fmtDateTime(sc.next_run_at) : '없음'}</span>}
               hint={sc.next_run_at ? '이 시각 이후 첫 5분 점검' : '차단 사유가 해소되면 계산'} />
-            <StatTile label="최근 성공" value={<span className="small">{sc.last_success ? fmtDateTime(sc.last_success.finished_at ?? sc.last_success.dispatched_at) : '기록 없음'}</span>} />
+            <StatTile label="최근 성공 (실제 처리)" value={<span className="small">{sc.last_success ? fmtDateTime(sc.last_success.finished_at ?? sc.last_success.dispatched_at) : '기록 없음'}</span>}
+              hint={sc.last_completed && sc.last_completed.id !== sc.last_success?.id
+                ? `최근 완료: ${fmtDateTime(sc.last_completed.dispatched_at)} (${scheduleOutcomeLabel(sc.last_completed.summary?.outcome) ?? '—'})` : undefined} />
             <StatTile label="최근 실패" value={<span className="small">{sc.last_failure ? fmtDateTime(sc.last_failure.dispatched_at) : '기록 없음'}</span>}
               hint={scheduleBlockLabel(sc.last_failure?.reason) ?? undefined} />
             <StatTile label="트리거 서명 비밀" value={conn == null ? '확인 불가' : conn.scheduler_secret ? <Badge tone="good">설정됨</Badge> : <NotConnectedBadge text="미설정" />}
               hint="SCHEDULER_TRIGGER_SECRET (서버 전용, 32자 이상)" />
           </div>
+          {sc.other_signal && (
+            <p className="small muted">
+              참고: 비운영 배포 신호 {fmtDateTime(sc.other_signal.last_seen_at)} ({sc.other_signal.deploy_context ?? '?'}
+              {sc.other_signal.deploy_published ? ' · 게시됨' : ' · 미게시'}) — 비운영 배포에서는 실행하지 않으며 배포 확인 근거가 아닙니다.
+            </p>
+          )}
           <p className="small muted">
+            정기 실행 OFF·모드 변경 시 이미 보낸 AI 호출의 정산·결과 기록은 마치고, 새 예약·호출·다음 단계는 하지 않습니다.
             정기 실행도 비상 정지·실제 호출 스위치·예산 한도·작업 유형 제한이 모두 적용되며, 과금이 불확실한 작업은 대사 전까지 자동으로 다시 호출하지 않습니다.
             승인이 필요한 결과는 관리자 승인 전 완료되지 않습니다.
           </p>
@@ -264,19 +287,16 @@ function SchedulePanel({ s, conn, isAdmin, isOwner, onChanged }: {
             <div className="table-scroll">
               <table className="data-table compact">
                 <thead>
-                  <tr><th>주기 시작</th><th>상태</th><th>모드</th><th>처리</th><th>사유</th><th>시작 요청</th></tr>
+                  <tr><th>주기 시작</th><th>상태</th><th>결과(서버 판정)</th><th>모드</th><th>처리</th><th>사유</th><th>시작 요청</th></tr>
                 </thead>
                 <tbody>
                   {sc.recent_runs.map((r) => (
                     <tr key={r.id}>
                       <td>{fmtDateTime(r.slot_at)}</td>
                       <td><Badge tone={scheduleRunTone(r.status)}>{SCHEDULE_RUN_STATUS_LABELS[r.status]}</Badge></td>
+                      <td className="small">{scheduleOutcomeLabel(r.summary?.outcome) ?? '—'}</td>
                       <td>{WORKER_MODE_LABELS[r.mode]}</td>
-                      <td className="small">
-                        {r.summary && typeof r.summary.executed === 'number'
-                          ? `실행 ${r.summary.executed} · 검수 ${String(r.summary.reviewed ?? 0)}${r.summary.deadline_hit ? ' · 일부 다음으로' : ''}`
-                          : '—'}
-                      </td>
+                      <td className="small">{tickCounts(r.summary)}</td>
                       <td className="small">{scheduleBlockLabel(r.reason) ?? '—'}</td>
                       <td className="small">{r.start_attempts}회{r.start_attempts > 1 ? ' (재전송 거부)' : ''}</td>
                     </tr>

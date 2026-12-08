@@ -110,13 +110,26 @@ interface PollResult {
   slot_at: string | null;
 }
 
+function siteBase(siteUrl: string | null): URL | null {
+  try {
+    const u = new URL(siteUrl ?? '');
+    return u.protocol === 'https:' ? u : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function runSchedulerCheck(deps: SchedulerDeps): Promise<SchedulerReport> {
   const now = deps.now ?? Date.now;
+  const base = siteBase(deps.siteUrl);
+  // 트리거 준비(비밀·https 주소) 여부만 서버에 알린다(값은 보내지 않음). 준비 안 됐으면 서버가 슬롯을 쓰지 않고 차단 사유로 기록
+  const triggerReady = validSecret(deps.secret) && base !== null;
   // 신호(배포 근거)는 항상 남긴다. 실행 여부·주기·차단 사유는 서버가 판정
   const p = await deps.rpc.call<PollResult>('svc_sched_poll', {
     p_deploy_id: deps.deploy.id,
     p_deploy_context: deps.deploy.context,
     p_published: deps.deploy.published,
+    p_trigger_ready: triggerReady,
   }, { timeoutMs: 8_000 });
   if (!p.due || !p.run_id || !p.nonce) return { dispatched: false, reason: p.reason };
 
@@ -129,14 +142,9 @@ export async function runSchedulerCheck(deps: SchedulerDeps): Promise<SchedulerR
     return { dispatched: false, reason, run_id: p.run_id!, slot_at: p.slot_at ?? undefined };
   };
 
+  // 방어(서버가 이미 거부하지만 비밀·주소가 점검 중 사라진 경우 등)
   if (!validSecret(deps.secret)) return abandon('TRIGGER_SECRET_NOT_CONFIGURED');
-  let base: URL;
-  try {
-    base = new URL(deps.siteUrl ?? '');
-    if (base.protocol !== 'https:') throw new Error('not https');
-  } catch {
-    return abandon('SITE_URL_NOT_AVAILABLE');
-  }
+  if (!base) return abandon('SITE_URL_NOT_AVAILABLE');
 
   const body = JSON.stringify({ v: 1, run_id: p.run_id, nonce: p.nonce, ts: now() } satisfies TriggerPayload);
   const ctrl = new AbortController();
@@ -177,7 +185,9 @@ export interface WorkerRunReport {
   accepted: boolean;
   reason: string | null;
   run_id?: string;
+  /** 서버(svc_sched_finish)가 판정해 저장한 상태. 종료 기록에 실패하면 없음(성공으로 표시하지 않음) */
   status?: 'completed' | 'failed' | 'skipped';
+  outcome?: string;
   tick?: TickReport;
 }
 
@@ -199,9 +209,13 @@ export async function runScheduledWorker(
   }
   if (!start.ok) return { accepted: false, reason: start.reason ?? 'START_REJECTED', run_id: runId };
 
-  const finish = async (status: 'completed' | 'failed' | 'skipped', reason: string | null, tick?: TickReport) => {
+  /**
+   * 종료 기록. 결과(완료/실패/건너뜀)는 서버가 연결된 tick 의 저장 상태·요약·예약으로 판정한다(이 보고로 성공을 주장할 수 없음).
+   * kind: tick_done(runTick 종료) | not_started(tick 시작 전 차단) | error(워커 오류)
+   */
+  const finish = async (kind: 'tick_done' | 'not_started' | 'error', reason: string | null, tick?: TickReport): Promise<WorkerRunReport> => {
     const summary = tick ? {
-      tick_status: tick.status ?? null,
+      engine_status: tick.status ?? null,
       started: tick.started,
       deadline_hit: tick.deadline_hit ?? false,
       executed: tick.events.filter((e) => e.kind === 'executed').length,
@@ -211,25 +225,26 @@ export async function runScheduledWorker(
       errors: tick.events.filter((e) => e.kind === 'error').length,
     } : {};
     try {
-      await deps.rpc.call('svc_sched_finish', {
-        p_run_id: runId, p_status: status, p_tick_id: tick?.tick_id ?? null, p_reason: reason, p_summary: summary,
-      }, { timeoutMs: 8_000 });
+      const f = await deps.rpc.call<{ ok: boolean; status?: 'completed' | 'failed' | 'skipped'; outcome?: string; reason?: string | null }>(
+        'svc_sched_finish', { p_run_id: runId, p_kind: kind, p_reason: reason, p_summary: summary }, { timeoutMs: 8_000 });
+      if (!f.ok) return { accepted: true, reason: f.reason ?? 'FINISH_REJECTED', run_id: runId, tick };
+      return { accepted: true, reason: f.reason ?? null, run_id: runId, status: f.status, outcome: f.outcome, tick };
     } catch {
-      // 기록 실패: 30분 뒤 서버가 회수(lost). tick 자체 기록은 worker_ticks 에 남아 있다
+      // 기록 실패: 30분 뒤 서버가 회수(lost). 성공으로 표시하지 않는다
+      return { accepted: true, reason: 'FINISH_RPC_FAILED', run_id: runId, tick };
     }
-    return { accepted: true, reason, run_id: runId, status, tick };
   };
 
-  if (deps.agents.length === 0) return finish('failed', 'WORKER_TOKENS_NOT_CONFIGURED');
+  if (deps.agents.length === 0) return finish('error', 'WORKER_TOKENS_NOT_CONFIGURED');
   let tick: TickReport;
   try {
     tick = await runTick(
       { rpc: deps.rpc, agents: deps.agents, providerFor: deps.providerFor, executorRef: `netlify scheduled run ${runId}` },
-      { trigger: 'scheduled', budgetMs: deps.budgetMs ?? BACKGROUND_TICK_BUDGET_MS, rpcTimeoutMs: deps.rpcTimeoutMs },
+      { trigger: 'scheduled', scheduleRunId: runId, budgetMs: deps.budgetMs ?? BACKGROUND_TICK_BUDGET_MS, rpcTimeoutMs: deps.rpcTimeoutMs },
     );
   } catch (e) {
-    return finish('failed', `WORKER_ERROR: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown'}`);
+    return finish('error', `WORKER_ERROR: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown'}`);
   }
-  if (!tick.started) return finish('skipped', tick.reason ?? 'TICK_NOT_STARTED', tick);
-  return finish(tick.status === 'completed' ? 'completed' : 'failed', tick.status === 'completed' ? null : `TICK_${(tick.status ?? 'unknown').toUpperCase()}`, tick);
+  if (!tick.started) return finish('not_started', tick.reason ?? 'TICK_NOT_STARTED', tick);
+  return finish('tick_done', tick.status === 'completed' ? null : `ENGINE_${(tick.status ?? 'unknown').toUpperCase()}`, tick);
 }
