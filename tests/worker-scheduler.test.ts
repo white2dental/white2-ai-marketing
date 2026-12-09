@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Rpc } from '../netlify/lib/worker/engine';
 import {
@@ -39,6 +40,16 @@ describe('설정 정합성', () => {
   it('예약 함수 cron 은 5분 점검이며 상수와 같다 (서버 주기는 5의 배수만 허용)', () => {
     expect(schedulerConfig).toEqual({ schedule: '*/5 * * * *' });
     expect(SCHEDULER_CRON).toBe(`*/${SCHEDULE_CHECK_EVERY_MINUTES} * * * *`);
+    expect(schedulerConfig.schedule).toBe(SCHEDULER_CRON);
+  });
+  it('예약 함수 config 는 소스에서 문자열 리터럴이다 (Netlify 정적 분석: import 상수면 예약 함수로 등록되지 않음 — 2-C 핫픽스 회귀 방지)', () => {
+    // 최종 확인은 실제 빌드 manifest 검증(scripts/verify-netlify-functions.mjs). 여기서는 소스 형태 회귀만 막는다
+    const src = readFileSync('netlify/functions/collab-scheduler.ts', 'utf8');
+    const decl = src.match(/export const config\s*=\s*\{([^}]*)\}/);
+    expect(decl?.[1].trim()).toBe(`schedule: '${SCHEDULER_CRON}'`);
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    expect(code).not.toMatch(/\bSCHEDULER_CRON\b/);
+    expect(src).not.toMatch(/export const config\s*=\s*\{[^}]*\bpath\b/);
   });
   it('워커는 백그라운드 함수 + 고정 경로 + POST 만 + IP·도메인별 호출 제한, 실행 예산은 15분 제한보다 충분히 작음', () => {
     expect(workerRunConfig).toEqual({ path: TRIGGER_PATH, background: true, method: 'POST',

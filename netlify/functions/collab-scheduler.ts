@@ -9,7 +9,7 @@
  *
  * 필요 환경변수(서버 전용, Functions 범위): SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SCHEDULER_TRIGGER_SECRET(32자 이상)
  */
-import { runSchedulerCheck, SCHEDULER_CRON, TRIGGER_SECRET_ENV } from '../lib/worker/scheduler.ts';
+import { runSchedulerCheck, TRIGGER_SECRET_ENV } from '../lib/worker/scheduler.ts';
 import { serviceRpc } from '../lib/worker/server.ts';
 
 interface NetlifyContext {
@@ -42,4 +42,7 @@ export default async (_req: Request, context: NetlifyContext): Promise<void> => 
   }
 };
 
-export const config = { schedule: SCHEDULER_CRON };
+// 반드시 문자열 리터럴. Netlify 빌드는 config 를 정적 분석하므로 import 한 상수·변수·표현식을 쓰면 schedule 이
+// 함수 manifest 에 실리지 않아 예약 함수로 등록되지 않는다(일반 함수로 배포됨 — Phase 2-C 핫픽스 원인).
+// 값은 SCHEDULER_CRON 과 같아야 하며 tests/worker-scheduler.test.ts·scripts/verify-netlify-functions.mjs 가 확인한다.
+export const config = { schedule: '*/5 * * * *' };

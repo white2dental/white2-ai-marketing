@@ -458,3 +458,57 @@ delete from public.system_settings where key = 'automation.schedule';
 - 정기 실행 OFF 가 공급사 호출 중에 일어나면 그 호출은 끝까지 받는다(정산·결과 기록 보장). 그 결과의 교차 검수는 다음 수동/정기 실행에서 처리된다.
 - 백그라운드 워커 예산 240초 안에서 실행 1 + 검수 1 을 처리한다. 작업량이 늘면 주기·1회 처리량 설정으로 조정한다(호출 제한 40초 상한은 그대로).
 - 401 등 공급사 오류의 과금 판정은 바꾸지 않았다(공식 근거 없음). 기존 불확실 35원은 그대로 남아 있으며 대사는 관리자 작업이다.
+
+### 11-9. 핫픽스 — 예약 함수 미등록 (2026-12-09, 작업 060950a3)
+
+**증상(운영, GPT 확인)**: 12/9 09:34 KST `scheduler_beats` 0행·`schedule_runs` 0행. Netlify Functions 화면에서 `collab-scheduler` 가
+일반 Endpoint 로 표시되고 Scheduled 배지·next execution·Run now 가 없음.
+
+**원인(실제 빌드로 재현·확인)**: `export const config = { schedule: SCHEDULER_CRON }` — 다른 파일에서 import 한 상수.
+Netlify 빌드는 `config` 를 **정적 분석**하므로(Frameworks API: static values only) 리터럴이 아니면 `schedule` 이 함수 manifest 에
+실리지 않는다. 빌드는 경고 없이 성공하고 함수는 일반 함수로 배포된다.
+
+| 빌드(netlify-cli 27.23.1 `netlify build --offline --context production`) | `collab-scheduler` manifest |
+|---|---|
+| main `95effd1` (수정 전) | `schedule` **없음**, routes 없음 → 일반 함수 |
+| 핫픽스(수정 후) | `schedule: "*/5 * * * *"`, routes 없음 → 예약 함수 |
+
+`collab-worker-run`(수정 전후 동일): `invocationMode: background`, routes `/api/collab-worker-run` methods `["POST"]`,
+trafficRules `rate_limit` 10회/60초(sliding_window), 집계 `ip`·`domain`. 다른 함수는 `schedule` 없음.
+
+**수정**: `config = { schedule: '*/5 * * * *' }` 문자열 리터럴(단일 정의, netlify.toml 에는 정의하지 않음 — 이중 정의 방지).
+`SCHEDULER_CRON` 상수는 서버 주기 계산·테스트 기준으로 유지하고, 둘이 같은지 테스트한다.
+
+**회귀 방지**
+- `scripts/verify-netlify-functions.mjs` (`npm run verify:functions`): **실제 Netlify 빌드가 만든** `.netlify/functions/manifest.json` 검증
+  (예약 schedule = `SCHEDULER_CRON`, 예약 함수 경로 없음, 워커 background·경로·POST·rate limit, 그 외 함수 schedule 없음).
+  수정 전 manifest 로 실행하면 실패(exit 1), 수정 후 통과 — 둘 다 확인함.
+  실행: `npx netlify-cli build --offline --context production && npm run verify:functions` (계정·게시 불필요)
+- `tests/worker-scheduler.test.ts`: 소스의 config 가 리터럴이고 `SCHEDULER_CRON` 을 참조하지 않으며 `path` 가 없음(보조. 되돌리면 실패 확인)
+
+**오등록 기간의 공개 접근 위험 평가**
+- 일반 함수로 배포되면 `/.netlify/functions/collab-scheduler` 가 인증·메서드 제한·호출 제한 없이 공개된다.
+- 누가 호출하면: `svc_sched_poll` 이 실행되어 (1) 운영(production·published) 신호가 기록된다 → 외부 호출이 "예약 함수 동작"처럼 보이는
+  **신호 위조**가 가능하고, (2) 정기 실행 스위치 ON·트리거 준비 상태라면 현재 슬롯을 실행시킬 수 있다. 단 슬롯당 1회·진행 중 1개·
+  비상 정지·실제 호출 스위치·모드·예산 예약은 서버가 그대로 적용하므로 **정상 주기보다 더 자주 실행시킬 수는 없다**.
+  (3) 응답 본문이 없고 nonce·서명 비밀은 반환·기록되지 않으므로 비밀 유출·워커 직접 실행·AI 호출 우회는 없다.
+  (4) 남는 영향: 함수 실행량·DB 쓰기(advisory lock 직렬화) 증가.
+- 운영 실측(읽기 전용, 2026-12-09 00:43 UTC): `scheduler_beats` 0행, `schedule_runs` 0행 → 외부 호출 흔적 없음, 정기 실행 기록 없음.
+  한계: `SUPABASE_SERVICE_ROLE_KEY` 가 없으면 함수가 DB 호출 전에 끝나므로 0행만으로는 "호출 없음"을 확정할 수 없다 → Netlify 함수 로그 확인 권장.
+- 수정 후: 예약 함수는 경로가 없고(manifest 확인), Netlify 문서상 게시 배포에서 URL 로 호출할 수 없다. 이는 플랫폼 동작이므로
+  아래 절차 6번에서 실제로 확인한다. 가짜 신호를 만들지 않으며, 신호는 플랫폼 예약 실행으로만 생긴다.
+
+**운영 확인 절차 (관리자 승인 후, 배포 잠금 유지 · 모의만)**
+1. Netlify **자동 게시 잠금 유지**(Lock). 잠금 해제는 8번 이후.
+2. GPT 검수 + 관리자 승인 → 핫픽스 브랜치 main 병합(빌드만, 게시 안 됨). DB 변경 없음(마이그레이션 없음).
+3. 빌드된 배포의 Functions 화면에서 `collab-scheduler` 에 **Scheduled 배지·next execution** 표시 확인. 없으면 게시하지 않는다.
+4. 게시 전 상태 확인(화면): 정기 실행 스위치 **OFF**, 비상 정지 OFF, 워커 모드는 아직 바꾸지 않음.
+5. 새 배포 **수동 게시**(Publish deploy). 5~10분 뒤 읽기 전용 SQL
+   `select prod_seen_at, prod_beats, prod_reason, other_beats from public.scheduler_beats;` → `prod_seen_at` 가 5분마다 갱신,
+   `prod_reason = 'SCHEDULE_DISABLED'`, `select count(*) from public.schedule_runs;` = 0 (실행 없음).
+6. URL 직접 호출 차단 확인: `prod_beats`·`other_beats` 값을 적고 `curl -i https://<사이트>/.netlify/functions/collab-scheduler` 실행 →
+   즉시 다시 조회해 두 값이 **증가하지 않았는지** 확인(증가하면 즉시 이전 배포 게시 후 보고).
+7. 모의 1회: 워커 모드 **모의**로 변경(확인) → 실제 호출 스위치 ON → 기존 모의 작업 `17b22b80-…`(assigned) 대상 → owner "정기 실행 켜기" →
+   다음 슬롯 `schedule_runs` 1건 `done`·작업 승인 대기 확인 → **즉시 "정기 실행 끄기"** → 실제 호출 스위치 원래대로(OFF).
+   `budget_reservations` 에 live 예약이 없고 비용 0원인지 확인. 실제 모드 정기 실행은 별도 승인.
+8. 이상 없으면 자동 게시 잠금 해제. 문제 시 11-6(정기 실행 끄기 → 이전 배포 게시).

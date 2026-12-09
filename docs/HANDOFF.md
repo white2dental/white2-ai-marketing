@@ -11,6 +11,7 @@
 - 현재 워커: 모드 live, 실제 호출 스위치 OFF, 비상 정지 OFF, 간격 15분
 - Phase 2-C 정기 자동 실행: 브랜치 `phase2c-scheduler`(main `d906af2` 기준). GPT 1차 84점 → 필수 2건·권장 2건 반영(2번째 시도), **GPT 재검수 대기**. 신규 마이그레이션 `20261210000100_collab_scheduler.sql` **운영 미적용**, Netlify 미배포, 정기 실행 스위치 기본 OFF
 - 실행 방식: 수동(세션 지시) + 관리자 1회 실행(/api/collab-worker). 정기 실행은 미배포
+- **2026-12-09 핫픽스(작업 060950a3)**: main `95effd1` 의 예약 함수가 일반 함수로 등록되는 오류 수정(브랜치 `claude/funny-fermi-952vxd`), GPT 검수 대기. 운영 확인은 AUTOMATION.md 11-9 절차(잠금 유지·모의만)
 
 ## 관리자 대기 항목 (awaiting_approval)
 
@@ -21,6 +22,15 @@
 5. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시, SQL 로 불가)
 
 ## 작업 기록
+
+### 2026-12-09 · Claude · [Phase 2-C 핫픽스] Netlify 예약 함수 등록 오류(060950a3) · review (GPT 검수 대기)
+- 원인 재현: 실제 Netlify 빌드(netlify-cli 27.23.1, `build --offline`)의 함수 manifest 에서 main `95effd1` 은 `collab-scheduler.schedule` 없음(경고 없이 일반 함수), import 상수 `SCHEDULER_CRON` 을 config 에 쓴 것이 원인
+- 수정: `config = { schedule: '*/5 * * * *' }` 리터럴 단일 정의(netlify.toml 미사용). 수정 후 manifest 에 schedule 등록, 경로 없음
+- `collab-worker-run` manifest: background, `/api/collab-worker-run` POST 만, rate_limit 10회/60초 ip·domain (변경 없음)
+- 회귀 방지: `scripts/verify-netlify-functions.mjs`(`npm run verify:functions`, 실제 빌드 manifest 검증 — 수정 전 실패·수정 후 통과), 소스 리터럴 단위 테스트
+- 오등록 기간 위험 평가·모의 전용 운영 확인 절차: docs/AUTOMATION.md 11-9. 운영 읽기 전용 확인: scheduler_beats 0행, schedule_runs 0행
+- 검증: check(단위 160·lint·typecheck·민감정보), build, Netlify 빌드+manifest 검증, DB 4종, E2E 36
+- 하지 않은 것: 운영 DB 변경·마이그레이션, main 병합, Netlify 게시, 유료 호출, 가짜 신호 생성, white2-column 변경
 
 ### 2026-12-08 · Claude · Phase 2-C GPT 1차 검수(84점) 반영 · review (GPT 재검수 대기)
 - P1 경쟁: 정기 tick 시작을 `svc_sched_begin_tick` 으로 원자화(설정 행 FOR SHARE 잠금 + 기록 running·미연결·고정 모드·스위치 확인 + 같은 트랜잭션 tick 생성·1회 연결). 진행 중에는 `private.sched_tick_guard` 를 heartbeat·예약·dispatch 에만 추가(정산·게이트웨이 무변경) → 정기 OFF·모드 변경·실제 호출 OFF 시 새 예약·호출·다음 단계 거부, 이미 보낸 호출은 정산·결과 기록 완료. 정책 문서화
