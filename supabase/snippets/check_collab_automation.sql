@@ -10,9 +10,9 @@ select check_name, pass from (values
       where has_table_privilege('authenticated', 'public.' || t, 'SELECT') or has_table_privilege('anon', 'public.' || t, 'SELECT'))),
   ('설정 3개 존재 (적용 직후 기본값: 꺼짐·모의·한도 미설정 — 운영 중에는 관리자가 바꾼 값일 수 있음)',
     (select count(*) = 3 from public.system_settings where key in ('automation.worker','automation.agent_api','budget.limits'))),
-  ('2-B svc_* 8개는 service_role 만 실행 (2-C 의 svc_sched_* 는 check_collab_scheduler.sql)',
+  ('2-B svc_* 8개는 service_role 만 실행 (2-C svc_sched_*·3-A svc_studio_* 는 각 확인 SQL)',
     (select count(*) = 8 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-      where n.nspname = 'public' and p.proname like 'svc\_%' and p.proname not like 'svc\_sched\_%'
+      where n.nspname = 'public' and p.proname like 'svc\_%' and p.proname not like 'svc\_sched\_%' and p.proname not like 'svc\_studio\_%'
         and has_function_privilege('service_role', p.oid, 'execute')
         and not has_function_privilege('authenticated', p.oid, 'execute') and not has_function_privilege('anon', p.oid, 'execute'))),
   ('2-B auto_* 관리자 래퍼 6개 = SECURITY INVOKER',
@@ -58,8 +58,8 @@ select check_name, pass from (values
     and not private.auto_worker_task_type_ok('develop') and not private.auto_worker_task_type_ok(null)
     and not has_function_privilege('authenticated', 'private.auto_worker_task_type_ok(text)', 'execute')
     and not has_function_privilege('service_role', 'private.auto_worker_task_type_ok(text)', 'execute')),
-  ('2-A 함수 유지 (agent_* 11개, collab_* 11개)',
-    (select count(*) = 11 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'agent\_%')
+  ('2-A 함수 유지 (agent_* 11개 — 3-A agent_studio_* 제외, collab_* 11개)',
+    (select count(*) = 11 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'agent\_%' and p.proname not like 'agent\_studio\_%')
     and (select count(*) = 11 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'collab\_%')),
   ('모든 public 테이블 RLS',
     not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace

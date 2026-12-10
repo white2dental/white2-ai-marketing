@@ -15,7 +15,7 @@ select check_name, pass from (values
   ('정기 실행 설정 존재 · 변경 최소 역할 owner',
     (select min_role::text = 'owner' and jsonb_typeof(value -> 'enabled') = 'boolean'
        from public.system_settings where key = 'automation.schedule')),
-  ('적용 직후 정기 실행 OFF (관리자 승인 전 켜지 않음)',
+  ('적용 직후 정기 실행 OFF (관리자 승인 전 켜지 않음) — 관리자가 정기 실행을 켠 뒤에는 false 가 정상',
     (select value = '{"enabled": false}'::jsonb from public.system_settings where key = 'automation.schedule')),
   ('설정 검증 트리거(정기 실행 값 형식 · 간격 5분 단위)',
     exists (select 1 from pg_trigger where tgname = 'system_settings_sched_validate' and not tgisinternal)),
