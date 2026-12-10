@@ -66,10 +66,16 @@ do $$ begin
   raise notice 'ok: viewer read-only';
 end $$;
 
--- 5) editor: 콘텐츠 작성 가능, admin 설정 변경 불가, 플랫폼 변경 불가
+-- 5) editor: 운영 데이터 작성 가능, admin 설정 변경 불가, 플랫폼 변경 불가
+--    Phase 3-A: 콘텐츠·버전·자산·검수는 감사 로그·승인 게이트가 있는 studio_* 함수로만 (직접 쓰기 회수)
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000004', false);
 do $$ begin
-  insert into public.contents (content_type, title, status) values ('card_news', '테스트', 'completed');
+  begin insert into public.contents (content_type, title, status) values ('card_news', '테스트', 'completed');
+    raise exception 'FAIL editor direct contents insert';
+  exception when insufficient_privilege then raise notice 'ok: direct contents insert blocked (3-A)'; end;
+  begin insert into public.quality_reviews (content_id, reviewer_type, passed) values (gen_random_uuid(), 'user', true);
+    raise exception 'FAIL editor direct review insert';
+  exception when insufficient_privilege then raise notice 'ok: direct review insert blocked (3-A)'; end;
   -- 감사 트리거가 걸린 테이블에도 editor 쓰기가 정상 동작해야 함
   insert into public.market_sources (name, source_type) values ('테스트 출처', 'competitor_dental');
   -- Phase 2-A: 승인 요청·결정은 감사 로그가 남는 함수로만 (직접 쓰기 권한 회수)

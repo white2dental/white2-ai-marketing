@@ -116,9 +116,18 @@ notifications · system_settings ─ setting_history · integration_connections 
 - 서버 전용 `svc_*` 8개(`svc_budget_dispatch` 포함), 관리자 `auto_*` 6개 — 상세: docs/AUTOMATION.md 5-1절
 - 확인 SQL: `supabase/snippets/check_collab_automation.sql` (14행 모두 true)
 
+## 5-3. Phase 3-A 추가 사항 (`20261211000100_content_studio.sql`, 운영 미적용)
+
+- 신규 테이블: `studio_briefs`(의뢰서·기획안·콘셉트·단계·협업 작업 id), `studio_stage_events`(단계 이력). RLS 조회만, 쓰기는 함수 경유
+- 기존 테이블 열 추가: `content_versions`(변형안 이름·검사 결과·모의 포함·잠금), `content_assets`(역할·잠금·민감도·동의 기록·외부 전송 불가 CHECK·모의·SHA-256·원본 이름·업로더)
+- `contents / content_versions / content_assets / quality_reviews` 의 authenticated 직접 INSERT/UPDATE/DELETE 권한·정책 회수 → `studio_*` RPC 로만 쓰기
+- 트리거: 잠긴 버전 수정·삭제 차단, 잠긴 자산 파일 열 변경 차단
+- 비공개 버킷 `content-studio`(15MB, png/jpeg/webp) + storage.objects 정책 3개
+- 함수·게이트·저장소 상세: docs/CONTENT_STUDIO.md
+
 ## 6. 테스트
 
 `./scripts/test-db.sh` — 로컬 PostgreSQL 에 Supabase 최소 스텁(`supabase/tests/local_supabase_stub.sql`)을 만들고 마이그레이션 적용 후 `supabase/tests/rls_test.sql` 실행:
 그리고 `supabase/tests/collab_test.sql`(GPT 등록 → Claude 실행 → 결과 → GPT 검수 → 관리자 승인, 중복 실행·자기 검수·미승인·anon 차단, 잠금 만료, 실패/재시도, 반려 반복 보류, 설정 값 검증) 실행:
-그리고 `supabase/tests/collab_auto_test.sql`(토큰 검증·위조·만료·폐기, 분당 제한, 워커 실행 1개·비상 정지, 예산 예약·한도·정산·불확실, 래퍼 권한 유지) 실행. 워커 전체 흐름은 `./scripts/test-worker-e2e.sh`(모의 E2E).
+그리고 `supabase/tests/collab_auto_test.sql`(토큰 검증·위조·만료·폐기, 분당 제한, 워커 실행 1개·비상 정지, 예산 예약·한도·정산·불확실, 래퍼 권한 유지) 실행. 워커 전체 흐름은 `./scripts/test-worker-e2e.sh`(모의 E2E). 그리고 `supabase/tests/studio_test.sql`(Content Studio 권한·단계·검사·게이트·잠금·저장소, 로컬은 storage 스텁) 실행.
 anon 차단, 미승인/비활성 계정 0건, viewer 읽기 전용, editor 범위, owner 설정 변경·충돌·타입·복원·이력·감사, 대시보드 버킷/기간 검증, 전 테이블 RLS 및 anon 무권한 확인.

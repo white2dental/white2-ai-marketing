@@ -323,3 +323,32 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
 .compact-list li { margin: 0.15rem 0; }
 .token-box { margin: 0.5rem 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
 .token-box code { word-break: break-all; background: var(--surface, #fff); padding: 0.3rem 0.5rem; border-radius: 4px; user-select: all; }
+
+/* ---- Content Studio (Phase 3-A) ---- */
+.field-label { font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
+.studio-stepper { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; margin: 0; padding: 0; counter-reset: st; }
+.studio-stepper li { counter-increment: st; font-size: 12px; padding: 5px 10px; border-radius: 14px; border: 1px solid var(--border); color: var(--text-2); background: var(--surface); }
+.studio-stepper li::before { content: counter(st) ". "; }
+.studio-stepper li.is-done { color: var(--good); border-color: #b9e2c0; background: var(--good-bg); }
+.studio-stepper li.is-current { color: #fff; background: var(--brand); border-color: var(--brand); font-weight: 600; }
+.studio-editor { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.studio-editor-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.studio-editor-preview { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.studio-preview { margin: 0; width: 100%; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: #fff; }
+.studio-preview-canvas, .studio-preview-canvas svg { display: block; width: 100%; height: auto; }
+.studio-overflow { font-size: 12px; padding: 6px 8px; background: var(--warning-bg); color: var(--warning); }
+.studio-version { display: flex; flex-direction: column; gap: 10px; }
+.studio-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.studio-compare > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.studio-dl { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 10px; margin: 0; font-size: 13px; }
+.studio-dl dt { color: var(--text-2); }
+.studio-dl dd { margin: 0; }
+.form-grid input[type="color"] { height: 34px; padding: 2px; }
+@media (max-width: 1100px) {
+  .studio-editor { grid-template-columns: minmax(0, 1fr); }
+  .studio-editor-preview { position: static; order: -1; }
+}
+@media (max-width: 700px) {
+  .studio-compare { grid-template-columns: minmax(0, 1fr); }
+  .studio-dl { grid-template-columns: minmax(0, 1fr); }
+}

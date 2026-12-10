@@ -95,6 +95,12 @@ Supabase Auth 설정(대시보드 → Authentication → Sign In / Providers →
 ### Supabase 공식 연동(MCP)의 권한
 ChatGPT 등 AI 의 Supabase 연동은 DB 소유자 권한으로 SQL 을 실행하므로 RLS 를 우회할 수 있다. 에이전트 신원은 자기 신고이며 감사 로그로 추적한다. 가능하면 연동을 읽기 전용으로 두고, 쓰기는 `agent_*` 함수만 쓰도록 지침을 둔다 (docs/COLLABORATION.md 7절).
 
+### Content Studio (Phase 3-A, 운영 미적용)
+- 콘텐츠·버전·자산·검수 테이블의 브라우저 직접 쓰기 회수(기존 editor 직접 INSERT 정책 제거), 모든 쓰기는 권한 검사·감사 로그가 있는 `studio_*` 함수로만. `rls_test.sql` 기대값도 "차단"으로 갱신
+- 비공개 저장소(공개 URL 없음), 업로드 크기·MIME·경로 서버 검사, 저장 객체 메타데이터 대조, 미리보기는 blob URL(CSP 변경 없음)
+- 환자 식별·임상 자산 외부 전송 불가(DB CHECK + 어댑터 차단), 로고·의료진·임상·최종 artwork 자동 잠금
+- 실제 이미지 공급사 호출은 비용 가드 구현 전까지 코드에서 차단, 키 미등록. 상세: docs/CONTENT_STUDIO.md
+
 ## 7. 알려진 한계 (Phase 1)
 
 - 클라이언트의 역할 기반 버튼 표시는 편의 기능이며, 실제 권한은 DB 가 최종 판단합니다.

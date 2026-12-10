@@ -9,19 +9,27 @@
 - Phase 2-A 공동 협업 엔진: 실제 Supabase 에 적용되어 GPT↔Claude 공동 작업에 사용 중
 - Phase 2-B 자동 협업 엔진: main(`d906af2`) 병합·운영 DB 적용 완료. 2026-12-08 운영 실측: 모의 1회 성공(90점·done), 실제 1회 성공(19.4초, Claude 6.69원·GPT 2.22원, 100점·관리자 승인 done). 그 전 실제 1회는 HTTP 401 → 과금 불확실 35원(미대사, 변경 금지)
 - 현재 워커: 모드 live, 실제 호출 스위치 OFF, 비상 정지 OFF, 간격 15분
-- Phase 2-C 정기 자동 실행: 브랜치 `phase2c-scheduler`(main `d906af2` 기준). GPT 1차 84점 → 필수 2건·권장 2건 반영(2번째 시도), **GPT 재검수 대기**. 신규 마이그레이션 `20261210000100_collab_scheduler.sql` **운영 미적용**, Netlify 미배포, 정기 실행 스위치 기본 OFF
-- 실행 방식: 수동(세션 지시) + 관리자 1회 실행(/api/collab-worker). 정기 실행은 미배포
-- **2026-12-09 핫픽스(작업 060950a3)**: main `95effd1` 의 예약 함수가 일반 함수로 등록되는 오류 수정(브랜치 `claude/funny-fermi-952vxd`), GPT 검수 대기. 운영 확인은 AUTOMATION.md 11-9 절차(잠금 유지·모의만)
+- Phase 2-C 정기 자동 실행: main 병합·운영 적용(예약 함수 등록 핫픽스 060950a3 포함, main `a788b98`). 공동 작업실 기준 실제 정기 실행 96점·관리자 승인 done
+- **Phase 3-A Content Studio(작업 1e7bda18)**: 개발 완료, 브랜치 `claude/funny-fermi-952vxd`(main `a788b98` 기준), **GPT 검수 대기**. 신규 마이그레이션 `20261211000100_content_studio.sql` **운영 미적용**, 미병합·미배포, AI 이미지 생성 미연동(모의만)
 
 ## 관리자 대기 항목 (awaiting_approval)
 
-1. GPT 검수(Phase 2-C 작업 24e389e0) → 관리자 승인 후 `phase2c-scheduler` main 병합
-2. 배포 순서(docs/AUTOMATION.md 11-5): **Netlify 자동 게시 잠금 → main 병합 → SQL Editor 에서 `20261210000100_collab_scheduler.sql` 1회 실행 → `check_collab_scheduler.sql` 16행 + `check_collab_automation.sql` 16행 true → `SCHEDULER_TRIGGER_SECRET`(관리자 생성 32자+) → 새 배포 수동 게시 → 신호 확인 → 잠금 해제**
-3. 모의로 정기 실행 1회 확인 → (별도 승인) 실제 모드 정기 실행
+1. GPT 검수(Phase 3-A 작업 1e7bda18) → 관리자 승인 후 main 병합
+2. 3-A 배포 순서(docs/CONTENT_STUDIO.md 9절): **Netlify 자동 게시 잠금 → main 병합 → SQL Editor 에서 `20261211000100_content_studio.sql` 1회 실행 → 버킷·정책·RLS·2-B/2-C 확인 SQL → 수동 게시 → 모의 흐름 1건 확인 → 잠금 해제**
+3. (별도 승인) 이미지 비용 가드 구현 → 이미지 공급사 선정·공식 가격 확인·키 등록 → 실제 생성
 4. 과금 불확실 35원(HTTP 401, 2026-12-08) 대사 — Anthropic 콘솔 사용량과 비교 후 owner 가 화면에서 확정
 5. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시, SQL 로 불가)
 
 ## 작업 기록
+
+### 2026-12-10 · Claude · [Phase 3-A] Content Studio 광고 이미지·카드뉴스 제작센터(1e7bda18) · review (GPT 검수 대기)
+- 브랜치: 지시는 `phase3a-content-studio` 였으나 이 세션은 `claude/funny-fermi-952vxd` 에만 push 가능 → 해당 브랜치(main `a788b98` 기준)에 커밋. 필요 시 관리자가 이름 변경
+- 구현: 의뢰→기획→콘셉트→제작→검수→수정→승인 단계와 협업 작업 연결, 단일 광고·변형안·다장 카드뉴스, 5개 규격+사용자 지정, 자체 SVG 렌더러 한글 합성, 버전 비교·복원, PNG·JPG·SVG·JSON 내려받기(승인 전 초안 표시), 9개 항목 교차 검수, 서버 승인 게이트·버전 잠금, 비공개 저장소·자산 잠금·외부 전송 차단, 공급사 독립 이미지 어댑터(모의만, 실제 공급사 차단)
+- DB: 신규 마이그레이션만(기존 무수정). 콘텐츠 4개 테이블 직접 쓰기 회수 → `rls_test.sql` 기대값 갱신. 텍스트 워커 허용 목록 무변경(content_studio·development·image 비대상)
+- 검증: test-db 5종(studio_test 신규), check(단위 183·lint·typecheck·민감정보), build, 워커·스튜디오 E2E 43, 화면 Playwright 19항목(데스크톱·모바일, 역할별)
+- 미검증: 실제 Storage·PostgREST, 글꼴 차이, 이미지 공급사 공식 가격·약관(공식 페이지 접속 실패 — 비교표는 검색 요약 기준), 신원 강제 시 `agent_studio_*` 게이트웨이 허용 목록
+- 하지 않은 것: 운영 DB 적용, main 병합, Netlify 배포, 유료 호출, 키 등록, 외부 발행, 예산·스케줄·설정 변경, white2-column·카페24 접근
+- 상세: docs/CONTENT_STUDIO.md
 
 ### 2026-12-09 · Claude · [Phase 2-C 핫픽스] Netlify 예약 함수 등록 오류(060950a3) · review (GPT 검수 대기)
 - 원인 재현: 실제 Netlify 빌드(netlify-cli 27.23.1, `build --offline`)의 함수 manifest 에서 main `95effd1` 은 `collab-scheduler.schedule` 없음(경고 없이 일반 함수), import 상수 `SCHEDULER_CRON` 을 config 에 쓴 것이 원인

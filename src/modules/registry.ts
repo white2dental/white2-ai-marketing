@@ -38,16 +38,16 @@ export const MODULES: ModuleDef[] = [
   {
     id: 'collaboration', no: 2, path: '/collaboration', name: 'AI Collaboration Engine', nameKo: 'GPT·Claude 공동 작업실', group: 'operations',
     status: 'active', phase: 2,
-    summary: '공동 작업 큐를 통해 GPT와 Claude가 지시·결과·질문·검수를 직접 주고받고, 관리자가 승인합니다. 실행은 현재 수동(관리자가 AI 세션을 열어 확인 지시)입니다.',
-    plannedFeatures: ['자동 실행(서버 워커 또는 Claude Code 예약 실행) — 미연동', '에이전트별 전용 API 토큰'],
-    tables: ['work_tasks', 'task_messages', 'task_runs', 'ai_agents', 'quality_reviews', 'approvals', 'api_usage'],
+    summary: '공동 작업 큐로 GPT와 Claude가 지시·결과·질문·검수를 주고받고 관리자가 승인합니다. 텍스트 작업은 서버 워커(관리자 1회 실행·정기 실행)로 자동 처리되며, 개발·제작 작업은 세션 실행입니다.',
+    plannedFeatures: ['개발·이미지 작업 전용 실행기(현재 수동 세션)', '작업 유형별 실행 정책 화면'],
+    tables: ['work_tasks', 'task_messages', 'task_runs', 'ai_agents', 'quality_reviews', 'approvals', 'api_usage', 'budget_reservations', 'schedule_runs'],
   },
   {
     id: 'content-studio', no: 3, path: '/content-studio', name: 'Content Studio', nameKo: '이미지·카드뉴스 제작', group: 'production',
-    status: 'planned', phase: 3,
-    summary: '이미지와 카드뉴스를 기획·제작합니다. 필요 시 외부 이미지 플랫폼을 연동합니다.',
-    plannedFeatures: ['카드뉴스 템플릿', '브랜드 가이드 적용', '외부 이미지 생성 플랫폼 연동'],
-    tables: ['contents', 'content_versions', 'content_assets'],
+    status: 'partial', phase: 3,
+    summary: '광고 이미지·카드뉴스를 의뢰→기획→카피·콘셉트→제작→검수→수정→승인 단계로 만듭니다. 한글 문구는 편집 가능한 텍스트로 합성하고, 교차 검수 합격·관리자 승인 버전만 잠금·납품합니다.',
+    plannedFeatures: ['AI 이미지 생성 실제 연동 — 미연동(이미지 비용 가드 구현 후)', 'PDF 납품', '브랜드 글꼴 내장', '외부 발행(Phase 5)'],
+    tables: ['contents', 'content_versions', 'content_assets', 'studio_briefs', 'studio_stage_events', 'quality_reviews', 'approvals'],
   },
   {
     id: 'character-studio', no: 4, path: '/character-studio', name: 'Character Studio', nameKo: '공식 3D 캐릭터 라이브러리', group: 'production',

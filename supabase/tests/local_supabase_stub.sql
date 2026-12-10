@@ -16,3 +16,16 @@ grant usage on schema public to anon, authenticated, service_role;
 -- Supabase 기본 권한과 동일하게: service_role 은 public 테이블 전체 접근(RLS 우회). Phase 2-B 서버 함수 테스트용
 alter default privileges in schema public grant all on tables to service_role;
 alter default privileges in schema public grant all on sequences to service_role;
+-- Phase 3-A: Supabase Storage 최소 스텁(버킷·객체 테이블, RLS). 실제 Storage 서버 동작(서명 URL·MIME 검사)은 재현하지 않는다
+create schema storage;
+create table storage.buckets (
+  id text primary key, name text not null, public boolean default false,
+  file_size_limit bigint, allowed_mime_types text[], created_at timestamptz default now());
+create table storage.objects (
+  id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets (id),
+  name text, owner uuid default auth.uid(), metadata jsonb, created_at timestamptz default now(),
+  unique (bucket_id, name));
+alter table storage.objects enable row level security;
+grant usage on schema storage to anon, authenticated, service_role;
+grant select, insert, update, delete on storage.objects to authenticated;
+grant select on storage.buckets to authenticated;
