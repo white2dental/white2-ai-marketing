@@ -155,5 +155,9 @@ brief → plan → copy_concept → production → review ─┬→ approved ─
 
 ### 롤백
 
-- 화면: Netlify 이전 배포로 되돌리기(새 함수 `studio-asset-verify` 도 함께 사라짐).
-- DB(데이터 없을 때): storage.objects 정책 3개 삭제 → 버킷 `content-studio` 삭제(객체 없을 때) → 신규 테이블 5개·함수(`studio_*`·`agent_studio_*`·`svc_studio_*`·`private.studio_*`)·트리거 삭제 → 추가 열·제약·인덱스 삭제 → 4개 테이블의 회수 권한·정책을 Phase 1 정의대로 복원. 승인·발행 준비 데이터가 생긴 뒤에는 삭제 전 백업 필수. 롤백 SQL 은 적용 승인 시 실행 직전 운영 정의와 대조해 작성·로컬 검증합니다.
+- 화면(이전 배포 복원): Netlify → 사이트 → Deploys → 직전 운영 배포(main `a788b98`) 선택 → "Publish deploy". 자동 게시가 잠겨 있으면 다음 main 커밋이 덮어쓰지 않습니다. 새 함수 `studio-asset-verify` 도 함께 빠집니다.
+- DB: `supabase/rollback/20261211000100_content_studio_rollback.sql` 을 SQL Editor 에 통째로 붙여 1회 실행(한 트랜잭션, 실패 시 전체 취소).
+  - 근거: 적용 직전 운영 DB 읽기 전용 조회(4개 테이블 정책·권한, storage 버킷·정책 0개, studio 객체 0개). 운영↔main 마이그레이션 지문 비교 결과 차이는 Phase 1 함수 8개의 줄바꿈(CRLF)과 2-B 테이블 4개의 service_role 권한(운영이 더 좁음)뿐이며 3-A 대상 객체와 무관.
+  - 로컬 검증: main 마이그레이션 DB → 3-A 적용 → 전체 테스트 데이터 생성 → 롤백 → 적용 전 지문(함수·정책·권한·열·트리거·제약) **완전 일치**, 기존 행·감사 로그 보존, 롤백 후 재적용 가능.
+  - 버킷에 파일이 남아 있으면 중단합니다(Storage 화면에서 먼저 삭제). studio 테이블·추가 열 데이터는 사라지므로 실제 제작 데이터가 생긴 뒤에는 먼저 백업.
+- 순서: 화면을 먼저 이전 배포로 되돌린 뒤 DB 롤백(새 화면이 없는 함수를 부르지 않도록).
