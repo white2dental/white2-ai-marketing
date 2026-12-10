@@ -5,6 +5,7 @@ export function stageTone(s: Stage): BadgeTone {
   if (s === 'approved') return 'good';
   if (s === 'rejected') return 'critical';
   if (s === 'cancelled') return 'offline';
+  if (s === 'withdrawn') return 'serious';
   if (s === 'review') return 'info';
   if (s === 'revision') return 'warning';
   return 'neutral';

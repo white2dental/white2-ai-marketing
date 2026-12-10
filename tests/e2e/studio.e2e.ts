@@ -72,7 +72,7 @@ describe.skipIf(!e2eEnabled)('Content Studio E2E', () => {
     expect(norm(client.issues)).toEqual(norm(server.issues));
   });
 
-  it('렌더러 출력과 같은 문서로 전체 흐름: 모의 차단 → 수정 → 교차 검수 → 승인·잠금, 워커 비대상', () => {
+  it('렌더러 출력과 같은 문서로 전체 흐름: 모의 차단 → 수정 → 교차 검수 → 승인·잠금·매니페스트 → 발행 준비 → 철회, 워커 비대상', () => {
     // 모의 배경 버전 → 검수 단계 → 게이트 MOCK_OUTPUT
     const mock = json<{ asset_id: string }>(asUser(EDITOR, `select public.studio_add_mock_background('${contentId}', 'clean clinic, no text', 3)::text;`));
     const good = cases[0][1];
@@ -94,14 +94,32 @@ describe.skipIf(!e2eEnabled)('Content Studio E2E', () => {
     expect(() => sql(`select public.agent_studio_submit_review('claude-main', '${v}', ${lit(scores)}::jsonb, 94, true)::text;`)).toThrow(/self review/);
     sql(`select public.agent_studio_submit_review('gpt-main', '${v}', ${lit(scores)}::jsonb, 94, true)::text;`);
     expect(detail().gate?.ok).toBe(false);
-    asUser(EDITOR, `select public.studio_submit_review('${v}', ${lit(scores)}::jsonb, 93, true, '[]'::jsonb, '최종 시각 검수')::text;`);
+    // 핵심 항목 미달 합격은 서버가 거부, 총점은 서버 계산(93.6)
+    expect(() => asUser(EDITOR, `select public.studio_submit_review('${v}', ${lit({ ...scores, price_terms_match: 50 })}::jsonb, null, true)::text;`)).toThrow(/contradictory pass/);
+    expect(detail().gate?.reasons).toContain('HUMAN_VISUAL_REVIEW_REQUIRED');
+    asUser(EDITOR, `select public.studio_submit_review('${v}', ${lit(scores)}::jsonb, null, true, '[]'::jsonb, '최종 시각 검수')::text;`);
     expect(detail().gate?.ok).toBe(true);
+    expect(detail().reviews.filter((r) => r.version_id === v).every((r) => Number(r.total_score) === 93.6)).toBe(true);
     asUser(OWNER, `select public.studio_decide('${v}', 'approve', '승인', 5)::text;`);
     const d = detail();
     expect(d.brief.stage).toBe('approved');
     expect(d.versions.find((x) => x.id === v)?.locked_at).not.toBeNull();
     expect(asUser(OWNER, `select public.studio_is_publishable('${contentId}')::text;`)).toBe('true');
-    expect(d.events.map((e) => e.to_stage)).toEqual(['brief', 'plan', 'copy_concept', 'production', 'review', 'revision', 'review', 'approved']);
+    expect(d.manifests).toHaveLength(1);
+    expect(d.publish_check?.ok).toBe(true);
+
+    // 발행 준비(데이터만) → 승인 철회 시 발행 불가·준비 취소
+    const plan = json<{ plan_id: string; warnings: string[] }>(asUser(EDITOR,
+      `select public.studio_save_publish_plan('${contentId}', ${lit({ channel: 'threads', caption: '연말 잇몸 관리', hashtags: ['#스케일링'] })}::jsonb)::text;`));
+    expect(plan.warnings).toEqual([]);
+    asUser(OWNER, `select public.studio_withdraw('${contentId}', '가격 변경')::text;`);
+    const w = detail();
+    expect(w.brief.stage).toBe('withdrawn');
+    expect(w.publish_check?.ok).toBe(false);
+    expect(w.publish_check?.reasons).toContain('MANIFEST_REVOKED');
+    expect(w.publish_plans?.[0].status).toBe('cancelled');
+    expect(asUser(OWNER, `select public.studio_is_publishable('${contentId}')::text;`)).toBe('false');
+    expect(w.events.map((e) => e.to_stage)).toEqual(['brief', 'plan', 'copy_concept', 'production', 'review', 'revision', 'review', 'approved', 'withdrawn']);
 
     // 연결된 공동 작업실 작업은 content_studio 유형·미배정 → 2-B/2-C 텍스트 워커 비대상
     const t = json<{ task_type: string; assigned: string | null; ok: boolean }>(sql(

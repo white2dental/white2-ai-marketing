@@ -1,5 +1,5 @@
 import { requireSupabase } from '../lib/supabase';
-import type { LayoutDoc, ReviewCriterion, StudioDetail, StudioListRow } from '../lib/studio/types';
+import type { LayoutDoc, PublishCheck, ReviewCriterion, StudioDetail, StudioListRow } from '../lib/studio/types';
 import { gateReasonLabel } from '../lib/studio/lint';
 import { DataError, toDataError } from './errors';
 
@@ -26,6 +26,19 @@ function studioError(err: unknown): DataError {
   if (msg.includes('already reviewed')) return new DataError('invalid', '이미 이 버전을 검수했습니다.');
   if (msg.includes('is locked')) return new DataError('invalid', '승인·잠금된 대상은 수정할 수 없습니다.');
   if (msg.includes('stage transition')) return new DataError('invalid', '현재 단계에서 이동할 수 없는 단계입니다.');
+  const contra = /contradictory pass: ([^\s"]+)/.exec(msg);
+  if (contra) return new DataError('invalid', `합격 판정과 점수가 맞지 않습니다: ${contra[1].split(',').map(gateReasonLabel).join(', ')}`);
+  if (msg.includes('does not match criteria average')) return new DataError('invalid', '총점은 9개 항목 평균이어야 합니다.');
+  if (msg.includes('decision only for the current version')) return new DataError('invalid', '현재 버전에 대해서만 결정할 수 있습니다.');
+  const np = /not publishable: (\[.*\])/.exec(msg);
+  if (np) {
+    try {
+      return new DataError('invalid', `발행 준비 불가: ${(JSON.parse(np[1]) as string[]).map(gateReasonLabel).join(', ')}`);
+    } catch {
+      /* 기본 처리 */
+    }
+  }
+  if (msg.includes('blocked phrase in caption')) return new DataError('invalid', `게시 문구에 금지 표현이 있습니다: ${msg.split(':').pop()?.trim() ?? ''}`);
   return toDataError(err);
 }
 
@@ -64,17 +77,57 @@ export const saveVersion = (contentId: string, body: LayoutDoc, note: string | n
   rpc<{ version_id: string; version_no: number }>('studio_save_version', { p_content_id: contentId, p_body: body, p_note: note, p_variant: variant });
 export const restoreVersion = (versionId: string, note: string | null) =>
   rpc<{ version_id: string; version_no: number }>('studio_restore_version', { p_version_id: versionId, p_note: note });
-export const submitReview = (versionId: string, scores: Record<ReviewCriterion, number>, total: number, passed: boolean, issues: string[], comment: string) =>
+/** 총점은 서버가 9개 항목 평균으로 계산한다(보내지 않음). 치명 결함은 severity 'fatal' 로 표시 */
+export const submitReview = (versionId: string, scores: Record<ReviewCriterion, number>, passed: boolean, issues: string[], fatal: string[], comment: string) =>
   rpc('studio_submit_review', {
     p_version_id: versionId,
     p_scores: scores,
-    p_total: total,
+    p_total: null,
     p_passed: passed,
-    p_issues: issues.map((detail) => ({ detail })),
+    p_issues: [...issues.map((detail) => ({ detail, severity: 'warn' })), ...fatal.map((detail) => ({ detail, severity: 'fatal' }))],
     p_comment: comment || null,
   });
 export const decide = (versionId: string, decision: 'approve' | 'changes' | 'reject', comment: string, rating: number | null) =>
   rpc('studio_decide', { p_version_id: versionId, p_decision: decision, p_comment: comment || null, p_rating: rating });
+export const withdrawApproval = (contentId: string, reason: string) =>
+  rpc<{ stage: string; cancelled_plans: number }>('studio_withdraw', { p_content_id: contentId, p_reason: reason });
+export const publishCheck = (contentId: string) => rpc<PublishCheck>('studio_publish_check', { p_content_id: contentId });
+export interface PublishPlanInput {
+  channel: string;
+  account_ref: string;
+  language: string;
+  caption: string;
+  hashtags: string[];
+  link_url: string;
+  cta: string;
+  page_order: number[];
+  scheduled_at: string | null;
+}
+export const savePublishPlan = (contentId: string, plan: PublishPlanInput) =>
+  rpc<{ plan_id: string; warnings: string[] }>('studio_save_publish_plan', { p_content_id: contentId, p_plan: plan });
+export const cancelPublishPlan = (planId: string) => rpc('studio_cancel_publish_plan', { p_plan_id: planId });
+
+/** 서버 SHA-256·실제 형식 검증(Netlify 함수, 서비스 키는 서버에만). 승인 게이트는 server_verified 자산만 통과 */
+export async function verifyAssetOnServer(assetId: string): Promise<{ sha256_source: string }> {
+  const sb = requireSupabase();
+  const { data } = await sb.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new DataError('forbidden', '로그인이 필요합니다.');
+  let res: Response;
+  try {
+    res = await fetch('/api/studio-asset-verify', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ asset_id: assetId }),
+    });
+  } catch {
+    throw new DataError('network', '서버 검증 함수에 연결할 수 없습니다(미배포 환경일 수 있음).');
+  }
+  const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; sha256_source?: string } | null;
+  if (!res.ok || !body?.ok) throw new DataError('invalid', `서버 검증 실패: ${body?.error ?? res.status}`);
+  return { sha256_source: body.sha256_source ?? 'unknown' };
+}
+
 export const addMockBackground = (contentId: string, prompt: string, seed: number) =>
   rpc<{ asset_id: string }>('studio_add_mock_background', { p_content_id: contentId, p_prompt: prompt, p_seed: seed });
 

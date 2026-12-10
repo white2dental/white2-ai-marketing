@@ -10,17 +10,29 @@
 - Phase 2-B 자동 협업 엔진: main(`d906af2`) 병합·운영 DB 적용 완료. 2026-12-08 운영 실측: 모의 1회 성공(90점·done), 실제 1회 성공(19.4초, Claude 6.69원·GPT 2.22원, 100점·관리자 승인 done). 그 전 실제 1회는 HTTP 401 → 과금 불확실 35원(미대사, 변경 금지)
 - 현재 워커: 모드 live, 실제 호출 스위치 OFF, 비상 정지 OFF, 간격 15분
 - Phase 2-C 정기 자동 실행: main 병합·운영 적용(예약 함수 등록 핫픽스 060950a3 포함, main `a788b98`). 공동 작업실 기준 실제 정기 실행 96점·관리자 승인 done
-- **Phase 3-A Content Studio(작업 1e7bda18)**: 개발 완료, 브랜치 `claude/funny-fermi-952vxd`(main `a788b98` 기준), **GPT 검수 대기**. 신규 마이그레이션 `20261211000100_content_studio.sql` **운영 미적용**, 미병합·미배포, AI 이미지 생성 미연동(모의만)
+- **Phase 3-A Content Studio(작업 1e7bda18)**: 제작 기반 개발 완료 → GPT 1차 검수 "수정 후 재검수" 반영 완료, 브랜치 `claude/funny-fermi-952vxd`(main `a788b98` 기준), **GPT 재검수 대기**. 신규 마이그레이션 `20261211000100_content_studio.sql` **운영 미적용**, 미병합·미배포, AI 이미지 생성 미연동(모의만)
 
 ## 관리자 대기 항목 (awaiting_approval)
 
-1. GPT 검수(Phase 3-A 작업 1e7bda18) → 관리자 승인 후 main 병합
-2. 3-A 배포 순서(docs/CONTENT_STUDIO.md 9절): **Netlify 자동 게시 잠금 → main 병합 → SQL Editor 에서 `20261211000100_content_studio.sql` 1회 실행 → 버킷·정책·RLS·2-B/2-C 확인 SQL → 수동 게시 → 모의 흐름 1건 확인 → 잠금 해제**
-3. (별도 승인) 이미지 비용 가드 구현 → 이미지 공급사 선정·공식 가격 확인·키 등록 → 실제 생성
-4. 과금 불확실 35원(HTTP 401, 2026-12-08) 대사 — Anthropic 콘솔 사용량과 비교 후 owner 가 화면에서 확정
-5. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시, SQL 로 불가)
+1. GPT 재검수(Phase 3-A 작업 1e7bda18) → 관리자 승인 후 main 병합
+2. 3-A 배포 순서(docs/CONTENT_STUDIO.md 10절): **Netlify 자동 게시 잠금 → main 병합 → SQL Editor 에서 `20261211000100_content_studio.sql` 1회 실행 → `check_content_studio.sql` 12행·2-B/2-C 확인 SQL → 수동 게시 → 실제 Storage 검증(시험 건 1개) → 잠금 해제**
+3. (별도 승인) 이미지 비용 가드 → 이미지 공급사 선정·공식 가격 확인·키 등록 → 실제 생성 → 제작·검수 자동 실행 파이프라인
+4. (별도 승인) 발행 연동: Instagram → Facebook Pages → Threads 공식 API. 운영 계정 연결·실제 게시·자동 발행 활성화는 관리자 승인 후
+5. 과금 불확실 35원(HTTP 401, 2026-12-08) 대사 — Anthropic 콘솔 사용량과 비교 후 owner 가 화면에서 확정
+6. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시, SQL 로 불가)
 
 ## 작업 기록
+
+### 2026-12-10 · Claude · [Phase 3-A 1차 검수 반영] Content Studio(1e7bda18) · review (GPT 재검수 대기)
+- GPT 피드백(수정 후 재검수) + 관리자 지시(04:32·04:33 채널 범위) 반영. 1차 작업 때 관리자 04:32·04:33 지시를 반영하지 못했던 점을 이번에 바로잡음
+- P1 승인·발행 무결성: 자산 서버 지문(객체 id·eTag) + 서버 SHA-256 검증 함수(`/api/studio-asset-verify`), 불변 승인 매니페스트, 발행 판정 실패 시 닫힘, 참조 자산 삭제·교체·같은 경로 재생성 차단, 승인 철회 → 그 후에만 삭제
+- P1 검수: 서버 총점 계산, 핵심 항목 90·기타 60·치명 결함, 모순 합격 거부, AI+사람 시각 검수 필수, 모든 결정은 현재 버전만, 신원 강제 시 미경유 에이전트 호출 거부
+- P1 채널: 네이버·카카오 제거, Facebook 페이지·Threads·GBP(조건부)·YouTube 커뮤니티(조건부) 추가, 4:5·1.91:1, 발행 준비 인터페이스(`studio_publish_plans`, 게시 없음)
+- 마이그레이션 `20261211000100_content_studio.sql` 은 운영 미적용이라 같은 파일을 수정(운영에는 최종본 1회 실행)
+- 검증: test-db 5종(studio_test 68항목), check(단위 194·lint·typecheck·민감정보), build, Netlify 빌드 manifest(studio-asset-verify POST·30회/분), E2E 43, 화면 Playwright 29항목, 새 DB 확인 SQL 12/12
+- 미검증: 실제 Storage(eTag·헤더·키 종류별 인증·정책 생성), PostgREST, 글꼴, 공급사 정책, 채널 공식 사양. 게이트웨이 studio 동작 미추가(신원 강제 시 에이전트 검수는 닫힘)
+- 참고: Phase 1 설정 화면(`settingSchema.ts`)의 기존 'kakao' 채널 항목은 기존 기능이라 이번에 건드리지 않음 — 정리 여부 관리자 판단
+- 하지 않은 것: 운영 DB 적용, main 병합, Netlify 배포, 유료 호출, 키 등록, 계정 연결·게시, 예산·스케줄·설정 변경, white2-column·카페24 접근
 
 ### 2026-12-10 · Claude · [Phase 3-A] Content Studio 광고 이미지·카드뉴스 제작센터(1e7bda18) · review (GPT 검수 대기)
 - 브랜치: 지시는 `phase3a-content-studio` 였으나 이 세션은 `claude/funny-fermi-952vxd` 에만 push 가능 → 해당 브랜치(main `a788b98` 기준)에 커밋. 필요 시 관리자가 이름 변경

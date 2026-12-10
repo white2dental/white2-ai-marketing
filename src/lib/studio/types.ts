@@ -2,18 +2,29 @@
  * Content Studio 레이아웃 문서(w2.layout.v1) — content_versions.body 에 저장되는 구조.
  * 한글 문구는 AI 이미지에 그려 넣지 않고 이 문서의 텍스트로 보관·렌더링한다(편집 가능·원문 일치 검사 가능).
  */
-export type Ratio = '1:1' | '2:1' | '9:16' | '10:7' | '4:3' | 'custom';
+export type Ratio = '1:1' | '2:1' | '9:16' | '10:7' | '4:3' | '4:5' | '1.91:1' | 'custom';
 export type Deliverable = 'ad_image' | 'card_news';
-export type Channel =
+/** 관리자 확정 범위(2026-12-10): 우선 Instagram·Facebook Pages·Threads, 조건부 Google 비즈니스 프로필·YouTube 커뮤니티.
+ *  Naver·Kakao·TikTok·홈페이지 게시는 범위 밖. other = 발행 연동 없는 내부·수동 용도 */
+export type PublishChannel =
   | 'instagram_feed'
   | 'instagram_story'
-  | 'kakao_channel'
-  | 'naver_blog'
-  | 'web_banner'
-  | 'youtube_thumbnail'
-  | 'print'
-  | 'other';
-export type Stage = 'brief' | 'plan' | 'copy_concept' | 'production' | 'review' | 'revision' | 'approved' | 'rejected' | 'cancelled';
+  | 'facebook_page'
+  | 'threads'
+  | 'google_business_profile'
+  | 'youtube_community';
+export type Channel = PublishChannel | 'other';
+export type Stage =
+  | 'brief'
+  | 'plan'
+  | 'copy_concept'
+  | 'production'
+  | 'review'
+  | 'revision'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled'
+  | 'withdrawn';
 export type TemplateId = 'cover' | 'headline' | 'offer' | 'list' | 'closing';
 export type DeliveryFormat = 'png' | 'jpg' | 'svg' | 'pdf' | 'json';
 
@@ -119,6 +130,10 @@ export interface StudioAsset {
   is_mock: boolean;
   original_name: string | null;
   generation_meta: Record<string, unknown>;
+  /** client_declared = 브라우저 신고값만, server_verified = 서버가 실제 바이트로 계산·일치, mismatch = 불일치 */
+  sha256_source?: 'client_declared' | 'server_verified' | 'mismatch';
+  verified_at?: string | null;
+  storage_object_id?: string | null;
   created_at: string;
 }
 
@@ -149,13 +164,62 @@ export interface StudioReview {
   reviewed_at: string;
 }
 
+export interface ReviewPolicy {
+  keys: ReviewCriterion[];
+  critical_keys: ReviewCriterion[];
+  pass_score: number;
+  critical_min: number;
+  criterion_min: number;
+}
+
 export interface StudioGate {
   ok: boolean;
   reasons: string[];
   lint: LintResult;
+  integrity?: { asset_id: string; code: string }[];
+  policy?: ReviewPolicy;
   pass_score: number;
   passing_reviewers: number;
   agent_reviewers: number;
+  human_reviewers?: number;
+}
+
+export interface StudioManifest {
+  id: string;
+  version_id: string;
+  manifest_sha256: string;
+  created_at: string;
+  page_count: number;
+  asset_count: number;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+}
+
+export interface PublishCheck {
+  ok: boolean;
+  reasons: string[];
+  manifest_id?: string;
+  manifest_sha256?: string;
+  version_id?: string;
+  checked_at?: string;
+}
+
+/** 발행 준비(Phase 5 Publishing Center 연결용 데이터). 실제 게시·계정 연결 없음 */
+export interface PublishPlan {
+  id: string;
+  channel: PublishChannel;
+  account_ref: string | null;
+  language: string;
+  caption: string;
+  hashtags: string[];
+  link_url: string | null;
+  cta: string | null;
+  page_order: number[];
+  scheduled_at: string | null;
+  status: 'draft' | 'cancelled';
+  warnings: string[] | null;
+  snapshot_sha256: string;
+  created_at: string;
 }
 
 export interface StudioEvent {
@@ -186,6 +250,9 @@ export interface StudioDetail {
   approvals: StudioApproval[];
   events: StudioEvent[];
   gate: StudioGate | null;
+  manifests?: StudioManifest[];
+  publish_plans?: PublishPlan[];
+  publish_check?: PublishCheck | null;
 }
 
 export interface StudioListRow {

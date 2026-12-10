@@ -17,6 +17,7 @@ import { AssetsPanel } from './AssetsPanel';
 import { Editor } from './Editor';
 import { PagePreview } from './Preview';
 import { useAssetUrls } from './useAssetUrls';
+import { PublishPanel } from './PublishPanel';
 import { ReviewPanel } from './ReviewPanel';
 import { diffDocs, stageTone } from './studioLogic';
 
@@ -44,6 +45,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<DataError | null>(null);
   const closed = ['approved', 'rejected', 'cancelled'].includes(b.stage);
+  const assetsOpen = !closed && b.stage !== 'withdrawn';
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -78,7 +80,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
         {STAGES.map((s) => (
           <li key={s} className={s === b.stage ? 'is-current' : STAGES.indexOf(s) < STAGES.indexOf(b.stage) ? 'is-done' : ''}>{STAGE_LABELS[s]}</li>
         ))}
-        {(b.stage === 'rejected' || b.stage === 'cancelled') && <li className="is-current">{STAGE_LABELS[b.stage]}</li>}
+        {(b.stage === 'rejected' || b.stage === 'cancelled' || b.stage === 'withdrawn') && <li className="is-current">{STAGE_LABELS[b.stage]}</li>}
       </ol>
 
       {error && <div className="alert alert-error" role="alert">{error.message}</div>}
@@ -110,11 +112,16 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
               {current ? <VersionView v={current} title={d.content.title} assets={renderAssets} /> : <div className="muted">아직 버전이 없습니다. 제작 단계에서 만듭니다.</div>}
             </Panel>
           )}
-          <AssetsPanel contentId={d.content.id} assets={d.assets} canEdit={canEdit} open={!closed} onChanged={reload} />
+          <AssetsPanel contentId={d.content.id} assets={d.assets} canEdit={canEdit} open={assetsOpen} onChanged={reload} />
         </>
       )}
       {tab === 'compare' && <CompareTab d={d} assets={renderAssets} canRestore={canEdit && (b.stage === 'production' || b.stage === 'revision')} onRestored={reload} />}
-      {tab === 'review' && <ReviewPanel d={d} canReview={canEdit} canDecide={canAdmin} onChanged={reload} />}
+      {tab === 'review' && (
+        <>
+          <ReviewPanel d={d} canReview={canEdit} canDecide={canAdmin} onChanged={reload} />
+          {(b.stage === 'approved' || b.stage === 'withdrawn') && <PublishPanel d={d} canEdit={canEdit} canAdmin={canAdmin} onChanged={reload} />}
+        </>
+      )}
       {tab === 'history' && <HistoryTab d={d} />}
     </div>
   );

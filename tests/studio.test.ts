@@ -200,3 +200,129 @@ describe('버전 비교', () => {
     expect(d.find((x) => x.field === '가격')).toBeUndefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// GPT 1차 검수 반영: 채널 범위·검수 점수 정책·서버 자산 검증
+// ---------------------------------------------------------------------------
+import { CHANNEL_LABELS, CHANNEL_RATIOS, PUBLISH_CHANNELS } from '../src/lib/studio/formats';
+import { DEFAULT_REVIEW_POLICY, reviewShortfalls, reviewTotal } from '../src/lib/studio/lint';
+import { REVIEW_CRITERIA } from '../src/lib/studio/types';
+import { MAX_ASSET_BYTES, sniffImageMime, verifyAsset } from '../netlify/lib/studio/assetVerify';
+
+describe('channel scope (관리자 확정 2026-12-10)', () => {
+  it('Naver·Kakao·TikTok·홈페이지 채널이 화면·DB 어디에도 없다', () => {
+    const banned = /naver|kakao|tiktok|web_banner|homepage/i;
+    expect(Object.keys(CHANNEL_LABELS).filter((c) => banned.test(c))).toEqual([]);
+    const briefCheck = /channel\s+text not null check \(channel in \(([\s\S]*?)\)\)/.exec(MIGRATION)?.[1] ?? '';
+    expect(briefCheck).not.toMatch(banned);
+    const dbChannels = [...briefCheck.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]).sort();
+    expect(dbChannels).toEqual(Object.keys(CHANNEL_LABELS).sort());
+  });
+  it('채널별 권장 비율이 DB private.studio_channel_ratios 와 같다', () => {
+    const body = /function private\.studio_channel_ratios[\s\S]*?\$\$;/.exec(MIGRATION)?.[0] ?? '';
+    for (const c of PUBLISH_CHANNELS) {
+      const m = new RegExp(`when '${c}' then array\\[([^\\]]*)\\]`).exec(body);
+      expect(m, c).not.toBeNull();
+      expect([...m![1].matchAll(/'([^']+)'/g)].map((x) => x[1])).toEqual(CHANNEL_RATIOS[c]);
+    }
+  });
+  it('4:5·1.91:1 비율 규칙이 DB 와 같다', () => {
+    expect(ratioOk({ ratio: '4:5', width: 1080, height: 1350 })).toBe(true);
+    expect(ratioOk({ ratio: '4:5', width: 1080, height: 1080 })).toBe(false);
+    expect(ratioOk({ ratio: '1.91:1', width: 1200, height: 628 })).toBe(true);
+    expect(ratioOk({ ratio: '1.91:1', width: 1200, height: 700 })).toBe(false);
+    expect(MIGRATION).toContain("when '4:5'  then p_w * 5 = p_h * 4");
+    expect(MIGRATION).toContain("when '1.91:1' then p_w * 100 between p_h * 190 and p_h * 192");
+  });
+});
+
+describe('review policy (서버 판정과 같은 계산)', () => {
+  const good = Object.fromEntries(REVIEW_CRITERIA.map((k) => [k, 92])) as Record<string, number>;
+  it('총점은 9개 항목 평균(소수 1자리)', () => {
+    expect(reviewTotal({ ...good, final_visual: 88 }, REVIEW_CRITERIA)).toBe(91.6);
+    expect(reviewTotal({ korean_text: 90 }, REVIEW_CRITERIA)).toBeNull();
+  });
+  it('핵심 항목 0점·최소 미달·치명 결함·평균 미달은 합격 불가', () => {
+    expect(reviewShortfalls(good, REVIEW_CRITERIA, 0)).toEqual([]);
+    expect(reviewShortfalls({ ...good, medical_ad_compliance: 0 }, REVIEW_CRITERIA, 0)).toContain('CRITICAL_BELOW_MIN:medical_ad_compliance');
+    expect(reviewShortfalls({ ...good, price_terms_match: 89 }, REVIEW_CRITERIA, 0)).toContain('CRITICAL_BELOW_MIN:price_terms_match');
+    expect(reviewShortfalls({ ...good, channel_fit: 59 }, REVIEW_CRITERIA, 0)).toContain('CRITERION_BELOW_MIN:channel_fit');
+    expect(reviewShortfalls(good, REVIEW_CRITERIA, 1)).toContain('FATAL_ISSUE');
+    const low = Object.fromEntries(REVIEW_CRITERIA.map((k) => [k, 90])) as Record<string, number>;
+    low.anatomy_photo = 60;
+    low.channel_fit = 60;
+    expect(reviewShortfalls(low, REVIEW_CRITERIA, 0).some((r) => r.startsWith('TOTAL_BELOW_PASS'))).toBe(true);
+  });
+  it('기본값·핵심 항목이 DB 정책과 같다', () => {
+    const body = /function private\.studio_review_policy[\s\S]*?\$\$;/.exec(MIGRATION)?.[0] ?? '';
+    expect(body).toContain(`'pass_score')::numeric, ${DEFAULT_REVIEW_POLICY.pass_score})`);
+    expect(body).toContain(`'critical_min')::numeric, ${DEFAULT_REVIEW_POLICY.critical_min})`);
+    expect(body).toContain(`'criterion_min')::numeric, ${DEFAULT_REVIEW_POLICY.criterion_min})`);
+    expect(body).toContain(`array[${DEFAULT_REVIEW_POLICY.critical_keys.map((k) => `'${k}'`).join(', ')}]`);
+  });
+});
+
+describe('server asset verification (서비스 키 서버 전용, 실패 시 닫힘)', () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const target = {
+    asset_id: '11111111-1111-4111-8111-111111111111',
+    storage_path: '22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333.png',
+    storage_object_id: '44444444-4444-4444-8444-444444444444',
+    storage_etag: '"e1"',
+    file_size: PNG.length,
+    mime_type: 'image/png',
+  };
+  const user = '00000000-0000-4000-8000-000000000004';
+  function deps(res: Response) {
+    const calls: { fn: string; args: Record<string, unknown> }[] = [];
+    const rpc = {
+      async call<T>(fn: string, args: Record<string, unknown>): Promise<T> {
+        calls.push({ fn, args });
+        if (fn === 'svc_studio_asset_target') return target as T;
+        return { asset_id: target.asset_id, sha256_source: 'server_verified' } as T;
+      },
+    };
+    const fetchFn = vi.fn(async () => res) as unknown as typeof fetch;
+    return { d: { rpc, fetchFn, supabaseUrl: 'https://example.supabase.co', serviceKey: 'eyJservice' }, calls, fetchFn };
+  }
+
+  it('매직 바이트로 실제 형식 판별', () => {
+    expect(sniffImageMime(PNG)).toBe('image/png');
+    expect(sniffImageMime(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg');
+    expect(sniffImageMime(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]))).toBe('image/webp');
+    expect(sniffImageMime(new TextEncoder().encode('<svg xmlns='))).toBeNull();
+  });
+  it('실제 바이트 SHA-256 과 감지 형식을 기록 함수에 넘긴다', async () => {
+    const { d, calls, fetchFn } = deps(new Response(PNG, { status: 200, headers: { etag: '"e1"' } }));
+    const r = await verifyAsset(d, target.asset_id, user);
+    expect(r).toMatchObject({ ok: true, sha256_source: 'server_verified', detected_mime: 'image/png' });
+    const rec = calls.find((c) => c.fn === 'svc_studio_asset_verified')!.args;
+    const { createHash } = await import('node:crypto');
+    expect(rec.p_sha256).toBe(createHash('sha256').update(PNG).digest('hex'));
+    expect(rec).toMatchObject({ p_user: user, p_object_id: target.storage_object_id, p_etag: '"e1"', p_detected_mime: 'image/png' });
+    const [url, init] = (fetchFn as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0];
+    expect(url).toBe(`https://example.supabase.co/storage/v1/object/authenticated/content-studio/${target.storage_path}`);
+    expect((init.headers as Record<string, string>).authorization).toBe('Bearer eyJservice');
+  });
+  it('ETag 없음·다름·크기 불일치·상한 초과·없는 객체는 기록하지 않는다', async () => {
+    for (const [res, err] of [
+      [new Response(PNG, { status: 200 }), 'ETAG_UNAVAILABLE'],
+      [new Response(PNG, { status: 200, headers: { etag: '"e2"' } }), 'OBJECT_CHANGED'],
+      [new Response(PNG.slice(0, 9), { status: 200, headers: { etag: '"e1"' } }), 'SIZE_MISMATCH'],
+      [new Response(PNG, { status: 200, headers: { etag: '"e1"', 'content-length': String(MAX_ASSET_BYTES + 1) } }), 'TOO_LARGE'],
+      [new Response('nf', { status: 404 }), 'OBJECT_MISSING'],
+    ] as const) {
+      const { d, calls } = deps(res);
+      expect(await verifyAsset(d, target.asset_id, user)).toEqual({ ok: false, error: err });
+      expect(calls.some((c) => c.fn === 'svc_studio_asset_verified')).toBe(false);
+    }
+  });
+  it('잘못된 id 는 저장소에 접근하지 않는다', async () => {
+    const { d, fetchFn } = deps(new Response(PNG));
+    expect(await verifyAsset(d, 'not-a-uuid', user)).toEqual({ ok: false, error: 'INVALID_INPUT' });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+  it('검증 모듈은 환경변수를 읽지 않는다(키는 함수가 주입)', () => {
+    expect(readFileSync('netlify/lib/studio/assetVerify.ts', 'utf8')).not.toMatch(/process\.env/);
+  });
+});

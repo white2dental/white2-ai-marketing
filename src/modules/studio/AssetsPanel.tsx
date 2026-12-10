@@ -4,7 +4,7 @@ import { Panel } from '../../components/ui/Panel';
 import { sha256Hex } from '../../lib/studio/export';
 import { buildBackgroundPrompt, mockImageProvider } from '../../lib/studio/imageAdapter';
 import type { StudioAsset } from '../../lib/studio/types';
-import { addMockBackground, checkUpload, uploadAsset } from '../../services/studioService';
+import { addMockBackground, checkUpload, uploadAsset, verifyAssetOnServer } from '../../services/studioService';
 import { DataError, toDataError } from '../../services/errors';
 import { assetLabel } from './studioLogic';
 
@@ -37,10 +37,29 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
     try {
       const buf = await file.arrayBuffer();
       const bmp = await createImageBitmap(file);
-      await uploadAsset({ contentId, file, role, sensitivity: sens, consentRef: consent.trim(), width: bmp.width, height: bmp.height, sha256: await sha256Hex(buf) });
+      const r = await uploadAsset({ contentId, file, role, sensitivity: sens, consentRef: consent.trim(), width: bmp.width, height: bmp.height, sha256: await sha256Hex(buf) });
       bmp.close();
+      // 등록 직후 서버 SHA-256·실제 형식 검증(실패해도 등록은 유지, 승인 게이트에서 다시 막힘)
+      try {
+        await verifyAssetOnServer(r.asset_id);
+      } catch (ve) {
+        setError(ve instanceof DataError ? ve : toDataError(ve));
+      }
       setFile(null);
       setConsent('');
+      onChanged();
+    } catch (err) {
+      setError(err instanceof DataError ? err : toDataError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verify = async (assetId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await verifyAssetOnServer(assetId);
       onChanged();
     } catch (err) {
       setError(err instanceof DataError ? err : toDataError(err));
@@ -75,6 +94,14 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
               {a.is_mock && <Badge tone="warning">모의 · 승인 불가</Badge>}
               {a.locked && <Badge tone="info">잠금</Badge>}
               {a.sensitivity !== 'none' && <Badge tone={a.consent_ref ? 'neutral' : 'serious'}>{SENS_LABEL[a.sensitivity]}{a.consent_ref ? ' · 동의 근거 있음' : ' · 동의 근거 없음'}</Badge>}
+              {!a.is_mock && (
+                <Badge tone={a.sha256_source === 'server_verified' ? 'good' : a.sha256_source === 'mismatch' ? 'critical' : 'warning'}>
+                  {a.sha256_source === 'server_verified' ? '서버 검증됨' : a.sha256_source === 'mismatch' ? '서버 검증 불일치' : '서버 검증 전'}
+                </Badge>
+              )}
+              {canEdit && !a.is_mock && a.sha256_source !== 'server_verified' && (
+                <button className="btn btn-sm" disabled={busy} onClick={() => void verify(a.id)}>서버 검증</button>
+              )}
             </li>
           ))}
         </ul>

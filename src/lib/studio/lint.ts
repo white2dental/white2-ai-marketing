@@ -112,10 +112,88 @@ export const GATE_LABELS: Record<string, string> = {
   MOCK_OUTPUT: '모의 결과물 포함',
   FAILED_REVIEW_EXISTS: '불합격 검수 있음',
   AGENT_CROSS_REVIEW_REQUIRED: 'AI 교차 검수 합격 필요(작성자 외 에이전트)',
+  HUMAN_VISUAL_REVIEW_REQUIRED: '사람 검수자의 실제 화면 시각 검수 합격 필요',
+  // 발행 판정(studio_publish_check)
+  NO_CURRENT_VERSION: '현재 버전 없음',
+  VERSION_NOT_LOCKED: '버전이 잠기지 않음',
+  NO_APPROVAL: '승인 기록 없음',
+  NO_MANIFEST: '승인 매니페스트 없음',
+  MANIFEST_REVOKED: '승인 철회됨',
+  MANIFEST_HASH_MISMATCH: '매니페스트 해시 불일치',
+  BODY_HASH_MISMATCH: '본문이 승인 당시와 다름',
+  CHECK_ERROR: '판정 중 오류(안전을 위해 불가 처리)',
+  // 검수 점수 정책
+  CRITERIA_INVALID: '9개 항목 점수 필요',
+  FATAL_ISSUE: '치명 결함 지적',
+};
+
+/** 자산 무결성 코드 */
+export const ASSET_INTEGRITY_LABELS: Record<string, string> = {
+  ASSET_UNKNOWN: '등록되지 않은 자산',
+  ASSET_MOCK: '모의 자산',
+  ASSET_NO_FINGERPRINT: '저장소 지문 없음',
+  ASSET_MISSING: '저장 파일 없음(삭제됨)',
+  ASSET_CHANGED: '저장 파일이 등록 당시와 다름(교체·재생성)',
+  ASSET_HASH_MISMATCH: '서버 SHA-256·형식이 신고값과 다름',
+  ASSET_NOT_VERIFIED: '서버 SHA-256 검증 전',
+  ASSET_CHECK_ERROR: '확인 오류(불가 처리)',
+};
+
+const CRITERION_KO: Record<string, string> = {
+  korean_text: '한글 텍스트',
+  medical_ad_compliance: '의료광고 준수',
+  price_terms_match: '가격·조건 원문 일치',
 };
 
 export function gateReasonLabel(r: string): string {
   if (r.startsWith('STAGE_NOT_REVIEW')) return '검수 단계가 아님';
+  if (r.startsWith('STAGE_NOT_APPROVED')) return '승인 단계가 아님';
   if (r.startsWith('REVIEWS_REQUIRED')) return `작성자 외 합격 검수 2건 필요 (현재 ${r.split(':')[1] ?? ''})`;
+  if (r.startsWith('ASSET_INTEGRITY:')) {
+    const code = r.split(':')[1] ?? '';
+    return `자산 무결성: ${ASSET_INTEGRITY_LABELS[code] ?? code}`;
+  }
+  if (r.startsWith('TOTAL_BELOW_PASS:')) return `평균 점수 기준 미달(${r.split(':')[1]}점)`;
+  if (r.startsWith('CRITICAL_BELOW_MIN:')) return `핵심 항목 최소 점수 미달: ${CRITERION_KO[r.split(':')[1]] ?? r.split(':')[1]}`;
+  if (r.startsWith('CRITERION_BELOW_MIN:')) return `항목 최소 점수 미달: ${r.split(':')[1]}`;
   return GATE_LABELS[r] ?? r;
+}
+
+/** 기본 검수 정책 — DB private.studio_review_policy 와 같은 기본값(운영 설정 quality.criteria 가 우선, 서버가 최종 판정) */
+export const DEFAULT_REVIEW_POLICY = {
+  pass_score: 85,
+  critical_min: 90,
+  criterion_min: 60,
+  critical_keys: ['korean_text', 'medical_ad_compliance', 'price_terms_match'],
+} as const;
+
+/** 서버 private.studio_review_total 과 같은 계산(소수 1자리 평균) */
+export function reviewTotal(scores: Record<string, number>, keys: readonly string[]): number | null {
+  let sum = 0;
+  for (const k of keys) {
+    const v = scores[k];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 100) return null;
+    sum += v;
+  }
+  return Math.round((sum / keys.length) * 10) / 10;
+}
+
+/** 서버 private.studio_review_shortfalls 와 같은 판정(빈 배열 = 합격 가능) */
+export function reviewShortfalls(
+  scores: Record<string, number>,
+  keys: readonly string[],
+  fatalCount: number,
+  policy: { pass_score: number; critical_min: number; criterion_min: number; critical_keys: readonly string[] } = DEFAULT_REVIEW_POLICY,
+): string[] {
+  const total = reviewTotal(scores, keys);
+  if (total === null) return ['CRITERIA_INVALID'];
+  const out: string[] = [];
+  if (total < policy.pass_score) out.push(`TOTAL_BELOW_PASS:${total}`);
+  for (const k of keys) {
+    if (policy.critical_keys.includes(k)) {
+      if (scores[k] < policy.critical_min) out.push(`CRITICAL_BELOW_MIN:${k}`);
+    } else if (scores[k] < policy.criterion_min) out.push(`CRITERION_BELOW_MIN:${k}`);
+  }
+  if (fatalCount > 0) out.push('FATAL_ISSUE');
+  return out;
 }

@@ -118,11 +118,13 @@ notifications · system_settings ─ setting_history · integration_connections 
 
 ## 5-3. Phase 3-A 추가 사항 (`20261211000100_content_studio.sql`, 운영 미적용)
 
-- 신규 테이블: `studio_briefs`(의뢰서·기획안·콘셉트·단계·협업 작업 id), `studio_stage_events`(단계 이력). RLS 조회만, 쓰기는 함수 경유
-- 기존 테이블 열 추가: `content_versions`(변형안 이름·검사 결과·모의 포함·잠금), `content_assets`(역할·잠금·민감도·동의 기록·외부 전송 불가 CHECK·모의·SHA-256·원본 이름·업로더)
+- 신규 테이블: `studio_briefs`(의뢰서·기획안·콘셉트·단계·협업 작업 id), `studio_stage_events`(단계 이력), `studio_release_manifests`(승인 매니페스트, 수정·삭제 불가), `studio_release_revocations`(승인 철회, 추가만), `studio_publish_plans`(발행 준비, draft/cancelled 만). RLS 조회만, 쓰기는 함수 경유
+- 기존 테이블 열 추가: `content_versions`(변형안 이름·검사 결과·모의 포함·잠금), `content_assets`(역할·잠금·민감도·동의 기록·외부 전송 불가 CHECK·모의·SHA-256·`sha256_source`·`storage_object_id`·`storage_etag`·`detected_mime`·`verified_at`·원본 이름·업로더, 저장 경로·객체 유니크)
 - `contents / content_versions / content_assets / quality_reviews` 의 authenticated 직접 INSERT/UPDATE/DELETE 권한·정책 회수 → `studio_*` RPC 로만 쓰기
 - 트리거: 잠긴 버전 수정·삭제 차단, 잠긴 자산 파일 열 변경 차단
-- 비공개 버킷 `content-studio`(15MB, png/jpeg/webp) + storage.objects 정책 3개
+- 비공개 버킷 `content-studio`(15MB, png/jpeg/webp) + storage.objects 정책 3개(조회·업로드·삭제, 수정 정책 없음. 등록 경로 재생성 불가, 진행·승인 건 등록 자산 삭제 불가)
+- 서버 전용 `svc_studio_asset_target`·`svc_studio_asset_verified`(Netlify `studio-asset-verify` 함수만 사용)
+- 확인 SQL: `supabase/snippets/check_content_studio.sql` (12행 모두 true)
 - 함수·게이트·저장소 상세: docs/CONTENT_STUDIO.md
 
 ## 6. 테스트

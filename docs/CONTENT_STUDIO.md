@@ -1,154 +1,159 @@
 # CONTENT STUDIO — 광고 이미지·카드뉴스 제작센터 (Phase 3-A)
 
-> 상태: **개발 완료 · GPT 검수 및 관리자 승인 대기** (모듈 상태 `partial`).
+> 상태: **제작 기반 개발 완료 · GPT 1차 검수(수정 후 재검수) 반영 · GPT 재검수 대기** (모듈 상태 `partial`).
 > 신규 마이그레이션 `supabase/migrations/20261211000100_content_studio.sql` 은 **운영 DB 미적용**, main 미병합, Netlify 미배포.
-> AI 이미지 생성은 **미연동**(비용 가드 미구현으로 실제 호출 차단). 모의(mock) 배경만 동작하며 모의 결과는 승인·외부 사용 불가.
+> 이 단계는 **제작 기반**입니다. AI 이미지 생성은 **미연동**(비용 가드 미구현으로 실제 호출 차단), 제작·검수 자동 실행도 **미구현**
+> (작업 유형 `content_studio` 는 텍스트 워커 대상이 아님). 실제 게시·계정 연결도 **미연동**입니다.
 
-## 1. 범위 구분
+## 1. 범위 구분과 다음 단계 순서
 
-| 단계 | 범위 | 이번 작업 |
+| 단계 | 범위 | 상태 |
 |---|---|---|
-| **3-A Content Studio** | 의뢰서 → 기획안 → 카피·시각 콘셉트 → 제작 → 검수 → 수정 → 승인, 단일 광고 이미지·변형안·다장 카드뉴스, 버전 비교·복원, 미리보기·내려받기, 교차 검수, 승인 게이트, 비공개 저장소 | **구현** |
-| 3-A 이후(미구현) | 실제 AI 이미지 생성(이미지 전용 비용 예약 필요), PDF 내보내기, 브랜드 글꼴 파일 내장, 자산 미사용 정리 작업 | 계획만 |
-| 3-B Market Radar | 경쟁업체·사례 출처 등록·수집·분석·알림 | 범위 밖 |
-| 3-C AI Platform Hub | 플랫폼/모델/단가 관리, 신기술 평가(이미지 도구 비교표의 정식 관리 위치) | 범위 밖 |
-| Phase 4 | Character Studio(3D 캐릭터), Video Studio(영상·음성·자막) | 범위 밖 |
-| Phase 5 | 외부 발행(SNS·광고 매체) — 승인된 버전만 대상(`studio_is_publishable`) | 범위 밖 |
+| **3-A Content Studio(이번)** | 의뢰서 → 기획안 → 카피·시각 콘셉트 → 제작 → 검수 → 수정 → 승인, 단일 광고·변형안·다장 카드뉴스, 버전 비교·복원, 미리보기·내려받기, 교차 검수, 서버 승인 게이트, 불변 승인 매니페스트, 발행 판정(실패 시 닫힘), 승인 철회, 비공개 저장소·서버 SHA-256 검증, 발행 준비 데이터 | **구현** |
+| 3-A 다음(필수, 별도 승인) | ① 이미지 전용 비용 예약·정산(7절) → ② 실제 이미지 생성 공급사 1곳 연동 → ③ 제작·검수 자동 실행 파이프라인(전용 실행기, 텍스트 워커와 분리) | 계획 |
+| 발행 연동(검수 완료 뒤 순차) | Instagram → Facebook Pages → Threads 공식 API 게시(발행 준비 데이터 → 승인 매니페스트 재판정 → 게시). Google 비즈니스 프로필·YouTube 커뮤니티 이미지 게시는 권한·API 승인 확인 후 검토 | 계획 |
+| 범위 밖 | 네이버 전체(블로그·플레이스 등), 카카오 전체(채널 등), TikTok — 조사·연동·전용 UI·수동 패키지·계정 설정 모두 개발하지 않음. 공식 홈페이지 추가 게시는 필요성 확인 전 보류(기존 칼럼 운영 유지) | 제외 |
+| 3-B Market Radar · 3-C AI Platform Hub | 경쟁·사례 분석 / 플랫폼·모델·단가 관리(이미지 도구 비교표의 정식 관리 위치) | 범위 밖 |
+| Phase 4 | Character Studio, Video Studio(YouTube 영상·Shorts 포함) | 범위 밖 |
+
+미구현: PDF 내보내기, 브랜드 글꼴 파일 내장, 고아 저장 객체 정리 작업, 수동 게시용 ZIP 패키지(관리자 확정 범위에 따라 이번에는 공통 데이터만).
 
 ## 2. 화면
 
-- `/content-studio` 목록: 제목·브랜드·채널·규격·단계·현재 버전·검수 수·갱신 시각. editor 이상 "새 의뢰" 폼(viewer 는 버튼 없음). 상단에 "AI 이미지 생성 미연동" 안내.
+- `/content-studio` 목록: 제목·브랜드·채널·규격·단계·현재 버전·갱신 시각. editor 이상 "새 의뢰"(viewer 는 버튼 없음). "AI 이미지 생성 미연동" 안내.
 - `/content-studio/:contentId` 상세
-  - 단계 표시줄(1. 의뢰 ~ 7. 승인 완료)과 역할별 단계 이동 버튼(취소는 admin 이상).
-  - 탭: **의뢰·기획**(의뢰서·기획안·카피/시각 콘셉트) / **제작·미리보기**(편집기·실시간 검사·미리보기, 자산 업로드) / **버전 비교**(두 버전 나란히·텍스트 차이·복원) / **검수·승인**(승인 게이트 사유, 검수 기록, 9개 항목 검수 입력, 관리자 결정) / **이력**(단계 이력·결정 기록).
-  - 내려받기: PNG·JPG·SVG(편집용)·레이아웃 JSON. 승인 전 버전은 "검수용 초안 · 승인 전 외부 사용 금지" 표시가 들어갑니다. PDF 미구현.
-  - "공동 작업실 작업" 링크: 제작 건마다 생성되는 협업 작업(`work_tasks.task_type = 'content_studio'`).
-- 모바일: 단일 열, 가로 넘침 없음(Playwright 390px 확인).
+  - 단계 표시줄과 역할별 단계 버튼(취소·철회는 admin 이상).
+  - 탭: **의뢰·기획** / **제작·미리보기**(편집기·실시간 검사·미리보기, 자산 업로드·서버 검증 상태) / **버전 비교**(복원) / **검수·승인**(게이트 사유, 서버 판정 기준 안내, 9개 항목 검수, 치명 결함 입력, 모순 합격 사전 차단, 관리자 결정, 승인 후 **발행 준비** 패널) / **이력**.
+  - 발행 준비 패널(승인·철회 상태에서 표시): 발행 가능 판정 결과, 승인 매니페스트 해시, 발행 준비 목록·저장·취소, 승인 철회(admin). 실제 게시 버튼 없음("미연동").
+  - 내려받기: PNG·JPG·SVG·레이아웃 JSON. 승인 전 버전은 "검수용 초안 · 승인 전 외부 사용 금지" 표시.
+- 모바일 390px 가로 넘침 없음(Playwright 확인).
 
 ## 3. 작업 흐름과 상태
 
 ```
-brief(의뢰) → plan(기획안) → concept(카피·시각 콘셉트) → production(제작) → review(검수)
-   review → revision(수정, 관리자 '수정 요청') → review …
-   review → approved(관리자 승인, 버전 잠금)   review → rejected(반려)
-   어느 단계든 → cancelled(관리자 취소)
+brief → plan → copy_concept → production → review ─┬→ approved ──(관리자 철회)──→ withdrawn → revision → review …
+                                         ↑ revision ←┘ (수정 요청)         
+                                         review → rejected(반려)      어느 단계든(승인 제외) → cancelled(관리자)
 ```
 
-- 단계 이동은 `studio_set_stage` 로만, 허용 전이표(`private.studio_transition_ok`) 외 거부. plan 이동에는 기획안, concept 이동에는 카피·시각 콘셉트가 있어야 합니다.
-- 새 버전 저장은 production·revision 단계에서만. 저장 시 서버가 다시 검사(`lint`)하고 모의 자산 참조 여부(`has_mock`)를 기록합니다.
-- 모든 단계 변경은 `studio_stage_events` 와 `audit_logs` 에 기록되고, 연결된 협업 작업에도 이력이 남습니다.
-- 협업 작업 `content_studio` 는 **미배정**으로 만들어지며 텍스트 자동 워커 허용 목록(`private.auto_worker_task_type_ok`)에 없으므로 워커가 가져가지 않습니다(개발·이미지 작업도 동일).
+- 단계 이동은 `studio_set_stage` 의 허용 전이표로만. 승인 건은 취소 대신 먼저 **철회**해야 합니다.
+- 버전 저장은 production·revision 에서만. 저장 시 서버 검사(`lint`)·모의 포함 여부 기록.
+- 승인·수정 요청·반려 결정은 **현재 버전에 대해서만**(이전 버전 id 로 결정 불가).
+- 모든 단계 변경은 `studio_stage_events`·`audit_logs` 와 공동 작업실 작업 이력에 남습니다.
 
-## 4. 데이터 모델 (신규 마이그레이션, 추가만)
+## 4. 데이터 모델 (신규 마이그레이션 1개, 기존 마이그레이션 무수정)
 
 | 대상 | 내용 |
 |---|---|
-| `content_versions` (+열) | `variant_label`, `lint`, `has_mock`, `locked_at`, `locked_by`. 본문 = 레이아웃 문서 `w2.layout.v1`(규격·색·페이지별 템플릿·텍스트 필드·자산 참조), 200KB·1~20쪽 |
-| `content_assets` (+열) | `asset_role`(logo/doctor_photo/clinical_photo/facility_photo/final_artwork/reference/ai_background), `locked`, `sensitivity`(none/staff_face/clinical/patient_identifiable), `consent_ref`, `external_transfer_allowed`(**CHECK = false**), `is_mock`, `sha256`, `original_name`, `uploaded_by` |
-| `studio_briefs` (신규) | 의뢰서(브랜드·지점·목적·채널·규격·대상·필수 문구·가격·조건·참고·톤·금지 사항·납품 형식), 기획안, 카피·시각 콘셉트, 단계, 협업 작업 id |
-| `studio_stage_events` (신규) | 단계 이력(이전·다음 단계, 행위자, 사유) |
-| 기존 `quality_reviews`·`approvals` | 검수(9개 항목 점수·판정)·승인 기록에 그대로 사용 |
-| 트리거 | 잠긴 버전 수정·삭제 차단(42501), 잠긴 자산의 파일 관련 열 변경 차단 |
+| `content_versions` (+열) | `variant_label`, `lint`, `has_mock`, `locked_at`, `locked_by`. 본문 = `w2.layout.v1` |
+| `content_assets` (+열) | 역할·잠금·민감도·동의 기록·외부 전송 불가 CHECK·모의·`sha256`(브라우저 신고)·**`storage_object_id`·`storage_etag`(서버 지문)**·**`sha256_source`(client_declared/server_verified/mismatch)**·`detected_mime`·`verified_at`. 저장 경로·저장 객체는 1회만 등록(유니크) |
+| `studio_briefs` | 의뢰서·기획안·콘셉트·단계(+`withdrawn`)·협업 작업 id. 채널 = Instagram 피드/스토리·Facebook 페이지·Threads·Google 비즈니스 프로필(조건부)·YouTube 커뮤니티(조건부)·기타 |
+| `studio_stage_events` | 단계 이력 |
+| `studio_release_manifests` | 승인 시 1회 생성, **수정·삭제 불가**. `w2.release.v1`: 버전·본문 SHA-256·렌더러·규격·페이지 순서·참조 자산 지문(객체 id·eTag·크기·MIME·SHA-256)·의뢰 핵심(가격·필수 문구)·검수·승인 + `manifest_sha256` |
+| `studio_release_revocations` | 승인 철회 기록(추가만) |
+| `studio_publish_plans` | 발행 준비(Phase 5 연결 인터페이스): 채널·계정 표시 이름(자격 증명 아님)·지점·언어·게시 문구·해시태그·CTA·https 링크·이미지 순서·예정 시각·스냅샷과 해시. 상태 `draft`/`cancelled` 만(게시 상태 없음), 스냅샷 수정 불가 |
 
-권한: 4개 테이블(contents·content_versions·content_assets·quality_reviews)의 authenticated 직접 INSERT/UPDATE/DELETE 를 회수하고 모든 쓰기를 RPC(권한 검사·감사 로그 포함)로만 허용합니다. 조회는 기존대로 관리자 승인 사용자(`is_admin`).
+권한: 콘텐츠·버전·자산·검수 및 신규 테이블은 authenticated 직접 쓰기 없음 → 모든 쓰기는 권한 검사·감사 로그가 있는 RPC. 조회는 관리자 승인 사용자(`is_admin`).
 
 ### RPC
 
-- 관리자 화면(본체 private SECURITY DEFINER + public INVOKER 래퍼): `studio_create`, `studio_update_plan`, `studio_set_stage`, `studio_save_version`, `studio_restore_version`, `studio_submit_review`, `studio_decide`, `studio_register_asset`, `studio_add_mock_background`, `studio_list`, `studio_get`, `studio_is_publishable`
+- 관리자 화면(private 본체 + public invoker 래퍼): `studio_create`, `studio_update_plan`, `studio_set_stage`, `studio_save_version`, `studio_restore_version`, `studio_submit_review`, `studio_decide`, `studio_register_asset`, `studio_add_mock_background`, `studio_list`, `studio_get`, `studio_is_publishable`, `studio_publish_check`, `studio_withdraw`, `studio_save_publish_plan`, `studio_cancel_publish_plan`
 - 에이전트(service_role 전용): `agent_studio_get`(저장 경로 제외), `agent_studio_save_version`, `agent_studio_submit_review`
-- 역할: viewer 조회 / editor 의뢰·편집·저장·업로드·검수 / admin 결정·취소.
+- 서버 검증(service_role 전용, Netlify 함수만 사용): `svc_studio_asset_target`, `svc_studio_asset_verified`
+- 역할: viewer 조회 / editor 의뢰·편집·업로드·검수·발행 준비 / admin 결정·취소·철회·저장 객체 삭제.
 
-## 5. 품질 기준과 승인 게이트
+## 5. 검수 정책과 승인 게이트
 
-검수 9개 항목(각 0~100): 한글 텍스트 정확도, 가독성·타이포그래피·레이아웃, 브랜드 일관성, 규격, 사진·치과 해부학 정확성, 의료광고 준수, 채널 적합성, 가격·조건 원문 일치, 최종 시각 검수.
+검수 9개 항목(0~100): 한글 텍스트, 가독성·타이포그래피·레이아웃, 브랜드 일관성, 규격, 사진·치과 해부학, 의료광고 준수, 채널 적합성, 가격·조건 원문 일치, 최종 시각 검수.
 
-승인(`studio_decide` approve)은 서버에서 아래를 **모두** 만족할 때만 됩니다(`private.studio_gate`):
+**서버가 판정**합니다(`private.studio_review_total` · `studio_review_shortfalls`).
+- 총점 = 9개 항목 평균(소수 1자리). 보낸 총점은 확인용이며 0.5점 넘게 다르면 거부. 저장되는 총점은 서버 계산값.
+- 합격 조건: 평균 ≥ `quality.criteria.pass_score`(현재 85) · 핵심 항목(한글·의료광고·가격 원문) ≥ 90 · 나머지 항목 ≥ 60 · 치명 결함(severity `fatal`/`block`) 없음 · 해당 버전 서버 검사 통과. 하나라도 어긋난 "합격" 제출은 **모순된 합격**으로 거부(불합격 제출은 언제나 가능). 90·60 은 설정 `critical_min`·`criterion_min` 이 있으면 그 값을 쓰며, 이번 작업에서 운영 설정은 바꾸지 않았습니다.
 
-1. 현재 버전의 서버 검사 통과 — 필수 문구·가격·조건 원문 그대로 포함, 금지 표현 없음(완치·100%·부작용 없·무통·통증 없·보장·최고·유일·1위·전후 비교·비포 애프터 등), 의뢰서 금지 사항 없음, 규격 일치
-2. 모의 자산 미포함
-3. 단계 = 검수, 검수 대상 = 현재 버전
-4. 작성자가 아닌 서로 다른 검수자 2명 이상 합격, 그중 AI 에이전트 1명 이상
-5. 합격 점수 ≥ 운영 설정 `quality.criteria.pass_score`(현재 85), 의료광고 준수·가격 원문 일치 점수 포함
-6. 불합격 검수 없음
+승인(`studio_decide` approve)은 아래를 **모두** 만족할 때만(`private.studio_gate`):
+1. 현재 버전·검수 단계, 서버 검사 통과(필수 문구·가격 원문, 금지 표현·의뢰 금지 사항 없음, 규격), 모의 자산 없음
+2. **참조 자산 무결성**: 등록 당시와 같은 저장 객체(id·eTag·크기·MIME) + 서버 SHA-256 검증(`server_verified`)
+3. 작성자가 아닌 서로 다른 검수자 2명 이상이 위 기준으로 합격, 그중 **AI 1명 이상 + 사람 1명 이상**(에이전트는 레이아웃·문구만 받고 이미지 파일은 받지 않으므로 실제 렌더 결과 시각 검수는 사람이 해야 함)
+4. 불합격 검수 없음
 
-자기 결과물 검수 거부, 같은 검수자 중복 거부(23505). 승인되면 버전이 잠기고(`locked_at`), `approvals` 에 기록, 단계 approved. 잠긴 버전은 수정·삭제 불가. 승인 전·불합격·미검수 버전은 `studio_is_publishable = false` 이므로 Phase 5 발행 대상이 될 수 없습니다.
+승인 시 버전 잠금 + `approvals` 기록 + 불변 매니페스트 생성.
 
-### 한글·원본 보호 원칙
+### 검수자 신원
 
-- 한글 문구는 AI 이미지 모델이 그리지 않습니다. 텍스트는 자체 SVG 렌더러(`src/lib/studio/render.ts`)가 편집 가능한 텍스트 레이어로 합성합니다(가격 원문 그대로, 자동 줄바꿈·글자 크기 맞춤, 넘침 경고).
-- 로고·의료진 사진·임상 사진·최종 artwork 는 업로드 시 자동 잠금, 렌더러는 원본 비율 유지(meet)로만 배치하며 변형하지 않습니다.
-- AI 배경 지침: 텍스트·얼굴·전후 비교·치아 근접 없음(`BACKGROUND_GUARDRAILS`).
-- 환자 식별 정보·임상 사진은 외부 전송 불가: DB CHECK(`external_transfer_allowed = false`) + 어댑터 `assertExternalTransferAllowed` 이중 차단. 민감 자산은 동의 기록 없으면 등록 거부(`SENSITIVE_NO_CONSENT`). 외부 전송 허용은 별도 동의·보안 검토 후 새 마이그레이션으로만 가능.
-- 가짜 전후 사진·보장 표현 금지(서버 금지어 + 배경 지침).
+- 사람 검수: 로그인 사용자(editor 이상), 자기 버전 검수 거부, 중복 거부.
+- 에이전트 검수: `agent_studio_*`(service_role) 경유, `private.collab_agent` 로 신원 확인. 운영 설정 `require_verified_identity` 를 켜면 토큰 게이트웨이를 거치지 않은 호출은 거부됩니다(테스트 확인). 현재 게이트웨이(`/api/agent`) 허용 동작에는 studio 동작이 없으므로, 켜는 경우 에이전트 검수는 막힌 상태(실패 시 닫힘)가 됩니다 — 게이트웨이 확장은 2-B 코드 변경이라 별도 승인 후 진행.
 
-## 6. 비공개 저장소
+## 6. 승인·발행 무결성 (실패 시 닫힘)
 
-- 버킷 `content-studio`: public=false, 15MB, image/png·jpeg·webp. 경로 `<content_id>/<uuid>.<ext>`.
-- storage.objects 정책: 조회 관리자 승인 사용자, 업로드 editor 이상 + 경로 형식 + 진행 중 제작 건만, 덮어쓰기 없음, 삭제 admin 이상.
-- `studio_register_asset` 는 실제 저장 객체의 크기·MIME 메타데이터가 신고 값과 같은지 대조(불일치 거부). 브라우저는 SHA-256·MIME·크기를 먼저 검사.
-- 미리보기·내려받기: 저장소 클라이언트로 받아 `blob:` URL 사용(공개 URL 없음, CSP img-src self·data·blob 유지).
-- 남은 위험: 업로드 성공 후 등록 실패 시 고아 객체가 남을 수 있음(정리 작업 미구현, admin 이 삭제 가능).
+- **발행 판정** `studio_publish_check`/`studio_is_publishable`: 승인 단계 · 현재 버전 잠금 · 승인 기록 · 철회되지 않은 매니페스트 · 매니페스트 해시 재계산 일치 · 본문 해시 재계산 일치 · 매니페스트의 모든 자산이 같은 저장 객체이고 `server_verified` · 불합격 검수 없음. 어떤 확인이든 실패하거나 오류가 나면 `false`.
+- **저장 객체 보호**(storage.objects 정책)
+  - 업로드: editor 이상, `<content_id>/<uuid>.<png|jpg|webp>`, 진행 중 제작 건, **이미 등록된 경로 재생성 불가**.
+  - 수정·이동·덮어쓰기(update): 정책 없음 = 불가.
+  - 삭제: admin 이상 + (미등록 고아 객체) 또는 (취소·반려·철회된 건이면서 철회되지 않은 매니페스트가 참조하지 않는 자산). **진행 중·승인 건의 등록 자산(잠금 원본 포함)은 삭제 불가.**
+  - 서비스 키 등으로 정책을 우회해 삭제·교체·같은 경로 재생성이 일어나도 객체 id·eTag 가 달라지므로 승인 게이트·발행 판정이 닫힙니다(테스트 확인).
+- **SHA-256**: 브라우저 값은 "신고값"일 뿐입니다. Netlify 함수 `POST /api/studio-asset-verify`(editor 이상 로그인 토큰, 30회/분)가 서비스 키로 원본을 내려받아(최대 15MB, ETag 필수·일치, 크기 일치) SHA-256 과 매직 바이트 형식을 계산하고 `svc_studio_asset_verified` 에 기록합니다. DB 는 객체가 등록 당시와 같은지 다시 확인하고 해시·형식이 신고값과 같을 때만 `server_verified`, 다르면 `mismatch`. 업로드 직후 자동 호출되며 실패하면 화면의 "서버 검증" 버튼으로 다시 실행합니다.
+- **정당한 삭제·교체 순서**: 관리자 **승인 철회**(`studio_withdraw`: 철회 기록 → 발행 준비 전부 취소 → 단계 withdrawn) → 그 후에만 자산 삭제 가능 → 수정 단계에서 새 자산·새 버전 → 재검수 → 재승인(새 매니페스트).
+- 렌더 결과: 매니페스트는 본문(레이아웃) 해시·렌더러 버전·페이지 순서·자산 지문을 고정합니다. 같은 렌더러·글꼴이면 같은 결과지만, 래스터 결과 파일 자체의 해시 고정(서버 렌더링·결과물 보관)은 발행 엔진 단계에서 추가합니다.
 
-## 7. 이미지 생성 어댑터
+## 7. 이미지 생성 어댑터와 비용 가드 설계
 
-- 화면용 인터페이스 `src/lib/studio/imageAdapter.ts`(공급사 독립): `ImageProvider.generateBackground(request)`. 지금 동작하는 것은 `mockImageProvider`(로컬 SVG 패턴, "MOCK · 실제 산출물 아님" 표시, `is_mock=true` 로 등록)뿐.
-- 서버용 `netlify/lib/studio/imageProviders.ts`: `IMAGE_COST_GUARD_IMPLEMENTED = false`. openai_image·google_gemini_image·stability·adobe_firefly 는 모두 환경변수 읽기·네트워크 호출 전에 `IMAGE_COST_GUARD_NOT_IMPLEMENTED` 로 차단(단위 테스트로 fetch 미호출 확인). 키는 서버 전용 위치에만 둘 예정이며 이번 작업에서 키 등록 없음.
-
-### 이미지 비용 가드 설계(미구현, 다음 단계)
-
-기존 `budget_reservations` 는 토큰 단가 기반이라 이미지(장당·해상도·크레딧 과금)에 그대로 쓰지 않습니다. 실제 호출 전 다음이 필요합니다.
-
-1. 이미지 단가표(공급사·모델·해상도·품질별 장당 원화, 운영 설정·관리자 확인 값)
-2. 장 단위 사전 예약(작업당·일·월 한도, 한도 미설정 시 차단) → dispatch → 정산, 응답 불명 시 "과금 불확실"·재호출 차단, 비상 정지 준수 — 2-B 규칙과 같은 흐름
-3. 공급사별 데이터 학습 사용·워터마크·라이선스·의료광고 정책 확인 결과 기록
-4. 관리자 별도 승인 후 키 등록·실제 호출
+- 화면 `src/lib/studio/imageAdapter.ts`(공급사 독립): 지금 동작하는 것은 `mockImageProvider` 뿐("MOCK · 실제 산출물 아님", 승인 불가).
+- 서버 `netlify/lib/studio/imageProviders.ts`: `IMAGE_COST_GUARD_IMPLEMENTED = false`. 실제 공급사 4종은 환경변수 읽기·네트워크 호출 전에 차단. 키 등록 없음.
+- 이미지 비용 가드(다음 단계, 미구현): 기존 `budget_reservations` 는 토큰 단가 기반이므로 별도 장 단위 예약 필요 — 공급사·모델·해상도별 장당 단가표(관리자 확인 값) → 작업당·일·월 한도(미설정 시 차단) → 예약 → dispatch → 정산, 응답 불명 시 과금 불확실·재호출 차단, 비상 정지 준수(2-B 규칙과 같은 흐름). 공급사별 학습 사용·워터마크·라이선스·의료광고 정책 확인 결과 기록. 관리자 승인 후 키 등록·실제 호출.
 
 ### 도구 비교 (참고용 — **공식 페이지 미확인**)
 
-이번 세션에서는 공식 가격·문서 페이지 접속이 실패(DNS 오류)하여 아래 수치는 **검색 요약 기준이며 미확인**입니다. 계약·호출 전 공식 문서로 재확인해야 합니다.
+공식 가격·문서 페이지 접속이 실패(DNS 오류)하여 아래는 **검색 요약 기준·미확인**입니다. 계약·호출 전 공식 문서로 재확인해야 합니다.
 
 | 도구 | 공식 API | 가격(미확인) | 특징·주의 |
 |---|---|---|---|
-| OpenAI 이미지 | 있음 | 토큰 기반, 수치 상충 | 편집·마스크 지원, 기본 학습 미사용(확인 필요), 구 모델 종료 일정 있음 |
-| Google Gemini 이미지 | 있음 | 장당 약 $0.04~0.24(모델·해상도별) | 4:3·9:16 등 다양한 비율, SynthID 워터마크, 무료 등급은 데이터 사용 가능 |
-| Adobe Firefly | 기업 계약 | 미확인 | 상업 안전성 강조, 면책은 별도 권한 필요 |
-| Stability | 있음 | 크레딧(1크레딧=$0.01, 3~8크레딧/장) | 매출 $1M 미만 커뮤니티 라이선스 |
-| Ideogram | 있음 | 장당 약 $0.008~0.20 | 텍스트 렌더링 강점(단, 한글은 자체 합성 원칙 유지) |
-| Recraft | 있음 | 래스터 약 $0.035, 벡터 약 $0.08 | SVG 출력 |
-| Canva Connect / Bannerbear | 템플릿 자동 채움 | Enterprise 제한 가능 / 월 $49~ | 레이아웃 합성 대안 |
+| OpenAI 이미지 | 있음 | 토큰 기반, 수치 상충 | 편집·마스크 지원 |
+| Google Gemini 이미지 | 있음 | 장당 약 $0.04~0.24 | 다양한 비율, SynthID 워터마크, 무료 등급 데이터 사용 가능 |
+| Adobe Firefly | 기업 계약 | 미확인 | 면책은 별도 권한 |
+| Stability | 있음 | 크레딧(3~8/장, 1크레딧=$0.01) | 매출 기준 라이선스 |
+| Ideogram | 있음 | 장당 약 $0.008~0.20 | 텍스트 렌더링(한글은 자체 합성 원칙 유지) |
+| Recraft | 있음 | 래스터 약 $0.035 | SVG 출력 |
 
-- 10:7·2:1 을 기본 지원하는 공급사는 확인되지 않음 → 근접 비율로 생성 후 자체 렌더러가 잘라 배치(`slice`).
-- 의료광고 관련 공급사 정책 제한은 전부 미확인.
+10:7·2:1 기본 지원 공급사 미확인 → 근접 비율 생성 후 자체 렌더러 배치. 의료광고 관련 공급사 정책 전부 미확인.
 
-## 8. 테스트
+## 8. 발행 준비 인터페이스 (Phase 5 연결용, 게시 없음)
+
+- 대상 채널: 우선 `instagram_feed`·`instagram_story`·`facebook_page`·`threads`, 조건부 `google_business_profile`·`youtube_community`(저장 시 `CHANNEL_PERMISSION_UNVERIFIED` 경고).
+- 저장 조건: 발행 판정 통과(승인·무결성), 게시 문구·해시태그·CTA 금지 표현 검사(공통 + 의뢰 금지 사항), 이미지 순서 = 1..N 순열, https 링크만, 예정 시각은 미래, 해시태그 30개·문구 2,200자 이하.
+- 채널별 권장 비율(인스타 피드 1:1·4:5·1.91:1, 스토리 9:16 등)은 **공식 사양 재확인 필요**라 경고로만 표시.
+- 스냅샷 `w2.publish_plan.v1` = 매니페스트 id·해시 + 채널·계정 표시 이름·지점·언어·문구·해시태그·링크·CTA·순서·예정 시각·규격 → `snapshot_sha256`. 발행 엔진은 게시 직전 발행 판정을 다시 통과해야 하며, 게시 상태·외부 게시 id 는 Phase 5 에서 추가.
+- 운영 계정 연결·실제 게시·자동 발행 활성화는 관리자 승인 후.
+
+## 9. 테스트
 
 | 종류 | 위치 | 내용 |
 |---|---|---|
-| DB·RLS | `supabase/tests/studio_test.sql`(약 37항목), `rls_test.sql` 갱신 | 권한·교차 사용자, 워커 경계, 규격·납품 형식, 단계 전이, 서버 검사, 모의 차단, 자기 검수·중복·역할, 게이트, 승인 잠금·삭제 불가, 불합격 차단, 저장소 경로·확장자·종료 건·메타데이터·MIME, 임상 자산 잠금, 외부 전송 불가, 동의 없는 민감 자산, 에이전트 조회 경로 숨김, 직접 쓰기 차단, 감사·단계 이력 |
-| 단위 | `tests/studio.test.ts`(23) | 금지어 SQL·TS 일치, 검사, 비율, 렌더 이스케이프·href 제한, 모의 표시, 가격 원문, 줄바꿈·넘침, 초안 표시, 전 규격×템플릿, 어댑터 전송 차단·지침, 실제 공급사 차단(fetch 미호출·env 미사용), 버전 차이 |
-| E2E(로컬 DB) | `tests/e2e/studio.e2e.ts`(7) | 화면 검사 = 서버 검사(6사례), 전체 흐름(모의 차단 → 수정 요청 → 에이전트 저장 → 자기 검수 거부 → GPT+편집자 합격 → 승인·잠금·발행 가능), 협업 작업 미배정·워커 비대상 |
-| 화면 | Playwright(세션 내, 저장소 미포함) | 목록·폼·상세·미리보기·게이트·비교·편집기 실시간 검사·이스케이프·역할별 버튼·모바일 — 19항목 통과 |
+| DB·RLS | `supabase/tests/studio_test.sql`(68 항목) | 권한·워커 경계, 채널 범위(네이버·카카오 거부), 4:5·1.91:1, 단계·검사·모의, 서버 총점·모순 합격(핵심 0점·90 미만·치명 결함)·신원 강제, 자기·중복 검수, 사람 시각 검수 필요, 현재 버전 결정, 승인·매니페스트 불변, 발행 준비(채널·금지 표현·순서·https·스냅샷 불변), 저장소 경로·재등록·재생성 차단, 서버 검증(다른 객체 거부·viewer 거부·해시/형식 불일치), 교체·삭제·재생성 시 실패 시 닫힘, 승인 자산 삭제 불가, 철회 → 발행 불가·준비 취소 → 삭제 허용 |
+| 단위 | `tests/studio.test.ts`(34) | 금지어·채널·권장 비율·검수 정책 SQL↔TS 일치, 렌더·어댑터, 서버 검증(해시 계산·ETag·크기·상한·404·환경변수 미사용) |
+| E2E(로컬 DB) | `tests/e2e/studio.e2e.ts`(7) | 화면 검사 = 서버 검사, 전체 흐름(모의 차단 → 수정 → 모순 합격 거부 → 교차 검수 → 승인·매니페스트 → 발행 준비 → 철회) |
+| 화면 | Playwright(세션 내) | 29 항목: 목록·편집기·게이트·서버 정책 안내·모순 합격 차단·발행 준비(채널 6종, 네이버·카카오·TikTok 없음)·역할별 버튼·모바일 |
+| Netlify 빌드 | `netlify build --offline` + `verify:functions` | `studio-asset-verify` = POST 전용 경로, 30회/분, 예약 없음 |
+| 적용 확인 SQL | `supabase/snippets/check_content_studio.sql` | 12행 모두 true(로컬 새 DB 확인) |
 
-명령: `npm run check`, `npm run build`, `sudo -u postgres ./scripts/test-db.sh`, `./scripts/test-worker-e2e.sh`.
+### 미검증 (배포 전 확인 필요)
 
-### 실행하지 못한 검증 / 미검증
+- 실제 Supabase Storage: storage.objects 에 SQL Editor 로 정책 생성 가능 여부, `metadata.eTag`·`size`·`mimetype` 실제 값 형식, 인증 다운로드 응답의 ETag 헤더가 `metadata.eTag` 와 같은 형식인지, 서비스 키 종류(레거시 JWT/신규 secret)별 저장소 인증 헤더
+- 실제 PostgREST 경유 RPC, Netlify 함수 실제 동작(로컬은 모의 fetch)
+- 글꼴 차이(사용자 기기 한글 글꼴), 이미지 공급사 공식 가격·약관·의료광고 정책
+- 채널별 권장 비율·문구 한도의 공식 사양
 
-- 실제 Supabase Storage 동작(운영 storage.objects 정책 생성 권한, 업로드 MIME 강제, 다운로드) — 로컬은 storage 스텁으로 검증
-- 실제 PostgREST 경유 RPC 호출(로컬은 직접 SQL·역할 전환)
-- 글꼴 차이: 내보내기 결과는 사용자 기기의 한글 글꼴(Pretendard·Noto Sans KR 등)에 따라 달라질 수 있음
-- 실제 이미지 공급사 호출·가격·약관(공식 페이지 미확인)
-- `automation.agent_api.require_verified_identity` 를 켜면 `agent_studio_*` 를 에이전트 게이트웨이 허용 목록에 추가해야 함(2-B 변경을 피하려고 이번에 추가하지 않음)
+## 10. 운영 적용 절차 (관리자 승인 후에만)
 
-## 9. 운영 적용 절차 (관리자 승인 후에만)
-
-1. GPT 검수 통과 → 관리자 승인
+1. GPT 재검수 통과 → 관리자 승인
 2. Netlify 자동 게시 잠금
 3. 개발 브랜치를 main 에 병합
 4. Supabase SQL Editor 에서 `20261211000100_content_studio.sql` **1회** 실행(기존 마이그레이션 재실행 금지)
-5. 확인: 버킷 `content-studio`(public=false, 15MB, 3개 MIME), storage.objects 정책 3개, 신규 테이블 RLS 활성, Security Advisor 신규 경고 없음, 2-B/2-C 확인 SQL(`check_collab_automation.sql`·`check_collab_scheduler.sql`) 그대로 true
-6. 새 배포 수동 게시 → 화면에서 시험 의뢰 1건(모의) 흐름 확인 후 취소 → 잠금 해제
+5. `check_content_studio.sql` 12행 + `check_collab_automation.sql` + `check_collab_scheduler.sql` 모두 true, Security Advisor 신규 경고 확인
+6. 새 배포 수동 게시
+7. **실제 Storage 검증(시험 건 1개, 모의·내부 이미지만)**: 시험 의뢰 → 시설 사진(환자·의료진 없음) 업로드 → 화면 "서버 검증됨" 확인(`/api/studio-asset-verify` 동작·ETag 일치) → editor 로 같은 경로 재업로드 시 거부 → admin 으로 진행 중 자산 삭제 시 거부 확인 → 시험 건 취소 후 삭제 허용 확인. 실패하면 9단계 롤백
+8. 잠금 해제
 
 ### 롤백
 
-- 화면: 이전 배포로 되돌리기(Netlify)
-- DB: 신규 테이블·함수·정책·트리거·버킷 삭제, 추가 열 삭제, 4개 테이블의 회수 권한·정책을 Phase 1 상태로 복원. 데이터가 생긴 뒤에는 삭제 전에 백업 필요. 롤백 SQL 은 적용 승인 시 실행 직전 운영 정의와 대조해 작성·로컬 검증합니다(이번 작업에서는 운영 미적용이므로 미작성).
+- 화면: Netlify 이전 배포로 되돌리기(새 함수 `studio-asset-verify` 도 함께 사라짐).
+- DB(데이터 없을 때): storage.objects 정책 3개 삭제 → 버킷 `content-studio` 삭제(객체 없을 때) → 신규 테이블 5개·함수(`studio_*`·`agent_studio_*`·`svc_studio_*`·`private.studio_*`)·트리거 삭제 → 추가 열·제약·인덱스 삭제 → 4개 테이블의 회수 권한·정책을 Phase 1 정의대로 복원. 승인·발행 준비 데이터가 생긴 뒤에는 삭제 전 백업 필수. 롤백 SQL 은 적용 승인 시 실행 직전 운영 정의와 대조해 작성·로컬 검증합니다.

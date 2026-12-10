@@ -8,7 +8,7 @@
 |---|---|---|---|
 | 1 | Overview Dashboard — 종합 운영 현황 | **운영(구현)** | 1 |
 | 2 | AI Collaboration Engine — GPT·Claude 공동 작업실 | **운영(구현)** 2-A·2-B·2-C 운영 적용(문서형 작업 자동 처리, 개발·제작 작업은 세션 실행) | 2 |
-| 3 | Content Studio — 이미지·카드뉴스 | **일부 구현** 3-A 개발 완료·검수 대기(운영 DB 미적용, AI 이미지 생성 미연동) | 3 |
+| 3 | Content Studio — 이미지·카드뉴스 | **일부 구현** 3-A 제작 기반 개발·1차 검수 반영, 재검수 대기(운영 DB 미적용, AI 이미지 생성 미연동) | 3 |
 | 4 | Character Studio — 3D 캐릭터 라이브러리 | 개발 예정 | 4 |
 | 5 | Video Studio — 영상·음성·자막·편집 | 개발 예정 | 4 |
 | 6 | Content Library — 콘텐츠·결과물 | 개발 예정 (DB 준비됨) | 2 |
@@ -70,16 +70,20 @@
 
 ## Phase 3 — 제작·분석 확장
 
-### 3-A Content Studio (개발 완료 · GPT 검수 및 관리자 승인 대기) — 상세 [CONTENT_STUDIO.md](CONTENT_STUDIO.md)
+### 3-A Content Studio (제작 기반 · GPT 1차 검수 반영 · 재검수 및 관리자 승인 대기) — 상세 [CONTENT_STUDIO.md](CONTENT_STUDIO.md)
 
 - [x] 의뢰서·기획안·카피/시각 콘셉트·제작·검수·수정·승인 단계, 협업 작업 연결
 - [x] 단일 광고·변형안·다장 카드뉴스, 1:1·2:1·9:16·10:7·4:3·사용자 지정 규격, 버전 비교·복원
 - [x] 자체 SVG 렌더러로 한글 합성(AI 가 한글을 그리지 않음), PNG·JPG·SVG·JSON 내려받기, 승인 전 초안 표시
 - [x] 서버 검사(가격 원문·금지 표현·금지 사항·규격), 9개 항목 교차 검수, 승인 게이트·버전 잠금
+- [x] 서버 총점 계산·핵심 항목 90/기타 60·치명 결함·모순 합격 거부, AI+사람 시각 검수 필수, 현재 버전만 결정
+- [x] 불변 승인 매니페스트(본문·페이지 순서·자산 지문 해시), 발행 판정 실패 시 닫힘, 승인 철회, 서버 SHA-256 검증 함수, 참조 자산 삭제·교체·재생성 차단
+- [x] 채널 범위 정리(Instagram·Facebook 페이지·Threads 우선, GBP·YouTube 커뮤니티 조건부, 네이버·카카오·TikTok 제외), 4:5·1.91:1, 발행 준비 데이터(게시 없음)
 - [x] 비공개 저장소·자산 잠금·외부 전송 차단·동의 없는 민감 자산 거부
 - [x] 공급사 독립 이미지 어댑터 + 모의 공급사(실제 공급사는 비용 가드 미구현으로 차단)
 - [ ] 운영 DB 적용·main 병합·배포 — 관리자 승인 대기
-- [ ] 이미지 전용 비용 예약·실제 생성 연동, PDF 내보내기, 브랜드 글꼴 — 별도 승인
+- [ ] 다음 필수 단계(별도 승인): 이미지 전용 비용 예약 → 실제 생성 공급사 연동 → 제작·검수 자동 실행 파이프라인
+- [ ] PDF 내보내기, 브랜드 글꼴, 실제 Storage 검증(배포 후)
 
 ### 3-B Market Radar · 3-C AI Platform Hub (개발 예정)
 
@@ -91,4 +95,4 @@ Character Studio, Video Studio (외부 이미지·영상·음성 플랫폼 연�
 
 ## Phase 5~6 — 발행·광고·인텔리전스
 
-Publishing Center, Advertising Center, Intelligence Center (CRM은 비식별 집계만, 별도 개인정보 보안 검토 후)
+Publishing Center(Instagram → Facebook Pages → Threads 공식 API 순, GBP·YouTube 커뮤니티는 권한 확인 후, 네이버·카카오·TikTok 제외 — 3-A 발행 준비 데이터 사용), Advertising Center, Intelligence Center (CRM은 비식별 집계만, 별도 개인정보 보안 검토 후)

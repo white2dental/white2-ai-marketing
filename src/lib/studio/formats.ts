@@ -1,4 +1,4 @@
-import type { Channel, Deliverable, DeliveryFormat, Format, Ratio, Stage, TemplateId } from './types';
+import type { Channel, Deliverable, DeliveryFormat, Format, PublishChannel, Ratio, Stage, TemplateId } from './types';
 
 /** 규격 기본값(가로×세로 px). 사용자 지정은 320~4096 px */
 export const RATIO_PRESETS: Record<Exclude<Ratio, 'custom'>, Format> = {
@@ -7,6 +7,8 @@ export const RATIO_PRESETS: Record<Exclude<Ratio, 'custom'>, Format> = {
   '9:16': { ratio: '9:16', width: 1080, height: 1920 },
   '10:7': { ratio: '10:7', width: 1000, height: 700 },
   '4:3': { ratio: '4:3', width: 1200, height: 900 },
+  '4:5': { ratio: '4:5', width: 1080, height: 1350 },
+  '1.91:1': { ratio: '1.91:1', width: 1200, height: 628 },
 };
 
 export const RATIO_LABELS: Record<Ratio, string> = {
@@ -15,6 +17,8 @@ export const RATIO_LABELS: Record<Ratio, string> = {
   '9:16': '9:16 세로(스토리·릴스)',
   '10:7': '10:7 가로',
   '4:3': '4:3 가로',
+  '4:5': '4:5 세로(피드)',
+  '1.91:1': '1.91:1 가로(링크형)',
   custom: '사용자 지정',
 };
 
@@ -36,6 +40,10 @@ export function ratioOk(f: Format): boolean {
       return w * 7 === h * 10;
     case '4:3':
       return w * 3 === h * 4;
+    case '4:5':
+      return w * 5 === h * 4;
+    case '1.91:1':
+      return w * 100 >= h * 190 && w * 100 <= h * 192;
     case 'custom':
       return true;
     default:
@@ -50,24 +58,43 @@ export const DELIVERABLE_LABELS: Record<Deliverable, string> = { ad_image: '광�
 
 export const CHANNEL_LABELS: Record<Channel, string> = {
   instagram_feed: '인스타그램 피드',
-  instagram_story: '인스타그램 스토리·릴스',
-  kakao_channel: '카카오톡 채널',
-  naver_blog: '네이버 블로그',
-  web_banner: '웹 배너',
-  youtube_thumbnail: '유튜브 썸네일',
-  print: '인쇄물',
-  other: '기타',
+  instagram_story: '인스타그램 스토리',
+  facebook_page: '페이스북 페이지',
+  threads: 'Threads',
+  google_business_profile: 'Google 비즈니스 프로필(조건부)',
+  youtube_community: 'YouTube 커뮤니티(조건부)',
+  other: '기타(발행 연동 없음)',
+};
+
+/** 발행 우선순위: priority = 공식 API 자동 게시 우선 대상, conditional = 권한·API 승인 확인 후 검토 */
+export const CHANNEL_TIER: Record<PublishChannel, 'priority' | 'conditional'> = {
+  instagram_feed: 'priority',
+  instagram_story: 'priority',
+  facebook_page: 'priority',
+  threads: 'priority',
+  google_business_profile: 'conditional',
+  youtube_community: 'conditional',
+};
+export const PUBLISH_CHANNELS = Object.keys(CHANNEL_TIER) as PublishChannel[];
+
+/** 채널별 권장 비율 — DB private.studio_channel_ratios 와 같아야 한다(공식 사양 재확인 필요, 경고로만 사용) */
+export const CHANNEL_RATIOS: Record<PublishChannel, Exclude<Ratio, 'custom'>[]> = {
+  instagram_feed: ['1:1', '4:5', '1.91:1'],
+  instagram_story: ['9:16'],
+  facebook_page: ['1:1', '4:5', '1.91:1', '9:16'],
+  threads: ['1:1', '4:5', '9:16', '1.91:1'],
+  google_business_profile: ['1:1', '4:3'],
+  youtube_community: ['1:1'],
 };
 
 /** 채널별 권장 규격(의뢰서 기본값 제안용) */
 export const CHANNEL_DEFAULT_RATIO: Record<Channel, Exclude<Ratio, 'custom'>> = {
-  instagram_feed: '1:1',
+  instagram_feed: '4:5',
   instagram_story: '9:16',
-  kakao_channel: '10:7',
-  naver_blog: '4:3',
-  web_banner: '2:1',
-  youtube_thumbnail: '2:1',
-  print: '4:3',
+  facebook_page: '1:1',
+  threads: '4:5',
+  google_business_profile: '4:3',
+  youtube_community: '1:1',
   other: '1:1',
 };
 
@@ -82,6 +109,7 @@ export const STAGE_LABELS: Record<Stage, string> = {
   approved: '승인 완료',
   rejected: '반려',
   cancelled: '취소',
+  withdrawn: '승인 철회',
 };
 
 /** 다음 단계(화면 버튼). DB private.studio_transition_ok 와 같아야 한다(승인·반려는 결정 함수로만) */
@@ -92,7 +120,13 @@ export const NEXT_STAGE: Partial<Record<Stage, Stage>> = {
   production: 'review',
   revision: 'review',
 };
-export const PREV_STAGE: Partial<Record<Stage, Stage>> = { plan: 'brief', copy_concept: 'plan', production: 'copy_concept', review: 'revision' };
+export const PREV_STAGE: Partial<Record<Stage, Stage>> = {
+  plan: 'brief',
+  copy_concept: 'plan',
+  production: 'copy_concept',
+  review: 'revision',
+  withdrawn: 'revision',
+};
 
 export const TEMPLATE_LABELS: Record<TemplateId, string> = {
   cover: '표지(큰 제목)',
