@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DEVLOOP_CRON, fireText, runDevloopCheck, validFireUrl, verifyReviewTrigger } from '../netlify/lib/devloop/dispatcher';
-import { GitHubError, GitHubRestReader } from '../netlify/lib/devloop/github';
+import { GitHubError, GitHubRestReader, type GitHubReader } from '../netlify/lib/devloop/github';
 import { buildDevReviewPrompt, mockDevReview, runDevloopReview } from '../netlify/lib/devloop/review';
 import { detectSensitive, detectSensitiveInDiff, SENSITIVE_PATTERNS } from '../netlify/lib/devloop/sensitive';
 import type { Rpc } from '../netlify/lib/worker/engine';
@@ -26,6 +26,7 @@ describe('민감 정보 탐지', () => {
     expect(detectSensitive('w2d_' + 'f'.repeat(64))).toBe('AGENT_TOKEN');
     expect(detectSensitive('환자 900101-1234567')).toBe('RRN');
     expect(detectSensitive('010-1234-5678')).toBe('PHONE');
+    expect(detectSensitive('01012345678')).toBe('PHONE');
     expect(detectSensitive('0123456789abcdef0123456789abcdef01234567 2026-12-11')).toBeNull();
   });
   it('diff 는 추가된 줄만 검사(제거는 통과)하고 파일을 알려 준다', () => {
@@ -92,25 +93,73 @@ describe('검수 실행기', () => {
     expect(calls.map((c) => c[0])).toEqual(['svc_devloop_review_begin', 'svc_devloop_review_finish']);
     expect(calls[1][1]).toMatchObject({ p_billing: 'none', p_error_code: 'GITHUB_NOT_CONFIGURED' });
   });
-  it('diff 크기 초과는 보낸 적 없이 차단, 공급사 미설정은 예약 해제', async () => {
-    const gh = { branchHead: async () => 'b'.repeat(40), compareDiff: async () => ({ tooLarge: true as const, bytes: 5000 }) };
-    let x = fakeRpc({ svc_devloop_review_begin: begin });
-    expect((await runDevloopReview({ rpc: x.rpc, github: gh, providerFor: () => null }, T, R)).outcome).toBe('blocked');
-    const gh2 = { branchHead: async () => 'b'.repeat(40), compareDiff: async () => ({ diff: '+++ b/a\n+x\n', bytes: 10 }) };
-    x = fakeRpc({ svc_devloop_review_begin: begin, svc_devloop_review_reserve: { ok: true, model: 'm', platform: 'openai' } });
-    await runDevloopReview({ rpc: x.rpc, github: gh2, providerFor: () => null }, T, R);
+  const H = 'b'.repeat(40);
+  const MB = 'c'.repeat(40);
+  const okGh = (over: Partial<GitHubReader> = {}): GitHubReader => ({
+    branchHead: async () => H,
+    pullRequest: async () => ({ state: 'open', headSha: H, headRef: begin.branch, headRepo: 'o/r', baseRef: 'main', baseRepo: 'o/r' }),
+    compareInfo: async () => ({ mergeBase: MB, status: 'ahead', aheadBy: 2, behindBy: 1 }),
+    compareDiff: async () => ({ diff: '--- a/a\n+++ b/a\n+x\n', bytes: 20 }),
+    ciRuns: async () => [],
+    ...over,
+  });
+  const live = { ...begin, pr_url: 'https://github.com/o/r/pull/3', base_branch: 'main' };
+  it('검수 범위는 제출 base 가 아니라 서버가 확인한 merge-base', async () => {
+    const seen: string[] = [];
+    const x = fakeRpc({ svc_devloop_review_begin: { ...live, mode: 'mock' } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ compareDiff: async (_r, base) => { seen.push(base); return { diff: '+++ b/a\n+x\n', bytes: 10 }; } }),
+                             providerFor: () => null }, T, R);
+    expect(seen).toEqual([MB]);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_review_base_sha: MB, p_outcome: 'passed' });
+    expect((x.calls.at(-1)![1].p_evidence as { range: { submitted_base_matches: boolean } }).range.submitted_base_matches).toBe(false);
+  });
+  it('PR 없음·불일치는 재작업, PR head 불일치는 stale', async () => {
+    let x = fakeRpc({ svc_devloop_review_begin: live });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ pullRequest: async () => null }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'failed', p_error_code: 'PR_NOT_FOUND' });
+    x = fakeRpc({ svc_devloop_review_begin: live });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ pullRequest: async () => ({ state: 'open', headSha: H, headRef: 'other', headRepo: 'o/r', baseRef: 'main', baseRepo: 'o/r' }) }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'failed', p_error_code: 'PR_MISMATCH' });
+    x = fakeRpc({ svc_devloop_review_begin: live });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ pullRequest: async () => ({ state: 'open', headSha: 'd'.repeat(40), headRef: begin.branch, headRepo: 'o/r', baseRef: 'main', baseRepo: 'o/r' }) }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'stale', p_error_code: 'PR_HEAD_MISMATCH' });
+  });
+  it('diff 크기 초과는 차단, 공급사 미설정은 예약 해제, CI 대기는 연기·실패는 재작업', async () => {
+    let x = fakeRpc({ svc_devloop_review_begin: live });
+    expect((await runDevloopReview({ rpc: x.rpc, github: okGh({ compareDiff: async () => ({ tooLarge: true as const, bytes: 5000 }) }), providerFor: () => null }, T, R)).outcome).toBe('blocked');
+    x = fakeRpc({ svc_devloop_review_begin: live, svc_devloop_review_reserve: { ok: true, model: 'm', platform: 'openai' } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh(), providerFor: () => null }, T, R);
     expect(x.calls.map((c) => c[0])).not.toContain('svc_devloop_review_dispatch');
     expect(x.calls.at(-1)![1]).toMatchObject({ p_billing: 'released', p_error_code: 'PROVIDER_NOT_CONFIGURED' });
+    x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [{ name: 'devloop-ci', status: 'in_progress', conclusion: null, headSha: H }] }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'deferred', p_error_code: 'CI_PENDING' });
+    x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [{ name: 'devloop-ci', status: 'completed', conclusion: 'failure', headSha: H }] }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'failed', p_error_code: 'CI_FAILED' });
+  });
+  it('외부로 보낼 전체 내용(지시·삭제 줄)에 민감 정보가 있으면 보내지 않고 보류', async () => {
+    const key = 'sk-' + 'proj-' + 'q'.repeat(30);
+    let x = fakeRpc({ svc_devloop_review_begin: { ...live, instruction: `키 ${key} 를 교체` } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh(), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'blocked', p_error_code: 'SENSITIVE_IN_CONTEXT_OPENAI_KEY' });
+    x = fakeRpc({ svc_devloop_review_begin: live });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ compareDiff: async () => ({ diff: `--- a/e\n+++ b/e\n-K=${key}\n+K=\n`, bytes: 60 }) }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'blocked', p_error_code: 'SENSITIVE_IN_CONTEXT_OPENAI_KEY' });
+    expect(x.calls.map((c) => c[0])).not.toContain('svc_devloop_review_reserve');
   });
   it('GitHub 오류는 호출 전이면 과금 없음으로 닫는다', async () => {
-    const gh = { branchHead: async () => { throw new GitHubError('GITHUB_HTTP_502', 502); }, compareDiff: async () => ({ diff: '', bytes: 0 }) };
     const { rpc, calls } = fakeRpc({ svc_devloop_review_begin: begin });
-    await runDevloopReview({ rpc, github: gh, providerFor: () => null }, T, R);
+    await runDevloopReview({ rpc, github: okGh({ branchHead: async () => { throw new GitHubError('GITHUB_HTTP_502', 502); } }), providerFor: () => null }, T, R);
     expect(calls.at(-1)![1]).toMatchObject({ p_outcome: 'error', p_billing: 'none', p_error_code: 'GITHUB_HTTP_502' });
   });
-  it('프롬프트는 지시·diff 를 데이터로 표시하고 모의 규칙은 첫 시도만 불합격', () => {
-    const p = buildDevReviewPrompt(begin, '+const a = 1;');
+  it('프롬프트는 지시·최근 지시·diff 를 데이터로 표시하고 범위·테스트 증거를 밝힌다, 모의 규칙은 첫 시도만 불합격', () => {
+    const p = buildDevReviewPrompt({ ...begin, recent_instructions: [{ at: 't', from: 'gpt-main', type: 'instruction', body: '최신 지시' }] },
+                                   '+const a = 1;', { base: MB, behindBy: 1, tests: 'self_reported' });
     expect(p).toContain('## 지시 (데이터)');
+    expect(p).toContain('gpt-main (instruction): 최신 지시');
+    expect(p).toContain(`merge-base ${MB}`);
+    expect(p).toContain('테스트 증거: self_reported');
     expect(p).toContain('```diff\n+const a = 1;\n```');
     expect(mockDevReview({ ...begin, mock_review: 'fail_once', attempt_no: 1 }).passed).toBe(false);
     expect(mockDevReview({ ...begin, mock_review: 'fail_once', attempt_no: 2 }).passed).toBe(true);

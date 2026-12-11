@@ -19,7 +19,7 @@ const DISPATCH_LABELS: Record<string, string> = {
 };
 const REVIEW_LABELS: Record<string, string> = {
   started: '검수 시작', reserved: '예산 예약', dispatched: '검수 호출 중', passed: '통과', failed: '불합격(재작업)',
-  stale: '커밋 변경(보류)', blocked: '차단(보류)', error: '오류', cancelled: '작업 변경',
+  stale: '커밋 변경(보류)', blocked: '차단(보류)', error: '오류', cancelled: '작업 변경', superseded: '새 지시로 재검수', deferred: 'CI 대기',
 };
 const tone = (s: string) => (['passed', 'done', 'claimed'].includes(s) ? 'good' : ['failed', 'stale', 'blocked', 'error', 'expired'].includes(s) ? 'warning' : 'neutral');
 

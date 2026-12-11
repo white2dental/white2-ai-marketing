@@ -32,12 +32,13 @@ drop function if exists public.svc_devloop_fired(uuid, boolean, integer, text, t
 drop function if exists public.svc_devloop_review_begin(uuid, uuid);
 drop function if exists public.svc_devloop_review_reserve(uuid, integer);
 drop function if exists public.svc_devloop_review_dispatch(uuid);
-drop function if exists public.svc_devloop_review_finish(uuid, text, numeric, text, jsonb, text, integer, integer, text, text, integer, text);
+drop function if exists public.svc_devloop_review_finish(uuid, text, numeric, text, jsonb, text, integer, integer, text, text, integer, text, text, jsonb);
 drop function if exists private.devloop_get_status();
 drop function if exists private.devloop_update(jsonb, text);
 drop function if exists private.devloop_issue_token(text, integer);
 drop function if exists private.devloop_revoke_token(uuid, text);
 drop function if exists private.devloop_review_errors(uuid, uuid);
+drop function if exists private.devloop_instruction_snapshot(uuid);
 drop function if exists private.devloop_output_error(public.work_tasks, jsonb);
 drop function if exists private.devloop_hold(uuid, text, public.task_status);
 drop function if exists private.devloop_eligible(public.work_tasks);

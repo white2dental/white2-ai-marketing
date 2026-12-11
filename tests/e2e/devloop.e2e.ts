@@ -41,6 +41,10 @@ const asUser = (uid: string, q: string) =>
 
 // ---- 임시 git 저장소 + 가짜 GitHub 읽기(실제 git 명령으로 브랜치 머리·diff 계산) -----------------------------
 let repoDir = '';
+const prs = new Map<number, string>();
+let prSeq = 100;
+const ci = new Map<string, 'pending' | 'success' | 'failure' | 'none'>();
+let ciDefault: 'pending' | 'success' | 'failure' | 'none' = 'success';
 const git = (...args: string[]) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 const githubCalls: string[] = [];
 const github: GitHubReader = {
@@ -53,6 +57,24 @@ const github: GitHubReader = {
       return null;
     }
   },
+  async compareInfo(repo, baseBranch, head) {
+    expect(repo).toBe(REPO);
+    githubCalls.push(`compare ${baseBranch}...${head.slice(0, 7)}`);
+    const mergeBase = git('merge-base', `refs/heads/${baseBranch}`, head);
+    const aheadBy = Number(git('rev-list', '--count', `${mergeBase}..${head}`));
+    const behindBy = Number(git('rev-list', '--count', `${mergeBase}..refs/heads/${baseBranch}`));
+    return { mergeBase, aheadBy, behindBy, status: aheadBy === 0 ? (behindBy ? 'behind' : 'identical') : behindBy ? 'diverged' : 'ahead' };
+  },
+  async pullRequest(repo, num) {
+    const branch = prs.get(num);
+    if (!branch) return null;
+    return { state: 'open', headSha: git('rev-parse', `refs/heads/${branch}`), headRef: branch, headRepo: repo, baseRef: 'main', baseRepo: repo };
+  },
+  async ciRuns(_repo, headSha) {
+    const st = ci.get(headSha) ?? ciDefault;
+    return st === 'none' ? [] : [{ name: 'devloop-ci', status: st === 'pending' ? 'in_progress' : 'completed',
+                                    conclusion: st === 'pending' ? null : st, headSha }];
+  },
   async compareDiff(repo, base, head, maxBytes) {
     expect(repo).toBe(REPO);
     githubCalls.push(`diff ${base.slice(0, 7)}...${head.slice(0, 7)}`);
@@ -64,7 +86,7 @@ const github: GitHubReader = {
 
 // ---- 가짜 Claude Code 클라우드 세션 (예약 작업 프롬프트 docs/devloop/ROUTINE_PROMPT.md 의 절차를 그대로 수행) -------
 let devToken = '';
-type Behavior = 'normal' | 'leak_secret_first' | 'push_after_submit' | 'tests_fail';
+type Behavior = 'normal' | 'leak_secret_first' | 'push_after_submit' | 'tests_fail' | 'forge_base' | 'remove_main_secret';
 let behavior: Behavior = 'normal';
 const sessions: Array<{ task: string; attempt: number; outcome: string }> = [];
 const bridge = async (action: string, args: Record<string, unknown>) =>
@@ -78,7 +100,8 @@ async function cloudSession(text: string): Promise<void> {
   const pre = await bridge('preflight', { task_id: taskId });
   if (!pre.ok) throw new Error(`preflight: ${JSON.stringify(pre)}`);
   if ((pre.result!.devloop as { block_reason: string | null }).block_reason) return;
-  const claim = await bridge('claim', { task_id: taskId, session: 'e2e' });
+  const dispatchId = m[2];
+  const claim = await bridge('claim', { task_id: taskId, dispatch_id: dispatchId, session: 'e2e' });
   if (!claim.ok) {
     sessions.push({ task: taskId, attempt: 0, outcome: `claim:${claim.message}` });
     return;
@@ -92,21 +115,35 @@ async function cloudSession(text: string): Promise<void> {
   const exists = (() => { try { git('rev-parse', '--verify', `refs/heads/${branch}`); return true; } catch { return false; } })();
   git('checkout', '-q', exists ? branch : '-b', ...(exists ? [] : [branch, 'main']));
   const leak = behavior === 'leak_secret_first' && attempt === 1;
+  if (behavior === 'forge_base' && attempt === 1) {
+    // 숨기려는 변경을 먼저 커밋하고, 그 커밋을 base 로 제출 → 서버가 merge-base 로 전체를 검수해야 한다
+    writeFileSync(join(repoDir, 'hidden.ts'), 'export const hidden = true;\n');
+    git('add', '.');
+    git('-c', 'user.email=claude@e2e', '-c', 'user.name=claude', 'commit', '-q', '-m', 'hidden');
+  }
+  if (behavior === 'remove_main_secret') {
+    execFileSync('git', ['-C', repoDir, 'rm', '-q', 'legacy.env'], { stdio: 'ignore' });
+  }
   writeFileSync(join(repoDir, 'feature.ts'),
     `// 시도 ${attempt}\nexport const feature = ${attempt};\n` +
     (leak ? `const key = '${'sk-' + 'proj-' + 'x'.repeat(30)}';\n` : '') +
     (reviews ? `// 반영한 검수 의견: ${reviews.replace(/\n/g, ' ').slice(0, 120)}\n` : ''));
   git('add', '.');
   git('-c', 'user.email=claude@e2e', '-c', 'user.name=claude', 'commit', '-q', '-m', `devloop 시도 ${attempt}`);
-  await bridge('progress', { run_id: runId, progress: 60, note: '구현·테스트 완료' });
+  await bridge('progress', { run_id: runId, dispatch_id: dispatchId, progress: 60, note: '구현·테스트 완료' });
   const tests = behavior === 'tests_fail' ? { check: 'fail', build: 'pass', db: 'not_needed' } : { check: 'pass', build: 'pass', db: 'not_needed' };
+  let prNum = [...prs.entries()].find(([, b]) => b === branch)?.[0];
+  if (!prNum) {
+    prNum = ++prSeq;
+    prs.set(prNum, branch);
+  }
+  const base = behavior === 'forge_base' && attempt === 1 ? git('rev-parse', 'HEAD~1') : git('merge-base', 'main', 'HEAD');
   const sub = await bridge('submit', {
-    run_id: runId, summary: `시도 ${attempt}: feature.ts 갱신`, output: { files: ['feature.ts'] },
-    devloop: { branch, base_sha: git('merge-base', 'main', 'HEAD'), head_sha: git('rev-parse', 'HEAD'),
-               pr_url: `https://github.com/${REPO}/pull/7`, tests },
+    run_id: runId, dispatch_id: dispatchId, summary: `시도 ${attempt}: feature.ts 갱신`, output: { files: ['feature.ts'] },
+    devloop: { branch, base_sha: base, head_sha: git('rev-parse', 'HEAD'), pr_url: `https://github.com/${REPO}/pull/${prNum}`, tests },
   });
   if (!sub.ok) {
-    await bridge('fail', { run_id: runId, error_code: 'TESTS_FAILED', error_message: String(sub.message), retryable: true });
+    await bridge('fail', { run_id: runId, dispatch_id: dispatchId, error_code: 'TESTS_FAILED', error_message: String(sub.message), retryable: true });
     sessions.push({ task: taskId, attempt, outcome: `fail:${sub.message}` });
     git('checkout', '-q', 'main');
     return;
@@ -223,9 +260,10 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
 
   beforeEach(() => {
     behavior = 'normal';
+    ciDefault = 'success';
     fireStatus = 200;
     fireUrl = FIRE_URL;
-    devloopCfg('{"emergency_stop":false,"review_mode":"mock"}');
+    devloopCfg('{"emergency_stop":false,"review_mode":"mock","ci_required":false}');
   });
 
   afterAll(() => {
@@ -335,6 +373,51 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
       expect(r.outcome).toBe('skipped');
     }
     expect(openai.calls).toBe(2);
+  });
+
+  it('제출 base 를 조작해도 서버가 merge-base 부터 전체 변경을 검수한다(실제 검수, 가짜 GPT)', async () => {
+    devloopCfg('{"review_mode":"live"}');
+    behavior = 'forge_base';
+    openai.verdicts = [{ score: 95, passed: true }];
+    openai.prompts = [];
+    const before = openai.calls;
+    const id = await gptCreatesDevTask(false);
+    expect(await runUntil(id, (s) => s === 'awaiting_approval')).toBeGreaterThan(0);
+    expect(openai.calls - before).toBe(1);
+    expect(openai.prompts[0]).toContain('+export const hidden = true;');
+    const ev = JSON.parse(one(`select evidence::text from public.devloop_reviews where task_id = '${id}'`)) as
+      { range: { submitted_base_matches: boolean; merge_base: string }; tests: string; pr: { number: number } };
+    expect(ev.range.submitted_base_matches).toBe(false);
+    expect(ev.range.merge_base).toBe(git('rev-parse', 'refs/heads/main'));
+    expect(ev.tests).toBe('self_reported');
+    expect(one(`select comment like '%테스트 self_reported%' from public.quality_reviews where task_id = '${id}'`)).toBe('t');
+  });
+
+  it('삭제되는 줄의 비밀도 외부로 보내지 않고 보류한다', async () => {
+    writeFileSync(join(repoDir, 'legacy.env'), `KEY=${'sk-' + 'proj-' + 'z'.repeat(30)}\n`);
+    git('add', '.');
+    git('-c', 'user.email=a@e2e', '-c', 'user.name=a', 'commit', '-q', '-m', 'legacy');
+    devloopCfg('{"review_mode":"live"}');
+    behavior = 'remove_main_secret';
+    const before = openai.calls;
+    const id = await gptCreatesDevTask(false);
+    expect(await runUntil(id, (s) => s === 'on_hold')).toBeGreaterThan(0);
+    expect(one(`select status || ':' || error_code from public.devloop_reviews where task_id = '${id}'`)).toBe('blocked:SENSITIVE_IN_CONTEXT_OPENAI_KEY');
+    expect(openai.calls).toBe(before);
+    closeOpen();
+  });
+
+  it('CI 필수: 같은 SHA 의 devloop-ci 대기 → 연기, 성공 → 검수 진행', async () => {
+    devloopCfg('{"ci_required":true}');
+    ciDefault = 'pending';
+    const id = await gptCreatesDevTask(true);
+    await runUntil(id, (s) => s === 'review');
+    await tick();
+    expect(one(`select string_agg(status, ',' order by created_at) from public.devloop_reviews where task_id = '${id}'`)).toBe('deferred');
+    ciDefault = 'success';
+    one(`update public.devloop_reviews set finished_at = now() - interval '6 minutes' where task_id = '${id}'`);
+    expect(await runUntil(id, (s) => s === 'awaiting_approval')).toBeGreaterThan(0);
+    expect(one(`select evidence ->> 'tests' from public.devloop_reviews where task_id = '${id}' and status = 'passed'`)).toBe('ci_passed');
   });
 
   it('감사 기록: 발사·점유·제출·검수 단계가 모두 남는다', () => {

@@ -32,7 +32,8 @@ select check_name, pass from (values
   ('private 헬퍼 외부 실행 불가',
     not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'private' and p.proname in ('devloop_cfg', 'devloop_block_reason', 'devloop_sensitive', 'devloop_eligible', 'devloop_hold',
-                                                    'devloop_output_error', 'devloop_review_errors', 'devloop_validate_settings')
+                                                    'devloop_output_error', 'devloop_review_errors', 'devloop_instruction_snapshot',
+                                                    'devloop_validate_settings')
         and (has_function_privilege('authenticated', p.oid, 'execute') or has_function_privilege('service_role', p.oid, 'execute')))),
   ('텍스트 워커의 development 제외 유지',
     not private.auto_worker_task_type_ok('development')),

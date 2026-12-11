@@ -1,6 +1,6 @@
 # DEV_AUTOMATION — GPT·Claude Code 개발 협업 자동화 (dev loop)
 
-> 상태(2026-12-11): **개발 브랜치 구현·로컬 검증 완료 · 운영 미적용**(작업 893067f3). 마이그레이션 `20261212000100_dev_loop.sql`,
+> 상태(2026-12-11): **개발 브랜치 구현·로컬 검증 완료 · GPT 1차 검수(72점) 지적 5건 반영 · 운영 미적용**(작업 893067f3). 마이그레이션 `20261212000100_dev_loop.sql`,
 > Netlify 함수 3개, 관리자 화면 패널. 운영 DB 적용·main 병합·배포·실행기 연결·실제 검수 호출은 GPT 검수 + 관리자 승인 후.
 
 ## 1. 목적
@@ -51,15 +51,21 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 | 격리 실행 환경·브랜치 | Anthropic 클라우드 세션(실행마다 새 VM·새 복제). 제출은 `claude/devloop-<작업8자리>[-설명]` 브랜치만 서버가 허용. main 보호 규칙은 관리자 1회 설정(7절) |
 | 저장소·명령·네트워크 제한 | 예약 작업에 저장소 1개·커넥터 0개. 전용 환경 네트워크 Limited(패키지 관리자 + 운영 사이트 도메인). 브리지 허용 동작 7개, 토큰당 분당 30회 |
 | 모델에게 서비스 키·운영 키 비노출 | 실행기는 `w2d_` 토큰만 필요하고 그마저 네트워크 비밀(프록시 주입). Supabase·Netlify·OpenAI 키는 서버 함수에만 |
-| 비밀·환자 데이터 차단 | 결과·메시지·진행 메모(DB), diff 추가 줄(서버) 검사: API 키·JWT·토큰·개인키·DB URL·주민등록번호·휴대전화. diff 에 있으면 GPT 로 보내지 않고 0점 불합격 → 자동 재작업 |
+| 비밀·환자 데이터 차단 | ① **입력 경계**: 작업 제목·입력에 민감 형식이 있으면 실행기로 보내지 않고 보류(환자 데이터는 작업 입력·저장소에 허용하지 않음, AGENTS.md 2절 4번). ② 결과·메시지·진행 메모(DB) 검사. ③ **외부 전송 전체 검사**: GPT 로 보낼 내용 전부(시스템 지시·제목·지시·최근 지시·요약·diff 의 추가·삭제·문맥 줄·파일 경로)를 검사 — 추가된 줄이면 0점 불합격(자동 재작업), 그 밖이면 보내지 않고 보류. 형식: API 키·JWT·토큰·개인키·DB URL·주민등록번호·휴대전화(하이픈·공백 없는 형식 포함) |
+| 정규식 탐지의 한계 | 이름+진료 내용처럼 형식 없는 개인정보는 탐지할 수 없다 → 1차 방어는 "환자 데이터를 작업·저장소에 넣지 않는다"는 운영 경계, 탐지는 보조 |
+| 이미 push 된 비밀 | 제거 커밋만으로는 유출이 해소되지 않는다(Git 기록·PR 에 남음). 탐지되면 작업은 재작업/보류되고, 관리자가 해당 키를 **즉시 폐기·교체**한 뒤(예: OpenAI·Supabase·GitHub 콘솔) 보류를 해제한다. 실행기는 값을 메시지에 다시 쓰지 않고 위치만 알린다 |
 | 변경 승인 기준 | 서버가 판정: 통과 기준 점수(기본 90) 미만은 통과 요청이어도 불합격. 통과해도 기존 관리자 승인 대기 |
 | 실행별 비용·시간 상한 | 검수: 입력·출력 토큰 상한 → 기존 예산 원장의 호출당·작업당·일·월·플랫폼 한도. 개발: 점유 임대 60분(진행 보고로 연장), 점유 시한 20분, 시도당 발사 2회, 시간당 발사 6회 |
-| lock/lease/fence/멱등 | 작업당 진행 중 발사 1개·검수 1개(유일 인덱스), 발사 기록이 있어야 점유, 결과(run)당 검수 1건, 검수 기록 직전 작업 상태·SHA·run 재확인(fence), 트리거 재전송은 무시 |
-| stale SHA | 검수 전·검수 후 브랜치 머리 재확인. 다르면 검수하지 않고 보류 |
+| lock/lease/fence/멱등 | 작업당 진행 중 발사 1개·검수 1개(유일 인덱스). **점유는 발사 본문의 dispatch_id 와 정확히 일치**하는 이 작업·현재 시도·점유 시한(20분) 이내의 fired 발사만 → 늦게 도착한 이전 세션은 새 발사를 점유할 수 없음. progress·submit·fail 은 채널 `devloop` 실행 + 그 실행과 결합된 claimed 발사 + 같은 dispatch_id 일 때만(다른 채널로 점유한 실행·이전 세션 거부). 결과(run)당 검수 1건, 검수 기록 직전 작업 상태·SHA·run 재확인, 트리거 재전송은 무시 |
+| 검수 범위 신뢰 | 실행기가 보낸 base 는 기록만. 서버가 GitHub 에서 **기준 브랜치(main)와 head 의 merge-base** 를 직접 확인해 merge-base...head 전체를 검수(중간 커밋을 base 로 제출해도 누락 없음). **PR 필수**: 열림·head SHA·head 브랜치·head 저장소·base 브랜치·base 저장소 일치 확인(불일치 재작업, head 불일치 stale). main 이 그 뒤 진행된 경우(behind)는 허용하고 진행 커밋 수를 검수 입력·근거에 기록 — 병합 시 충돌·재검증은 기존 관리자 병합 절차 |
+| 테스트 증거 | 기본은 **자기보고**로 표시(검수 의견·근거에 `self_reported`). `ci_required=true` 면 같은 SHA 의 GitHub Actions `devloop-ci`(검사·빌드·DB 테스트) 성공이 있어야 검수 진행: 대기 → deferred(5분 간격, 60분 넘으면 보류), 실패 → 재작업. 관리자 승인 전 강제 검증은 이 설정으로 켠다 |
+| 검수 입력 스냅샷 | 작업 지시 + 최근 지시·피드백(실행기·시스템 제외, 최신 8개, 최신 우선)을 검수 시작 시 고정(해시 기록). 검수 중 새 지시·피드백이 오면 판정하지 않고 `superseded` → 최신 스냅샷으로 다시 검수(오류로 세지 않음) |
+| stale SHA | 검수 전·검수 후(모의 검수 포함) 브랜치 머리 재확인. 다르면 판정하지 않고 보류 |
 | 재검수 상한·무한 루프 방지 | 기존 `max_attempts=3`(재작업 2회) → 소진 시 on_hold. 검수 오류 2회 → 보류. 발사 실패·미점유 소진 → 보류 |
 | 장애 시 fail closed | 호출 후 결과 불명 → 과금 불확실로 정산·판정 안 함·보류. 30분 넘은 검수 → REVIEW_LOST 보류. 연결 미설정이면 poll 도 하지 않음 |
 | 감사 | `audit_logs`(devloop.dispatch·fired·submit·review_begin·review_finish·hold·settings·token), `devloop_requests`, 기존 `task_messages`·`quality_reviews` |
-| 취소·비상 정지 | 기존 작업 취소·보류 그대로. 비상 정지 2종(개발 자동화 + 기존 워커) 중 하나라도 켜지면 발사·점유·검수·검수 호출 거부. 끄기·정지는 admin, 켜기는 owner |
+| 취소·비상 정지 | 기존 작업 취소·보류 그대로. 비상 정지 2종(개발 자동화 + 기존 워커) 중 하나라도 켜지거나 꺼짐·비운영 배포면 **점검(poll)은 어떤 쓰기도 하지 않는다**(회수·임대 만료·보류 포함, 지문 테스트로 확인). 정지 중 남은 fired 발사는 점유 시한 검사로 점유 불가, 미종료 검수는 재개 후 회수. 정지 중에도 이미 보낸 검수 호출의 정산·결과 기록은 허용. 점유·검수 시작·검수 호출은 거부. 끄기·정지는 admin, 켜기는 owner |
+| 모의/실제 표시 | 모의 검수 판정은 검수 기록에 "모의 검수 — 실제 AI 검수 아님" 으로 표시, 실제 검수는 "개발 자동화 GPT 검수" |
 | 모의/실제 경계 | 모의 검수 = 테스트 작업만, 실제 검수 = 운영 작업만(서로 처리 불가) |
 | 시작 점검·최근 지시 우선 | 실행기 `preflight` 가 작업·최근 지시(최신순)·이전 검수·시스템 상태를 반환. 프롬프트가 HANDOFF·AGENTS 를 먼저 읽게 함. 원칙은 AGENTS.md 7절에 영속 반영 |
 
@@ -69,27 +75,28 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 - 검수(GPT): 호출 1회당 `입력 토큰 × 입력 단가 + 출력 상한 × 출력 단가` 를 예약 → 실제 사용량으로 정산. 모델·단가는 기존 자동 실행 관리 화면의 gpt-main 모델 설정. 예: 입력 3,000 + 출력 200 토큰, 단가 1/5 USD·환율 1500 → 6원(E2E 실측값과 같은 계산).
 - GitHub 읽기·Netlify 함수: 기존 플랜 범위.
 
-## 6. 관리자 1회 연결 (운영 적용 승인 후, 한 번에)
+## 6. 관리자 1회 연결 (운영 적용 승인 후, 한 번에 — 1~7 연결, 8 시험)
 
 1. **DB**: Supabase SQL Editor(https://supabase.com/dashboard/project/tcsmdynzmkzfqujxnhgr/sql/new)에서 `20261212000100_dev_loop.sql` 1회 실행 → `supabase/snippets/check_dev_loop.sql` 12행 모두 true.
 2. **배포**: 기존 절차(자동 게시 잠금 유지 → main 병합 → 수동 게시).
-3. **GitHub 읽기 토큰**: https://github.com/settings/personal-access-tokens/new → 저장소 `white2dental/white2-ai-marketing` 만, 권한 Contents: Read · Metadata: Read → Netlify 사이트 Site configuration → Environment variables 에 `DEVLOOP_GITHUB_TOKEN`(Functions 범위, 비밀).
+3. **GitHub 읽기 토큰**: https://github.com/settings/personal-access-tokens/new → 저장소 `white2dental/white2-ai-marketing` 만, 권한 Contents: Read · Metadata: Read · Pull requests: Read · Actions: Read(CI 결과 확인) → Netlify 사이트 Site configuration → Environment variables 에 `DEVLOOP_GITHUB_TOKEN`(Functions 범위, 비밀).
 4. **main 보호**: https://github.com/white2dental/white2-ai-marketing/settings/rules 에서 main 대상 규칙(PR 필수, 강제 push 금지). 예약 작업은 관리자 GitHub 계정으로 push 하므로 우회 허용 목록이 없어야 실제로 막힌다.
 5. **실행기 토큰**: 관리자 화면 → 자동 실행 관리 → 개발 협업 자동화 → "실행기 토큰 발급"(owner, 1회 표시).
 6. **클라우드 환경**: https://claude.ai/code → 환경 선택 → New environment `w2-devloop` → Network access Limited + Allow package managers + Allowed domains `white2-ai-marketing.netlify.app` → Network secrets → Add secret: 호스트 `white2-ai-marketing.netlify.app`, 헤더 Authorization, 접두 Bearer, 값 = 5번 토큰.
 7. **예약 작업**: https://claude.ai/code/routines → 새 예약 작업 — 저장소 `white2dental/white2-ai-marketing`, 환경 `w2-devloop`, **커넥터 모두 제거**, 프롬프트 = `docs/devloop/ROUTINE_PROMPT.md` 의 본문, 트리거 API → Generate token → Fire URL·토큰을 Netlify 환경변수 `DEVLOOP_ROUTINE_FIRE_URL`·`DEVLOOP_ROUTINE_TOKEN` 에 저장(비밀). Team/Enterprise 면 조직 설정의 Scheduled tasks 토글 필요.
-8. **시험 → 운영**: 관리자 화면에서 켜기(모의 검수) → GPT 가 테스트 개발 작업 1건 등록(`is_test`, `devloop:true`, `mock_review:"fail_once"`) → 자동 재작업 후 승인 대기까지 확인 → 실제 검수 전환(owner).
+8. **시험 → 운영**(CI 를 강제하려면 main 병합 후 PR 에서 `devloop-ci` 가 도는 것을 확인하고 `ci_required` 를 켠다 — GitHub Actions 실행 시간 사용): 관리자 화면에서 켜기(모의 검수) → GPT 가 테스트 개발 작업 1건 등록(`is_test`, `devloop:true`, `mock_review:"fail_once"`) → 자동 재작업 후 승인 대기까지 확인 → 실제 검수 전환(owner).
 
-## 7. 검증 (로컬, 2026-12-11)
+## 7. 검증 (로컬, 2026-12-11 — 1차 검수 반영 후 재실행)
 
 | 범위 | 결과 |
 |---|---|
-| DB `supabase/tests/devloop_test.sql` | 통과 — 권한 구조, 기본값, 텍스트 워커 경계 유지, 민감 정보 탐지(오탐 없음), 설정 권한·검증, 토큰 2개 상한·폐기, 꺼짐/정지/비운영 무발사, 모의=테스트 작업만, 브리지 토큰·동작·대상·미발사 점유 거부, 단일 점유, 제출 검증(브랜치·SHA·테스트·PR 주소·비밀), 불합격→재배정, 서버 통과 기준, 3회차 통과→승인 대기, stale 보류, 미점유 회수·발사 소진 보류, 실제 검수 원장 공유·입력 상한·과금 불확실 보류·관리자 해제 후 재검수·reserve↔dispatch 사이 비상 정지·정산(33.75원), 감사 기록 |
-| 기존 DB 테스트 5종 | 통과(rls_test 설정 수 13→14만 갱신) |
-| 단위 `tests/devloop.test.ts` + 기존 | 207 통과 — SQL↔TS 민감 정보 목록 일치, cron 리터럴, 발사 주소 형식, 미설정 시 무호출, 서명 검증, 검수 실행기 실패 경로 |
-| E2E `tests/e2e/devloop.e2e.ts` + 기존 | 51 통과 — 실제 로컬 git 저장소로 GPT 등록→발사→세션 개발·커밋→독립 검수 불합격→자동 재작업→통과→승인 대기(**사람 개입 0회**), 비밀키 커밋 자동 반려, 테스트 실패 제출 거부→시도 소진, 제출 뒤 push 보류, 비상 정지·발사 실패 보류, 실제 검수(가짜 GPT) 같은 SHA·비용 12원 정산·재전송 무시 |
-| Netlify 오프라인 빌드 manifest | devloop-scheduler 예약 등록·경로 없음, devloop-review-run background·POST·rate limit, devloop-api POST·rate limit |
-| 롤백 | `supabase/rollback/20261212000100_dev_loop_rollback.sql` — 적용→전체 테스트→롤백 후 적용 전 지문 8종(함수·정책·열·트리거·제약·인덱스·테이블 권한·설정 키) 일치, 감사 기록 보존, 재적용 가능 |
+| DB `supabase/tests/devloop_test.sql` | 통과 — 권한·기본값·텍스트 워커 경계, 민감 정보(하이픈 없는 전화·주민번호 포함, 오탐 없음), 설정 권한, 토큰, 꺼짐/정지/비운영 무발사, **dispatch_id 없는/다른 작업/늦은 이전 세션 점유 거부**, **dispatch 결합 없는 제출 거부·다른 채널 실행 제출 거부**, PR 필수, 서버 base 없는 판정 거부, 재작업·통과 기준, stale, 회수, live 원장·과금 불확실·정지·정산, **비운영·정지 점검 무쓰기(지문 동일)**, **민감 작업 입력 보류**, **새 지시 → superseded 재검수(최신 지시 우선 스냅샷)**, **CI 대기 deferred·쿨다운·60분 보류**, 감사 |
+| 기존 DB 테스트 5종 | 통과 |
+| 단위(전체 210) | 통과 — 서버 merge-base 범위, PR 없음/불일치/ head 불일치, CI 대기·실패, 외부 전송 전체(지시·삭제 줄) 민감 정보 보류, 프롬프트 표시 |
+| E2E(전체 54, devloop 11) | 통과 — 사람 개입 0회 전체 루프, 비밀키 커밋 반려, 테스트 실패, stale, 정지·발사 실패, 실제 검수 정산, **base 조작해도 숨긴 커밋까지 검수**, **삭제 줄 비밀 → 외부 미전송 보류**, **CI 필수: 대기 → 연기 → 성공 후 통과** |
+| Netlify 오프라인 빌드 manifest · `npm run check`/`build` | 통과 |
+| 롤백 | 적용→전체 테스트→롤백 후 적용 전 지문 8종 일치, 재적용 가능 |
+| CI 워크플로 `.github/workflows/devloop-ci.yml` | 문법만 확인. PR 이벤트에서만 실행되므로 이번 push 로는 실행되지 않음(실제 실행은 병합 후 첫 devloop PR 에서 확인) |
 
 ## 8. 미검증·잔여 위험
 
@@ -99,6 +106,8 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 - 발사 응답 시간 초과 시 세션이 실제로 시작됐을 수 있음 → 그 세션의 점유는 발사 기록이 없어 거부되고 종료(이중 실행 없음, 사용량 1회 낭비 가능).
 - 실행기는 프롬프트로 금지 사항을 지시받는다. 서버는 브랜치·SHA·테스트 증거·민감 정보만 강제하므로, 운영 경계 위반 여부는 GPT 검수와 관리자 승인이 최종 확인한다.
 - 구독 사용량 한도는 서버가 미리 알 수 없다(초과 시 발사 실패 → 보류).
+- GitHub Actions 러너에서 `sudo -u postgres ./scripts/test-db.sh` 가 체크아웃 경로를 읽을 수 있는지는 첫 실행에서 확인(실패하면 CI 실패 → 재작업이 아니라 워크플로 수정 필요).
+- 민감 정보 탐지는 형식 기반이다(4절). 형식 없는 환자 정보는 운영 경계로 막는다.
 
 ## 9. 롤백
 

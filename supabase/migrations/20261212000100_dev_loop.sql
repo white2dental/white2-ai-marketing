@@ -36,7 +36,7 @@ insert into public.system_settings (key, category, label_ko, description, value,
   '{"enabled":false,"emergency_stop":false,"review_mode":"mock","executor_agent":"claude-main","reviewer_agent":"gpt-main",'
   '"repo":"white2dental/white2-ai-marketing","base_branch":"main","pass_score":90,"claim_timeout_minutes":20,'
   '"max_fires_per_attempt":2,"max_fires_per_hour":6,"review_max_input_tokens":60000,"review_max_output_tokens":1500,'
-  '"max_diff_bytes":150000,"max_review_errors":2}'::jsonb,
+  '"max_diff_bytes":150000,"max_review_errors":2,"ci_required":false}'::jsonb,
   'owner', true,
   'Netlify 예약 함수(devloop-scheduler)·백그라운드 검수 함수·/api/devloop 가 운영 배포에 있고, Claude Code 예약 작업 API 트리거와 GitHub 읽기 토큰이 연결되어야 실제로 동작합니다.'
 )
@@ -52,7 +52,7 @@ declare
   k text;
   allowed constant text[] := array['enabled', 'emergency_stop', 'review_mode', 'executor_agent', 'reviewer_agent', 'repo',
     'base_branch', 'pass_score', 'claim_timeout_minutes', 'max_fires_per_attempt', 'max_fires_per_hour',
-    'review_max_input_tokens', 'review_max_output_tokens', 'max_diff_bytes', 'max_review_errors'];
+    'review_max_input_tokens', 'review_max_output_tokens', 'max_diff_bytes', 'max_review_errors', 'ci_required'];
 begin
   if new.key <> 'automation.devloop' then
     return new;
@@ -66,6 +66,7 @@ begin
     end if;
   end loop;
   if jsonb_typeof(v -> 'enabled') is distinct from 'boolean' or jsonb_typeof(v -> 'emergency_stop') is distinct from 'boolean'
+     or jsonb_typeof(coalesce(v -> 'ci_required', 'false'::jsonb)) is distinct from 'boolean'
      or coalesce(v ->> 'review_mode', '') not in ('mock', 'live')
      or coalesce(v ->> 'executor_agent', '') !~ '^[a-z0-9-]{2,40}$' or coalesce(v ->> 'reviewer_agent', '') !~ '^[a-z0-9-]{2,40}$'
      or v ->> 'executor_agent' = v ->> 'reviewer_agent'
@@ -157,10 +158,15 @@ create table public.devloop_reviews (
   head_sha       text not null check (head_sha ~ '^[0-9a-f]{40}$'),
   pr_url         text,
   status         text not null default 'started'
-                 check (status in ('started', 'reserved', 'dispatched', 'passed', 'failed', 'stale', 'blocked', 'error', 'cancelled')),
+                 check (status in ('started', 'reserved', 'dispatched', 'passed', 'failed', 'stale', 'blocked', 'error', 'cancelled',
+                                   'superseded', 'deferred')),
   reservation_id uuid references public.budget_reservations (id) on delete set null,
   diff_bytes     integer,
   diff_sha256    text,
+  review_base_sha text check (review_base_sha is null or review_base_sha ~ '^[0-9a-f]{40}$'),  -- 서버가 확인한 merge-base(검수 diff 시작점)
+  evidence       jsonb not null default '{}'::jsonb,   -- PR·merge-base·CI(또는 자기보고) 확인 결과
+  snapshot_hash  text,                                -- 검수 입력(지시·최근 지시·이전 검수 의견) 스냅샷
+  snapshot_at    timestamptz,
   score          numeric(5,2),
   passed         boolean,
   comment        text,
@@ -227,8 +233,8 @@ as $$
     when p_text ~ '(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}' or p_text ~ 'github_pat_[A-Za-z0-9_]{30,}' then 'GITHUB_TOKEN'
     when p_text ~ '-----BEGIN [A-Z ]*PRIVATE KEY-----' then 'PRIVATE_KEY'
     when p_text ~ 'postgres(ql)?://[^:[:space:]]+:[^@[:space:]]{6,}@' then 'DB_URL_PASSWORD'
-    when p_text ~ '(^|[^0-9])[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])-[1-4][0-9]{6}([^0-9]|$)' then 'RRN'
-    when p_text ~ '(^|[^0-9])01[016789]-[0-9]{3,4}-[0-9]{4}([^0-9]|$)' then 'PHONE'
+    when p_text ~ '(^|[^0-9])[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])[- ]?[1-4][0-9]{6}([^0-9]|$)' then 'RRN'
+    when p_text ~ '(^|[^0-9])01[016789][- .]?[0-9]{3,4}[- .]?[0-9]{4}([^0-9]|$)' then 'PHONE'
   end;
 $$;
 
@@ -280,8 +286,8 @@ begin
   elsif coalesce(p_dev ->> 'head_sha', '') !~ '^[0-9a-f]{40}$' or coalesce(p_dev ->> 'base_sha', '') !~ '^[0-9a-f]{40}$'
         or p_dev ->> 'head_sha' = p_dev ->> 'base_sha' then
     return 'SHA_INVALID';
-  elsif p_dev ? 'pr_url' and coalesce(p_dev ->> 'pr_url', '') !~ ('^https://github\.com/' || replace(v_repo, '.', '\.') || '/pull/[0-9]{1,7}$') then
-    return 'PR_URL_INVALID';
+  elsif coalesce(p_dev ->> 'pr_url', '') !~ ('^https://github\.com/' || replace(v_repo, '.', '\.') || '/pull/[0-9]{1,7}$') then
+    return 'PR_URL_INVALID';  -- PR 필수: 서버가 PR 의 head/base/저장소를 독립 확인한다
   elsif jsonb_typeof(p_dev -> 'tests') is distinct from 'object'
         or coalesce(p_dev -> 'tests' ->> 'check', '') <> 'pass' or coalesce(p_dev -> 'tests' ->> 'build', '') <> 'pass'
         or coalesce(p_dev -> 'tests' ->> 'db', '') not in ('pass', 'not_needed') then
@@ -370,6 +376,12 @@ begin
       if not found or v_run.agent_id <> v_agent.id then
         raise exception 'run not found for this agent' using errcode = '42501';
       end if;
+      -- fence: dev loop 로 점유한 실행(채널 devloop + claimed 발사와 결합)만. 다른 채널 실행·늦은 이전 세션은 거부
+      select * into v_disp from public.devloop_dispatches
+       where run_id = v_run.id and status = 'claimed' and id::text = coalesce(a ->> 'dispatch_id', '') for update;
+      if not found or v_run.channel is distinct from 'devloop' or v_run.status <> 'running' then
+        raise exception 'RUN_NOT_BOUND_TO_DISPATCH (dev loop 점유 실행이 아님)' using errcode = '42501';
+      end if;
       v_task_id := v_run.task_id;
     end if;
     if v_task_id is null then
@@ -413,13 +425,21 @@ begin
       if v_block is not null then
         raise exception '%', v_block using errcode = '55000';
       end if;
-      select * into v_disp from public.devloop_dispatches where task_id = v_task_id and status = 'fired' for update;
-      if not found then
-        raise exception 'NO_FIRED_DISPATCH (발사 기록 없는 점유 불가)' using errcode = '42501';
+      -- fence: 발사 본문의 dispatch_id 와 정확히 일치하는, 이 작업·현재 시도·점유 시한 이내의 fired 발사만
+      if coalesce(a ->> 'dispatch_id', '') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        raise exception 'DISPATCH_ID_REQUIRED' using errcode = '22023';
+      end if;
+      select * into v_disp from public.devloop_dispatches where id = (a ->> 'dispatch_id')::uuid for update;
+      if not found or v_disp.task_id <> v_task_id or v_disp.status <> 'fired' then
+        raise exception 'NO_FIRED_DISPATCH (발사 기록 없는 점유 불가: %)', coalesce(v_disp.status, 'none') using errcode = '42501';
+      end if;
+      if v_disp.fired_at < now() - make_interval(mins => coalesce((v_cfg ->> 'claim_timeout_minutes')::int, 20)) then
+        update public.devloop_dispatches set status = 'expired', finished_at = now(), error = 'CLAIM_TOO_LATE' where id = v_disp.id;
+        raise exception 'STALE_DISPATCH (점유 시한 초과)' using errcode = '55000';
       end if;
       if v_disp.attempt_no <> v_task.attempt_count + 1 then
         update public.devloop_dispatches set status = 'expired', finished_at = now(), error = 'ATTEMPT_MISMATCH' where id = v_disp.id;
-        raise exception 'STALE_DISPATCH' using errcode = '55000';
+        raise exception 'STALE_DISPATCH (시도 불일치)' using errcode = '55000';
       end if;
       v_result := public.agent_claim_task(v_agent.code, v_task_id, 'devloop',
                                           left('routine:' || v_disp.id::text || ':' || coalesce(a ->> 'session', '-'), 500));
@@ -453,7 +473,7 @@ begin
         coalesce(a -> 'output', '{}'::jsonb) || jsonb_build_object('devloop',
           (v_dev - 'attempt_no' - 'run_id') || jsonb_build_object('attempt_no', v_run.attempt_no, 'run_id', v_run.id)),
         'review');
-      update public.devloop_dispatches set status = 'done', finished_at = now() where run_id = v_run.id and status = 'claimed';
+      update public.devloop_dispatches set status = 'done', finished_at = now() where id = v_disp.id;
       perform private.collab_audit('devloop.submit', 'work_tasks', v_task_id::text,
         jsonb_build_object('run_id', v_run.id, 'head_sha', v_dev ->> 'head_sha', 'branch', v_dev ->> 'branch'), v_agent.id);
 
@@ -465,7 +485,7 @@ begin
       v_result := public.agent_fail_run(v_agent.code, v_run.id, left(coalesce(a ->> 'error_code', 'DEV_FAILED'), 100),
                                         coalesce(a ->> 'error_message', '-'), coalesce((a ->> 'retryable')::boolean, true));
       update public.devloop_dispatches set status = 'done', finished_at = now(), error = left(a ->> 'error_code', 100)
-       where run_id = v_run.id and status = 'claimed';
+       where id = v_disp.id;
 
     elsif p_action = 'message' then
       v_err := private.devloop_sensitive(a ->> 'body');
@@ -511,6 +531,15 @@ declare
   v_run uuid;
   r public.devloop_reviews;
 begin
+  -- 비운영·꺼짐·비상 정지: 어떤 쓰기도 하지 않고 반환(회수·임대 만료·보류 포함).
+  --   정지 동안 남은 fired 발사는 점유 시한 검사로 점유 불가, 미종료 검수는 재개 후 회수된다
+  if p_published is not true then
+    return jsonb_build_object('ok', true, 'reason', 'NOT_PRODUCTION', 'reaped', 0, 'fire', v_fire, 'review', v_review);
+  end if;
+  v_block := private.devloop_block_reason();
+  if v_block is not null then
+    return jsonb_build_object('ok', true, 'reason', v_block, 'reaped', 0, 'fire', v_fire, 'review', v_review);
+  end if;
   perform pg_advisory_xact_lock(hashtext('w2.devloop_poll'));
 
   -- (1) 회수: 점유 시한 초과 발사 → expired. 발사 소진이면 보류
@@ -544,14 +573,6 @@ begin
     perform private.devloop_hold(r.task_id, '검수 실행이 30분 안에 끝나지 않음(REVIEW_LOST). 과금 여부 확인 필요', 'review');
   end loop;
 
-  if p_published is not true then
-    return jsonb_build_object('ok', true, 'reason', 'NOT_PRODUCTION', 'reaped', v_reaped, 'fire', v_fire, 'review', v_review);
-  end if;
-  v_block := private.devloop_block_reason();
-  if v_block is not null then
-    return jsonb_build_object('ok', true, 'reason', v_block, 'reaped', v_reaped, 'fire', v_fire, 'review', v_review);
-  end if;
-
   -- (2) 검수 1건: 결과 제출된 devloop 작업 중 검수 기록이 없거나 오류 재시도 가능한 것
   for t in select w.* from public.work_tasks w
             where w.status = 'review' and w.task_type = 'development' and coalesce(w.input ->> 'devloop', '') = 'true'
@@ -562,7 +583,21 @@ begin
      where r2.task_id = t.id and r2.status = 'succeeded' order by r2.attempt_no desc, r2.finished_at desc nulls last limit 1;
     continue when v_run is null or (t.output -> 'devloop' ->> 'run_id') is distinct from v_run::text;
     continue when exists (select 1 from public.devloop_reviews x where x.task_id = t.id and x.status in ('started', 'reserved', 'dispatched'));
-    continue when exists (select 1 from public.devloop_reviews x where x.run_id = v_run and x.status not in ('error'));
+    continue when exists (select 1 from public.devloop_reviews x where x.run_id = v_run and x.status not in ('error', 'superseded', 'deferred'));
+    -- CI 대기(deferred): 5분 간격 재시도, 첫 검수 시도 후 60분 넘으면 보류
+    if exists (select 1 from public.devloop_reviews x where x.run_id = v_run and x.status = 'deferred'
+                 and x.finished_at > now() - interval '5 minutes') then
+      continue;
+    end if;
+    if exists (select 1 from public.devloop_reviews x where x.run_id = v_run and x.status = 'deferred')
+       and (select min(created_at) from public.devloop_reviews x where x.run_id = v_run) < now() - interval '60 minutes' then
+      perform private.devloop_hold(t.id, 'CI 결과가 60분 안에 확인되지 않음(CI_TIMEOUT)', 'review');
+      continue;
+    end if;
+    if (select count(*) from public.devloop_reviews x where x.run_id = v_run) >= 20 then
+      perform private.devloop_hold(t.id, '검수 재시도 한도(20회) 도달', 'review');
+      continue;
+    end if;
     if private.devloop_review_errors(v_run, t.id) >= coalesce((v_cfg ->> 'max_review_errors')::int, 2) then
       perform private.devloop_hold(t.id, '검수 오류 한도 도달', 'review');
       continue;
@@ -582,6 +617,12 @@ begin
       continue when t.is_test is distinct from ((v_cfg ->> 'review_mode') = 'mock');
       continue when t.attempt_count >= t.max_attempts;
       continue when exists (select 1 from public.devloop_dispatches x where x.task_id = t.id and x.status in ('pending', 'fired', 'claimed'));
+      -- 작업 입력 경계: 제목·지시에 비밀·개인정보 형식이 있으면 실행기로 보내지 않고 보류(환자 데이터는 작업 입력에 허용하지 않음)
+      if private.devloop_sensitive(coalesce(t.title, '') || ' ' || coalesce(t.input::text, '')) is not null then
+        perform private.devloop_hold(t.id, '작업 입력에 민감 정보 형식(' || private.devloop_sensitive(coalesce(t.title, '') || ' ' || coalesce(t.input::text, ''))
+                                     || ') — 실행기로 보내지 않음. 입력에서 제거 후 재개', 'assigned');
+        continue;
+      end if;
       select coalesce(max(fire_no), 0) + 1 into v_fire_no from public.devloop_dispatches
        where task_id = t.id and attempt_no = t.attempt_count + 1;
       if v_fire_no > coalesce((v_cfg ->> 'max_fires_per_attempt')::int, 2) then
@@ -639,6 +680,29 @@ begin
 end;
 $$;
 
+-- 검수 입력 스냅샷: 작업 지시 + 최근 지시·피드백(실행기·시스템 제외, 최신 8개). 검수 종료 시 이후 새 지시가 있으면 판정하지 않는다
+create or replace function private.devloop_instruction_snapshot(p_task_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with ex as (select id from public.ai_agents where code = private.devloop_cfg() ->> 'executor_agent'),
+  msgs as (
+    select m.created_at, coalesce(a.code, m.from_actor::text) as from_, m.message_type, left(m.body, 3000) as body
+      from public.task_messages m left join public.ai_agents a on a.id = m.from_agent_id
+     where m.task_id = p_task_id and m.message_type in ('instruction', 'feedback')
+       and m.from_agent_id is distinct from (select id from ex)
+  ),
+  top as (select * from msgs order by created_at desc limit 8)
+  select jsonb_build_object(
+    'instruction', left(coalesce((select input ->> 'instruction' from public.work_tasks where id = p_task_id), ''), 12000),
+    'messages', coalesce((select jsonb_agg(jsonb_build_object('at', created_at, 'from', from_, 'type', message_type, 'body', body)
+                                           order by created_at desc) from top), '[]'::jsonb),
+    'at', (select max(created_at) from msgs));
+$$;
+
 -- ---------------------------------------------------------------------
 -- 6. 검수 (service_role 만): begin → (live) reserve → dispatch → finish
 -- ---------------------------------------------------------------------
@@ -657,6 +721,7 @@ declare
   v_err text;
   v_id uuid;
   v_block text := private.devloop_block_reason();
+  v_snap jsonb;
 begin
   if v_block is not null then
     return jsonb_build_object('ok', false, 'error', v_block);
@@ -684,24 +749,28 @@ begin
   if exists (select 1 from public.devloop_reviews where task_id = t.id and status in ('started', 'reserved', 'dispatched')) then
     return jsonb_build_object('ok', false, 'error', 'REVIEW_IN_PROGRESS');
   end if;
-  if exists (select 1 from public.devloop_reviews where run_id = p_run_id and status <> 'error') then
+  if exists (select 1 from public.devloop_reviews where run_id = p_run_id and status not in ('error', 'superseded', 'deferred')) then
     return jsonb_build_object('ok', false, 'error', 'ALREADY_REVIEWED');
   end if;
+  v_snap := private.devloop_instruction_snapshot(t.id);
   select coalesce(max(review_seq), 0) + 1 into v_seq from public.devloop_reviews where run_id = p_run_id;
   if private.devloop_review_errors(p_run_id, t.id) >= coalesce((v_cfg ->> 'max_review_errors')::int, 2) or v_seq > 20 then
     return jsonb_build_object('ok', false, 'error', 'REVIEW_ERROR_LIMIT');
   end if;
-  insert into public.devloop_reviews (task_id, run_id, review_seq, attempt_no, mode, repo, branch, base_sha, head_sha, pr_url)
+  insert into public.devloop_reviews (task_id, run_id, review_seq, attempt_no, mode, repo, branch, base_sha, head_sha, pr_url,
+                                      snapshot_hash, snapshot_at)
   values (t.id, p_run_id, v_seq, coalesce((v_dev ->> 'attempt_no')::int, t.attempt_count), v_cfg ->> 'review_mode',
-          v_cfg ->> 'repo', v_dev ->> 'branch', v_dev ->> 'base_sha', v_dev ->> 'head_sha', v_dev ->> 'pr_url')
+          v_cfg ->> 'repo', v_dev ->> 'branch', v_dev ->> 'base_sha', v_dev ->> 'head_sha', v_dev ->> 'pr_url',
+          md5(v_snap::text), coalesce((v_snap ->> 'at')::timestamptz, t.created_at))
   returning id into v_id;
   perform private.collab_audit('devloop.review_begin', 'work_tasks', t.id::text,
     jsonb_build_object('review_id', v_id, 'head_sha', v_dev ->> 'head_sha', 'mode', v_cfg ->> 'review_mode'));
   return jsonb_build_object('ok', true, 'review_id', v_id, 'mode', v_cfg ->> 'review_mode', 'repo', v_cfg ->> 'repo',
     'branch', v_dev ->> 'branch', 'base_sha', v_dev ->> 'base_sha', 'head_sha', v_dev ->> 'head_sha', 'pr_url', v_dev ->> 'pr_url',
     'is_test', t.is_test, 'attempt_no', coalesce((v_dev ->> 'attempt_no')::int, t.attempt_count), 'max_attempts', t.max_attempts,
-    'title', t.title, 'instruction', left(coalesce(t.input ->> 'instruction', ''), 12000),
-    'summary', left(coalesce(t.result_summary, ''), 4000), 'mock_review', t.input ->> 'mock_review',
+    'title', t.title, 'instruction', v_snap ->> 'instruction', 'recent_instructions', v_snap -> 'messages',
+    'snapshot_hash', md5(v_snap::text), 'base_branch', v_cfg ->> 'base_branch', 'ci_required', coalesce((v_cfg ->> 'ci_required')::boolean, false),
+    'summary', left(coalesce(t.result_summary, ''), 4000), 'tests_reported', v_dev -> 'tests', 'mock_review', t.input ->> 'mock_review',
     'pass_score', (v_cfg ->> 'pass_score')::numeric, 'max_diff_bytes', (v_cfg ->> 'max_diff_bytes')::int,
     'max_input_tokens', (v_cfg ->> 'review_max_input_tokens')::int, 'max_output_tokens', (v_cfg ->> 'review_max_output_tokens')::int);
 end;
@@ -827,7 +896,7 @@ $$;
 -- 검수 종료: 정산(있으면) + 판정 기록(같은 트랜잭션) — passed|failed 는 기존 agent_submit_review(gpt-main) 로 상태 전이
 create or replace function public.svc_devloop_review_finish(
   p_review_id uuid,
-  p_outcome text,                     -- passed | failed | stale | blocked | error
+  p_outcome text,                     -- passed | failed | stale | blocked | error | superseded | deferred
   p_score numeric,
   p_comment text,
   p_criteria jsonb,
@@ -837,7 +906,9 @@ create or replace function public.svc_devloop_review_finish(
   p_provider_request_id text,
   p_error_code text,
   p_diff_bytes integer,
-  p_diff_sha256 text
+  p_diff_sha256 text,
+  p_review_base_sha text default null,  -- 서버(검수 실행기)가 GitHub 에서 확인한 merge-base
+  p_evidence jsonb default '{}'::jsonb   -- PR·merge-base·CI(또는 자기보고) 확인 결과
 )
 returns jsonb
 language plpgsql
@@ -859,8 +930,11 @@ declare
   v_sub jsonb;
   v_reviewer text := v_cfg ->> 'reviewer_agent';
 begin
-  if p_outcome not in ('passed', 'failed', 'stale', 'blocked', 'error') then
-    raise exception 'outcome must be passed | failed | stale | blocked | error' using errcode = '22023';
+  if p_outcome not in ('passed', 'failed', 'stale', 'blocked', 'error', 'superseded', 'deferred') then
+    raise exception 'outcome must be passed | failed | stale | blocked | error | superseded | deferred' using errcode = '22023';
+  end if;
+  if p_review_base_sha is not null and p_review_base_sha !~ '^[0-9a-f]{40}$' then
+    raise exception 'review_base_sha must be 40 hex' using errcode = '22023';
   end if;
   if p_billing not in ('none', 'committed', 'released', 'uncertain') then
     raise exception 'billing must be none | committed | released | uncertain' using errcode = '22023';
@@ -925,6 +999,10 @@ begin
   select * into t from public.work_tasks where id = r.task_id for update;
   v_final := p_outcome;
 
+  if p_outcome in ('superseded', 'deferred') and p_billing = 'uncertain' then
+    v_final := 'error';
+    p_error_code := coalesce(p_error_code, 'BILLING_UNCERTAIN');
+  end if;
   -- (2) 판정 기록: 작업이 여전히 같은 결과로 검수 대기일 때만(fence)
   if p_outcome in ('passed', 'failed') then
     if p_billing = 'uncertain' then
@@ -934,6 +1012,14 @@ begin
           or (t.output -> 'devloop' ->> 'run_id') is distinct from r.run_id::text then
       v_final := 'cancelled';
       p_error_code := 'TASK_CHANGED';
+    elsif exists (select 1 from public.task_messages m
+                   where m.task_id = t.id and m.message_type in ('instruction', 'feedback') and m.created_at > r.snapshot_at
+                     and m.from_agent_id is distinct from (select id from public.ai_agents where code = v_cfg ->> 'executor_agent')) then
+      -- 검수 중 새 지시·피드백 → 이 판정은 쓰지 않고 최신 스냅샷으로 다시 검수(오류로 세지 않음)
+      v_final := 'superseded';
+      p_error_code := 'INSTRUCTION_CHANGED';
+    elsif p_review_base_sha is null then
+      raise exception 'review_base_sha is required for a verdict (서버 확인 merge-base)' using errcode = '22023';
     else
       if p_score is null or p_score < 0 or p_score > 100 or p_comment is null or length(trim(p_comment)) = 0 then
         raise exception 'score 0~100 and comment are required' using errcode = '22023';
@@ -944,9 +1030,13 @@ begin
       v_final := case when v_passed then 'passed' else 'failed' end;
       perform set_config('w2.verified_agent', v_reviewer, true);
       v_sub := public.agent_submit_review(v_reviewer, t.id, v_score, v_passed,
-        format('[개발 자동화 검수 · %s · 커밋 %s] %s', r.mode, left(r.head_sha, 12), left(p_comment, 8000)),
+        format('[%s · 커밋 %s · 범위 %s...%s · 테스트 %s] %s',
+               case r.mode when 'mock' then '모의 검수 — 실제 AI 검수 아님' else '개발 자동화 GPT 검수' end,
+               left(r.head_sha, 12), left(p_review_base_sha, 12), left(r.head_sha, 12),
+               coalesce(p_evidence ->> 'tests', 'self_reported'), left(p_comment, 8000)),
         coalesce(p_criteria, '{}'::jsonb) || jsonb_build_object('devloop', jsonb_build_object(
-          'review_id', r.id, 'head_sha', r.head_sha, 'base_sha', r.base_sha, 'branch', r.branch, 'mode', r.mode,
+          'review_id', r.id, 'head_sha', r.head_sha, 'submitted_base_sha', r.base_sha, 'review_base_sha', p_review_base_sha,
+          'branch', r.branch, 'mode', r.mode, 'snapshot_hash', r.snapshot_hash, 'evidence', coalesce(p_evidence, '{}'::jsonb),
           'diff_sha256', p_diff_sha256, 'diff_bytes', p_diff_bytes, 'pass_score', (v_cfg ->> 'pass_score')::numeric)));
       perform set_config('w2.verified_agent', '', true);
     end if;
@@ -954,7 +1044,8 @@ begin
 
   update public.devloop_reviews
      set status = v_final, score = v_score, passed = v_passed, comment = left(p_comment, 8000),
-         error_code = left(p_error_code, 100), diff_bytes = p_diff_bytes, diff_sha256 = left(p_diff_sha256, 64), finished_at = now()
+         error_code = left(p_error_code, 100), diff_bytes = p_diff_bytes, diff_sha256 = left(p_diff_sha256, 64), finished_at = now(),
+         review_base_sha = p_review_base_sha, evidence = coalesce(p_evidence, '{}'::jsonb)
    where id = r.id;
 
   if v_final = 'stale' then

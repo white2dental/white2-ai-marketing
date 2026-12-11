@@ -11,7 +11,7 @@
 - **Phase 3-A Content Studio**: main 병합·운영 DB 적용 완료(작업 b14b9bd9). Netlify 자동 게시 잠금 상태(관리자 보고 기준). 운영 배포 근거 deploy_id `6b1a754f786dfdc83fb78410`(정기 실행 기록, commit 매핑은 Netlify API 미조회로 독립 확인 안 됨). AI 이미지 생성 미연동(모의만)
 - 시험 건 유지: content `0622a621-…`(stage brief), asset `5a16b7f4-…`(server_verified). 정리는 관리자 지시 시에만
 - 과금 불확실 35원(HTTP 401, 2026-12-08): 미대사, 변경 금지
-- **개발 협업 자동화(작업 893067f3)**: 개발 브랜치 구현·로컬 검증 완료, **GPT 검수 대기 · 운영 미적용**. 신규 마이그레이션 `20261212000100_dev_loop.sql`, 함수 3개, 관리자 패널. 설계·관리자 1회 연결 절차: docs/DEV_AUTOMATION.md
+- **개발 협업 자동화(작업 893067f3)**: GPT 1차 검수 72점 지적 5건 반영·로컬 재검증 완료, **GPT 재검수 대기 · 운영 미적용**. 신규 마이그레이션 `20261212000100_dev_loop.sql`, 함수 3개, 관리자 패널. 설계·관리자 1회 연결 절차: docs/DEV_AUTOMATION.md
 - 상시 운영 원칙(시작 점검·최근 지시 우선·확인 실패 명시·에이전트 간 직접 협업): AGENTS.md 7절
 
 ## 관리자 대기 항목 (awaiting_approval)
@@ -26,6 +26,15 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+
+### 2026-12-11 · Claude · [개발 협업 자동화] GPT 1차 검수(72점) 반영 · review (GPT 재검수 대기)
+- ① 외부 전송 전체(지시·최근 지시·요약·diff 추가/삭제/문맥·경로) 민감 정보 검사 → 추가 줄은 재작업, 그 밖은 미전송 보류. 작업 입력 민감 정보는 발사 전 보류. 하이픈 없는 전화·주민번호. 정규식 한계·환자 데이터 금지 경계·push 된 비밀 폐기 절차 문서화(AGENTS.md 2절, DEV_AUTOMATION 4절)
+- ② 검수 범위: 서버가 main 과 head 의 merge-base 를 직접 확인해 전체 diff 검수, PR 필수·head/base/저장소 확인, 테스트 증거는 자기보고 표시 + `ci_required` 시 같은 SHA 의 `devloop-ci`(신규 워크플로) 성공 필요(대기 deferred·실패 재작업)
+- ③ fencing: 점유는 dispatch_id 정확 일치·현재 시도·점유 시한 이내만, progress/submit/fail 은 devloop 채널 실행+claimed 발사+dispatch_id 결합
+- ④ 비운영·꺼짐·비상 정지 점검은 쓰기 없이 반환(지문 테스트)
+- ⑤ 검수 입력 스냅샷(지시+최근 지시·피드백, 최신 우선, 해시), 검수 중 새 지시 → superseded 재검수, 모의 검수도 판정 전 SHA 재확인·"모의 검수 — 실제 AI 검수 아님" 표시, 문서 단계 수 정정
+- 검증: DB 6종, 단위 210, E2E 54(devloop 11), build, Netlify manifest, 롤백 지문 일치·재적용
+- 운영 DB·main·배포·키·예약 작업·유료 호출 변경 없음
 
 ### 2026-12-11 · Claude · [개발 협업 자동화] GPT·Claude Code 직접 실행·재검수 연결(893067f3) · review (GPT 검수 대기)
 - 선정: Claude Code 클라우드 예약 작업(API 트리거)으로 개발, 기존 Netlify 예약·백그라운드 함수 + 기존 OpenAI 키·예산 원장으로 GPT 독립 검수. GitHub Actions 안은 키·Actions 분 추가가 필요해 2순위

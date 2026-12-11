@@ -10,11 +10,38 @@ const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const SHA = /^[0-9a-f]{40}$/;
 const BRANCH = /^[A-Za-z0-9._/-]{1,200}$/;
 
+export interface CompareInfo {
+  mergeBase: string;
+  status: 'ahead' | 'behind' | 'identical' | 'diverged';
+  aheadBy: number;
+  behindBy: number;
+}
+export interface PullInfo {
+  state: string;
+  headSha: string;
+  headRef: string;
+  headRepo: string | null;
+  baseRef: string;
+  baseRepo: string | null;
+}
+export interface CiRun {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  headSha: string;
+}
+
 export interface GitHubReader {
   /** 브랜치 머리 커밋 SHA. 브랜치 없음 → null */
   branchHead(repo: string, branch: string): Promise<string | null>;
   /** base...head diff(unified) 원문. maxBytes 초과 시 too_large */
   compareDiff(repo: string, base: string, head: string, maxBytes: number): Promise<{ diff: string; bytes: number } | { tooLarge: true; bytes: number }>;
+  /** 기준 브랜치(base_branch)와 head 의 merge-base·상태 — 검수 범위는 서버가 정한다 */
+  compareInfo(repo: string, baseBranch: string, head: string): Promise<CompareInfo>;
+  /** PR 의 head/base/저장소. 없으면 null */
+  pullRequest(repo: string, num: number): Promise<PullInfo | null>;
+  /** head SHA 에 묶인 GitHub Actions 실행 목록(이름·상태·결론) */
+  ciRuns(repo: string, headSha: string): Promise<CiRun[]>;
 }
 
 export class GitHubError extends Error {
@@ -57,6 +84,47 @@ export class GitHubRestReader implements GitHubReader {
     const sha = b?.commit?.sha;
     if (typeof sha !== 'string' || !SHA.test(sha)) throw new GitHubError('GITHUB_MALFORMED', res.status);
     return sha;
+  }
+
+  private async getJson<X>(path: string): Promise<X | null> {
+    const res = await this.get(path, 'application/vnd.github+json');
+    if (res.status === 404) return null;
+    if (!res.ok) throw new GitHubError(`GITHUB_HTTP_${res.status}`, res.status);
+    const j = (await res.json().catch(() => undefined)) as X | undefined;
+    if (j === undefined) throw new GitHubError('GITHUB_MALFORMED', res.status);
+    return j;
+  }
+
+  async compareInfo(repo: string, baseBranch: string, head: string): Promise<CompareInfo> {
+    if (!REPO.test(repo) || !BRANCH.test(baseBranch) || baseBranch.includes('..') || !SHA.test(head)) throw new GitHubError('INVALID_REF', 0);
+    const j = await this.getJson<{ merge_base_commit?: { sha?: unknown }; status?: unknown; ahead_by?: unknown; behind_by?: unknown }>(
+      `/repos/${repo}/compare/${encodeURIComponent(baseBranch)}...${head}?per_page=1`);
+    const mb = j?.merge_base_commit?.sha;
+    if (!j || typeof mb !== 'string' || !SHA.test(mb) || typeof j.status !== 'string'
+        || !['ahead', 'behind', 'identical', 'diverged'].includes(j.status)) {
+      throw new GitHubError('GITHUB_MALFORMED', 200);
+    }
+    return { mergeBase: mb, status: j.status as CompareInfo['status'], aheadBy: Number(j.ahead_by ?? 0), behindBy: Number(j.behind_by ?? 0) };
+  }
+
+  async pullRequest(repo: string, num: number): Promise<PullInfo | null> {
+    if (!REPO.test(repo) || !Number.isInteger(num) || num <= 0) throw new GitHubError('INVALID_REF', 0);
+    const j = await this.getJson<{ state?: string; head?: { sha?: string; ref?: string; repo?: { full_name?: string } | null };
+                                   base?: { ref?: string; repo?: { full_name?: string } | null } }>(`/repos/${repo}/pulls/${num}`);
+    if (!j) return null;
+    if (typeof j.head?.sha !== 'string' || typeof j.head?.ref !== 'string' || typeof j.base?.ref !== 'string') {
+      throw new GitHubError('GITHUB_MALFORMED', 200);
+    }
+    return { state: String(j.state), headSha: j.head.sha, headRef: j.head.ref, headRepo: j.head.repo?.full_name ?? null,
+             baseRef: j.base.ref, baseRepo: j.base.repo?.full_name ?? null };
+  }
+
+  async ciRuns(repo: string, headSha: string): Promise<CiRun[]> {
+    if (!REPO.test(repo) || !SHA.test(headSha)) throw new GitHubError('INVALID_REF', 0);
+    const j = await this.getJson<{ workflow_runs?: Array<{ name?: string; status?: string; conclusion?: string | null; head_sha?: string }> }>(
+      `/repos/${repo}/actions/runs?head_sha=${headSha}&per_page=20`);
+    return (j?.workflow_runs ?? []).map((r) => ({ name: String(r.name ?? ''), status: String(r.status ?? ''),
+                                                   conclusion: r.conclusion ?? null, headSha: String(r.head_sha ?? '') }));
   }
 
   async compareDiff(repo: string, base: string, head: string, maxBytes: number) {

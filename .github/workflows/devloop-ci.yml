@@ -1,0 +1,32 @@
+# 개발 협업 자동화 CI — 실행기(Claude Code)가 만든 PR 의 같은 커밋에서 검사·빌드·DB 테스트를 실제로 실행한다.
+# 검수 실행기(netlify/lib/devloop/review.ts)는 automation.devloop.ci_required=true 일 때 이 결과(이름 devloop-ci)를 확인한다.
+# 대상: main 으로 가는 PR 중 claude/devloop-* 브랜치만. 비밀·배포·운영 DB 접속 없음(읽기 권한만).
+name: devloop-ci
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: devloop-ci-${{ github.head_ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: startsWith(github.head_ref, 'claude/devloop-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - name: DB 테스트 (로컬 PostgreSQL)
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres ./scripts/test-db.sh
