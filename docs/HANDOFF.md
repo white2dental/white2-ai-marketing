@@ -3,25 +3,38 @@
 > GPT·Claude 등 모든 개발 에이전트는 작업 시작 전 이 문서를 읽고, 종료 시 맨 위에 기록을 추가합니다.
 > 형식: 날짜 · 에이전트 · 작업 · 상태(queued/in_progress/review/awaiting_approval/on_hold/done/failed) · 결과 · 다음 작업
 
-## 현재 상태
+## 현재 상태 (2026-12-11 10:40 KST 운영 DB 읽기 전용 조회 기준)
 
-- Phase 1: 실제 운영 환경 적용 완료 (Supabase 22개 테이블·RLS, 소유자 로그인, Netlify 배포)
-- Phase 2-A 공동 협업 엔진: 실제 Supabase 에 적용되어 GPT↔Claude 공동 작업에 사용 중
-- Phase 2-B 자동 협업 엔진: main(`d906af2`) 병합·운영 DB 적용 완료. 2026-12-08 운영 실측: 모의 1회 성공(90점·done), 실제 1회 성공(19.4초, Claude 6.69원·GPT 2.22원, 100점·관리자 승인 done). 그 전 실제 1회는 HTTP 401 → 과금 불확실 35원(미대사, 변경 금지)
-- 현재 워커: 모드 live, 실제 호출 스위치 OFF, 비상 정지 OFF, 간격 15분
-- Phase 2-C 정기 자동 실행: main 병합·운영 적용(예약 함수 등록 핫픽스 060950a3 포함, main `a788b98`). 공동 작업실 기준 실제 정기 실행 96점·관리자 승인 done
-- **Phase 3-A Content Studio(작업 1e7bda18)**: 제작 기반 개발 완료 → GPT 1차 검수 "수정 후 재검수" 반영 완료, 브랜치 `claude/funny-fermi-952vxd`(main `a788b98` 기준), **GPT 재검수 대기**. 신규 마이그레이션 `20261211000100_content_studio.sql` **운영 미적용**, 미병합·미배포, AI 이미지 생성 미연동(모의만)
+- main `cee86c6`. 운영 DB 마이그레이션: collab_engine(2-A) · collab_automation(2-B) · collab_scheduler(2-C) · content_studio(3-A)
+- Phase 1: 운영 적용 완료 (Supabase 테이블·RLS, 소유자 로그인, Netlify 배포)
+- Phase 2-A 공동 협업 엔진 / 2-B 자동 협업 엔진 / 2-C 정기 자동 실행: 모두 운영 적용. 워커 live·실제 호출 ON·비상 정지 OFF·15분, 정기 실행 ON(관리자 설정). 최근 정기 실행 정상 완료
+- **Phase 3-A Content Studio**: main 병합·운영 DB 적용 완료(작업 b14b9bd9). Netlify 자동 게시 잠금 상태(관리자 보고 기준). 운영 배포 근거 deploy_id `6b1a754f786dfdc83fb78410`(정기 실행 기록, commit 매핑은 Netlify API 미조회로 독립 확인 안 됨). AI 이미지 생성 미연동(모의만)
+- 시험 건 유지: content `0622a621-…`(stage brief), asset `5a16b7f4-…`(server_verified). 정리는 관리자 지시 시에만
+- 과금 불확실 35원(HTTP 401, 2026-12-08): 미대사, 변경 금지
+- 다음 최우선: GPT·Claude Code 개발 협업 자동화(작업 893067f3) — docs/DEV_AUTOMATION.md
 
 ## 관리자 대기 항목 (awaiting_approval)
 
-1. GPT 재검수(Phase 3-A 작업 1e7bda18) → 관리자 승인 후 main 병합
-2. 3-A 배포 순서(docs/CONTENT_STUDIO.md 10절): **Netlify 자동 게시 잠금 → main 병합 → SQL Editor 에서 `20261211000100_content_studio.sql` 1회 실행 → `check_content_studio.sql` 12행·2-B/2-C 확인 SQL → 수동 게시 → 실제 Storage 검증(시험 건 1개) → 잠금 해제**
-3. (별도 승인) 이미지 비용 가드 → 이미지 공급사 선정·공식 가격 확인·키 등록 → 실제 생성 → 제작·검수 자동 실행 파이프라인
-4. (별도 승인) 발행 연동: Instagram → Facebook Pages → Threads 공식 API. 운영 계정 연결·실제 게시·자동 발행 활성화는 관리자 승인 후
-5. 과금 불확실 35원(HTTP 401, 2026-12-08) 대사 — Anthropic 콘솔 사용량과 비교 후 owner 가 화면에서 확정
-6. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시, SQL 로 불가)
+1. GPT 검수: Phase 3-A 운영 적용 보고(b14b9bd9) → 관리자 승인
+2. 브랜치 `claude/funny-fermi-952vxd` 의 확인 SQL·문서 보정(실행 코드 변경 없음) main 반영 — 자동 게시 잠금 유지 상태에서 병합 가능
+3. 시험 건(0622a621) 취소·객체 정리 여부 결정(현재 유지 지시)
+4. (별도 승인) 이미지 비용 가드 → 공급사 선정·키 등록 → 실제 생성 → 제작·검수 자동 파이프라인
+5. (별도 승인) 발행 연동: Instagram → Facebook Pages → Threads 공식 API
+6. 과금 불확실 35원 대사 — Anthropic 콘솔 사용량과 비교 후 owner 가 화면에서 확정
+7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+
+### 2026-12-11 · Claude · [Phase 3-A 운영 적용] 남은 검증 마무리(b14b9bd9) · review (GPT 검수 대기)
+- 실제 Storage(관리자 업로드, GPT 확인): 서버 SHA-256·ETag·객체 id·크기·MIME 일치, 버킷 비공개·15MB·png/jpeg/webp, 버킷 객체 1개
+- 권한·차단 검증(운영, 단일 트랜잭션 후 예외로 전체 롤백 — 운영 변경 없음): 임시 viewer/editor/admin 사용자를 트랜잭션 안에서만 만들어 판정
+  - 같은 경로 재업로드(storage insert): viewer·editor·admin·owner 모두 42501 차단 / 같은 경로 자산 재등록 RPC: editor·admin 23505(유일 제약), viewer 42501
+  - 진행 중 자산 삭제 판정: 전 역할 false. SQL 직접 삭제는 Supabase 트리거가 추가로 차단 / storage update 정책 없음 → 0행
+  - 새 경로 업로드 허용: editor·admin·owner true, viewer false / 객체 조회: 승인된 구성원(viewer 이상)만, 미등록 사용자·anon 0건 / anon studio_list 42501
+  - 자산 행 직접 수정: 42501(직접 쓰기 회수)
+- 기존 협업·자동 실행: 정기 실행 09:45·10:00·10:15 KST completed, 설정 변경 없음
+- 미검증: PostgREST/Storage API 경로의 역할별 실제 HTTP 응답(실계정 필요), 시험 건 취소 후 고아 객체 정리(시험 건 유지 지시), 배포 ID↔commit 독립 매핑
+- 문서: HANDOFF·AUTOMATION 상단 상태를 실제 main·DB 에 맞춤
 
 ### 2026-12-10 · Claude · [Phase 3-A 1차 검수 반영] Content Studio(1e7bda18) · review (GPT 재검수 대기)
 - GPT 피드백(수정 후 재검수) + 관리자 지시(04:32·04:33 채널 범위) 반영. 1차 작업 때 관리자 04:32·04:33 지시를 반영하지 못했던 점을 이번에 바로잡음
