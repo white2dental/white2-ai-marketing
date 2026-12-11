@@ -165,24 +165,33 @@ do $$ declare j jsonb; tok text := current_setting('w2test.dl_token'); begin
   if (j ->> 'error') <> 'INVALID_TOKEN' then raise exception 'FAIL revoked token: %', j; end if;
   j := public.svc_devloop_call(tok, 'submit_review', jsonb_build_object('task_id', current_setting('w2test.t1')));
   if (j ->> 'ok')::boolean or (j ->> 'error') <> '42501' then raise exception 'FAIL action allowlist: %', j; end if;
-  j := public.svc_devloop_call(tok, 'preflight', jsonb_build_object('task_id', current_setting('w2test.n1')));
-  if (j ->> 'error') <> '42501' then raise exception 'FAIL non-devloop task: %', j; end if;
+  j := public.svc_devloop_call(tok, 'preflight', jsonb_build_object('task_id', current_setting('w2test.n1'), 'dispatch_id', gen_random_uuid()));
+  if (j ->> 'error') <> '42501' or j ? 'result' then raise exception 'FAIL unknown dispatch: %', j; end if;
+  j := public.svc_devloop_call(tok, 'preflight', jsonb_build_object('task_id', current_setting('w2test.t1')));
+  if (j ->> 'message') <> 'DISPATCH_ID_REQUIRED' or j ? 'result' then raise exception 'FAIL preflight without dispatch: %', j; end if;
   j := public.svc_devloop_call(tok, 'claim', jsonb_build_object('task_id', current_setting('w2test.t1')));
   if (j ->> 'message') <> 'DISPATCH_ID_REQUIRED' then raise exception 'FAIL claim without dispatch_id: %', j; end if;
   j := public.svc_devloop_call(tok, 'claim', jsonb_build_object('task_id', current_setting('w2test.t1'), 'dispatch_id', current_setting('w2test.d1')));
   if (j ->> 'ok')::boolean or (j ->> 'message') not like 'NO_FIRED_DISPATCH%' then raise exception 'FAIL claim before fired: %', j; end if;
-  j := public.svc_devloop_call(tok, 'preflight', jsonb_build_object('task_id', current_setting('w2test.t1')));
-  if not (j ->> 'ok')::boolean or (j -> 'result' -> 'devloop' ->> 'branch_prefix') <> 'claude/devloop-' || left(current_setting('w2test.t1'), 8)
-     or (j -> 'result' -> 'system') is null then
-    raise exception 'FAIL preflight: %', j;
-  end if;
-  raise notice 'ok: bridge rejects bad/revoked tokens, other actions, non-devloop tasks, unfired claims; preflight works';
+  j := public.svc_devloop_call(tok, 'preflight', jsonb_build_object('task_id', current_setting('w2test.t1'), 'dispatch_id', current_setting('w2test.d1')));
+  if (j ->> 'ok')::boolean or j ? 'result' then raise exception 'FAIL preflight before fired: %', j; end if;
+  raise notice 'ok: bridge rejects bad/revoked tokens, other actions, unknown/missing dispatch, unfired reads and claims (no task content)';
 end $$;
 
 do $$ declare j jsonb; tok text := current_setting('w2test.dl_token'); begin
   j := public.svc_devloop_fired(current_setting('w2test.d1')::uuid, true, 200, 'https://claude.ai/code/session_x', null);
   j := public.svc_devloop_fired(current_setting('w2test.d1')::uuid, true, 200, null, null);
   if not (j ->> 'idempotent')::boolean then raise exception 'FAIL fired idempotent'; end if;
+  -- 발사 후 preflight: 최소 필드만(사용자 ID·출력·실행 오류·승인 없음)
+  j := public.svc_devloop_call(tok, 'preflight', jsonb_build_object('task_id', current_setting('w2test.t1'), 'dispatch_id', current_setting('w2test.d1')));
+  if not (j ->> 'ok')::boolean or (j -> 'result' -> 'task' -> 'devloop' ->> 'branch_prefix') <> 'claude/devloop-' || left(current_setting('w2test.t1'), 8)
+     or (j -> 'result' -> 'system') is null
+     or (select array_agg(k order by k) from jsonb_object_keys(j -> 'result' -> 'task') k)
+          <> array['attempt_next', 'devloop', 'max_attempts', 'reviews', 'snapshot', 'status', 'task_id', 'title']
+     or j::text ~ '00000000-0000-0000-0000-00000000000[0-9]' then
+    raise exception 'FAIL minimal preflight payload: %', j;
+  end if;
+  raise notice 'ok: preflight after fire returns minimal payload only';
   j := public.svc_devloop_poll('d1', true);
   if jsonb_array_length(j -> 'fire') <> 1 or (j -> 'fire' -> 0 ->> 'task_id') = current_setting('w2test.t1') then
     raise exception 'FAIL duplicate fire for T1 or no next task: %', j;
@@ -214,7 +223,7 @@ begin
                                'tests', jsonb_build_object('check', 'pass', 'build', 'pass', 'db', 'pass'));
   -- dispatch_id 없이(또는 다른 발사로) 결과 제출 불가
   j := public.svc_devloop_call(tok, 'submit', jsonb_build_object('run_id', run, 'summary', 's', 'devloop', ok_dev));
-  if (j ->> 'message') not like 'RUN_NOT_BOUND_TO_DISPATCH%' then raise exception 'FAIL submit without dispatch: %', j; end if;
+  if (j ->> 'message') <> 'DISPATCH_ID_REQUIRED' then raise exception 'FAIL submit without dispatch: %', j; end if;
   j := public.svc_devloop_call(tok, 'submit', jsonb_build_object('run_id', run, 'dispatch_id', dd, 'summary', 's', 'devloop', ok_dev - 'pr_url'));
   if (j ->> 'message') <> 'PR_URL_INVALID' then raise exception 'FAIL pr required: %', j; end if;
   j := public.svc_devloop_call(tok, 'submit', jsonb_build_object('run_id', run, 'dispatch_id', dd, 'summary', 's',
@@ -370,7 +379,11 @@ reset role;
 set role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);
 select public.auto_set_agent_model('gpt-main', 'test-model-dl', '테스트 검수 모델', 1, 5);
-select public.devloop_update('{"review_mode":"live"}', '실제 검수 시험');
+do $$ begin
+  begin perform public.devloop_update('{"review_mode":"live"}', 't'); raise exception 'FAIL live without CI policy';
+  exception when invalid_parameter_value then raise notice 'ok: live review requires ci_required or explicit self-reported approval'; end;
+end $$;
+select public.devloop_update('{"review_mode":"live","allow_self_reported_tests":true}', '실제 검수 시험(자기보고 테스트 명시 허용)');
 reset role;
 update public.system_settings set value = '{"daily_krw":1000,"per_task_krw":300,"per_call_max_krw":200,"usd_krw_rate":1500}'
  where key = 'budget.limits';
@@ -488,6 +501,8 @@ reset role;
 
 -- 12) 2차 검수 반영: 비운영·정지 무쓰기, 다른 채널 실행 거부, 작업 입력 민감 정보 경계, 새 지시 → superseded, CI 대기 → deferred
 update public.system_settings set value = value || '{"review_mode":"mock","emergency_stop":false}' where key = 'automation.devloop';
+-- 테스트는 실제 간격(분 단위)을 압축하므로 분당 호출 제한 창만 과거로 민다(기록은 유지)
+update public.devloop_requests set created_at = created_at - interval '2 minutes';
 do $$
 declare c uuid := (select id from public.ai_agents where code = 'claude-main');
         g uuid := (select id from public.ai_agents where code = 'gpt-main');
@@ -540,7 +555,10 @@ begin
          'devloop', jsonb_build_object('branch', 'claude/devloop-' || left(o1::text, 8), 'base_sha', repeat('a', 40), 'head_sha', repeat('b', 40),
                                        'pr_url', 'https://github.com/white2dental/white2-ai-marketing/pull/20',
                                        'tests', '{"check":"pass","build":"pass","db":"pass"}'::jsonb)));
-  if (j ->> 'message') not like 'RUN_NOT_BOUND_TO_DISPATCH%' then raise exception 'FAIL other channel run: %', j; end if;
+  if (j ->> 'ok')::boolean or (j ->> 'message') not in ('NO_FIRED_DISPATCH', 'RUN_NOT_BOUND_TO_DISPATCH')
+     or (select status::text from public.work_tasks where id = o1) <> 'in_progress' then
+    raise exception 'FAIL other channel run: %', j;
+  end if;
   raise notice 'ok: run claimed through another channel cannot submit via devloop bridge';
 
   -- R1: 발사·점유·제출
@@ -582,6 +600,106 @@ begin
   raise notice 'ok: new instruction during review → superseded + re-review with latest snapshot; CI pending → deferred, cool-down, timeout hold';
 end $$;
 reset role;
+
+-- 13) 3차 반영: 실행기 전송 전 민감 정보 차단(발사 후 추가분 포함)·전 동작 fence·정지 시 내용 미노출·스냅샷 해시 재계산·지시 길이
+update public.devloop_requests set created_at = created_at - interval '2 minutes';
+do $$
+declare c uuid := (select id from public.ai_agents where code = 'claude-main');
+        g uuid := (select id from public.ai_agents where code = 'gpt-main');
+begin
+  insert into public.work_tasks (title, task_type, status, assigned_agent_id, requested_by_agent_id, is_test, input, requires_approval, created_at)
+  values ('DL P1', 'development', 'assigned', c, g, true, '{"devloop":true,"instruction":"payload 시험"}', true, now() - interval '9 sec'),
+         ('DL P2', 'development', 'assigned', c, g, true, '{"devloop":true,"instruction":"스냅샷 해시 시험"}', true, now() - interval '8 sec'),
+         ('DL P3', 'development', 'assigned', c, g, true, jsonb_build_object('devloop', true, 'instruction', repeat('가', 12001)), true, now() - interval '7 sec');
+end $$;
+set role service_role;
+do $$
+declare j jsonb; tok text := current_setting('w2test.dl_token'); p1 uuid := (select id from public.work_tasks where title = 'DL P1');
+        dd text; att int;
+begin
+  select (x ->> 'dispatch_id') into dd from jsonb_array_elements(public.svc_devloop_poll('d1', true) -> 'fire') x where x ->> 'task_id' = p1::text;
+  if dd is null then select id::text into dd from public.devloop_dispatches where task_id = p1 and status = 'pending'; end if;
+  perform public.svc_devloop_fired(dd::uuid, true, 200, null, null);
+  -- 정지 중: 내용 없이 사유만
+  update public.system_settings set value = value || '{"emergency_stop":true}' where key = 'automation.devloop';
+  j := public.svc_devloop_call(tok, 'preflight', jsonb_build_object('task_id', p1, 'dispatch_id', dd));
+  if j ? 'result' or (j ->> 'message') <> 'DEVLOOP_EMERGENCY_STOP' then raise exception 'FAIL stopped preflight leaks: %', j; end if;
+  update public.system_settings set value = value || '{"emergency_stop":false}' where key = 'automation.devloop';
+  -- 점유 전에는 message 불가(run 결합 필요)
+  j := public.svc_devloop_call(tok, 'message', jsonb_build_object('task_id', p1, 'dispatch_id', dd, 'body', 'hi'));
+  if (j ->> 'ok')::boolean or (j ->> 'message') <> 'RUN_NOT_BOUND_TO_DISPATCH' then raise exception 'FAIL message without run: %', j; end if;
+  -- 발사 뒤 GPT 피드백에 민감 형식 추가 → preflight·claim 이 전송 전 차단, 값 미노출, 보류, 시도 미소모
+  perform set_config('w2.verified_agent', 'gpt-main', true);
+  perform public.agent_post_message('gpt-main', p1, 'feedback', '참고 연락처 010-9876-5432', null, null);
+  perform set_config('w2.verified_agent', '', true);
+  att := (select attempt_count from public.work_tasks where id = p1);
+  j := public.svc_devloop_call(tok, 'claim', jsonb_build_object('task_id', p1, 'dispatch_id', dd));
+  if (j ->> 'ok')::boolean or (j ->> 'message') <> 'SENSITIVE_PAYLOAD_BLOCKED' or j::text like '%9876%' then raise exception 'FAIL sensitive claim: %', j; end if;
+  if (select status::text from public.work_tasks where id = p1) <> 'on_hold'
+     or (select attempt_count from public.work_tasks where id = p1) <> att
+     or (select status from public.devloop_dispatches where id = dd::uuid) <> 'cancelled'
+     or exists (select 1 from public.task_runs where task_id = p1)
+     or exists (select 1 from public.devloop_requests where error_code like '%9876%')
+     or (select hold_reason from public.work_tasks where id = p1) like '%9876%' then
+    raise exception 'FAIL sensitive block side effects';
+  end if;
+  raise notice 'ok: stop hides task content; message needs bound run; sensitive data added after fire is blocked before sending (hold, no claim/attempt, value never echoed)';
+end $$;
+
+do $$
+declare j jsonb; tok text := current_setting('w2test.dl_token'); p2 uuid := (select id from public.work_tasks where title = 'DL P2');
+        p3 uuid := (select id from public.work_tasks where title = 'DL P3'); dd text; run text; rv uuid;
+begin
+  -- P3: 작업 지시 12,000자 초과 — 발사·제출까지는 가능하나 검수 시작 시 보류
+  update public.devloop_requests set created_at = created_at - interval '2 minutes';
+  for dd in select id::text from public.devloop_dispatches where task_id in (p2, p3) and status = 'pending' loop
+    perform public.svc_devloop_fired(dd::uuid, true, 200, null, null);
+  end loop;
+  select (x ->> 'dispatch_id') into dd from jsonb_array_elements(public.svc_devloop_poll('d1', true) -> 'fire') x where x ->> 'task_id' = p2::text;
+  if dd is not null then perform public.svc_devloop_fired(dd::uuid, true, 200, null, null); end if;
+  select id::text into dd from public.devloop_dispatches where task_id = p2 and status = 'fired';
+  run := public.svc_devloop_call(tok, 'claim', jsonb_build_object('task_id', p2, 'dispatch_id', dd)) -> 'result' ->> 'run_id';
+  j := public.svc_devloop_call(tok, 'message', jsonb_build_object('run_id', run, 'dispatch_id', dd, 'type', 'note', 'body', '진행 메모'));
+  if not (j ->> 'ok')::boolean or j -> 'result' <> '{"posted":true}'::jsonb then raise exception 'FAIL message with run: %', j; end if;
+  j := public.svc_devloop_call(tok, 'get_task', jsonb_build_object('run_id', run, 'dispatch_id', dd));
+  if not (j ->> 'ok')::boolean or (j -> 'result' -> 'task' ->> 'task_id') <> p2::text then raise exception 'FAIL get_task after claim: %', j; end if;
+  j := public.svc_devloop_call(tok, 'submit', jsonb_build_object('run_id', run, 'dispatch_id', dd, 'summary', 'p2',
+         'devloop', jsonb_build_object('branch', 'claude/devloop-' || left(p2::text, 8), 'base_sha', repeat('a', 40), 'head_sha', repeat('d', 40),
+                                       'pr_url', 'https://github.com/white2dental/white2-ai-marketing/pull/30',
+                                       'tests', '{"check":"pass","build":"pass","db":"pass"}'::jsonb)));
+  if j -> 'result' <> '{"task_status":"review"}'::jsonb then raise exception 'FAIL minimal submit result: %', j; end if;
+  j := public.svc_devloop_review_begin(p2, run::uuid);
+  rv := (j ->> 'review_id')::uuid;
+  -- 메시지가 아니라 작업 지시(input) 자체를 수정 → 해시가 달라져 superseded
+  update public.work_tasks set input = input || '{"instruction":"스냅샷 해시 시험 — 수정됨"}' where id = p2;
+  j := public.svc_devloop_review_finish(rv, 'passed', 95, 'ok', '{}', 'none', null, null, null, null, 10, repeat('e', 64), repeat('a', 40), '{}');
+  if (j ->> 'status') <> 'superseded' then raise exception 'FAIL input edit superseded: %', j; end if;
+  raise notice 'ok: claimed run can message/get_task; minimal results; instruction edit (no new message) → superseded by hash recompute';
+end $$;
+reset role;
+do $$
+declare p3 uuid := (select id from public.work_tasks where title = 'DL P3'); sn jsonb;
+begin
+  sn := private.devloop_instruction_snapshot(p3);
+  if not (sn ->> 'instruction_truncated')::boolean or length(sn ->> 'instruction') <> 12000 then raise exception 'FAIL truncation flag'; end if;
+  -- 검수 시작 경로: 결과 제출 상태로 만든 뒤 begin → 보류
+  update public.work_tasks set status = 'review',
+         output = jsonb_build_object('devloop', jsonb_build_object('branch', 'claude/devloop-' || left(p3::text, 8), 'base_sha', repeat('a', 40),
+                                     'head_sha', repeat('f', 40), 'pr_url', 'https://github.com/white2dental/white2-ai-marketing/pull/31',
+                                     'tests', '{"check":"pass","build":"pass","db":"pass"}'::jsonb, 'run_id', null))
+   where id = p3;
+  insert into public.task_runs (task_id, agent_id, attempt_no, status, channel, finished_at)
+  values (p3, (select id from public.ai_agents where code = 'claude-main'), 1, 'succeeded', 'devloop', now());
+  update public.work_tasks set output = jsonb_set(output, '{devloop,run_id}', to_jsonb((select id::text from public.task_runs where task_id = p3)))
+   where id = p3;
+  perform set_config('role', 'service_role', true);
+  if (public.svc_devloop_review_begin(p3, (select id from public.task_runs where task_id = p3)) ->> 'error') <> 'INSTRUCTION_TOO_LONG' then
+    raise exception 'FAIL long instruction begin';
+  end if;
+  perform set_config('role', 'postgres', true);
+  if (select status::text from public.work_tasks where id = p3) <> 'on_hold' then raise exception 'FAIL long instruction hold'; end if;
+  raise notice 'ok: instruction > 12,000 chars flagged and held before review';
+end $$;
 
 -- 11) 감사 기록
 do $$ begin

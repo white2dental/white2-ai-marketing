@@ -36,7 +36,7 @@ insert into public.system_settings (key, category, label_ko, description, value,
   '{"enabled":false,"emergency_stop":false,"review_mode":"mock","executor_agent":"claude-main","reviewer_agent":"gpt-main",'
   '"repo":"white2dental/white2-ai-marketing","base_branch":"main","pass_score":90,"claim_timeout_minutes":20,'
   '"max_fires_per_attempt":2,"max_fires_per_hour":6,"review_max_input_tokens":60000,"review_max_output_tokens":1500,'
-  '"max_diff_bytes":150000,"max_review_errors":2,"ci_required":false}'::jsonb,
+  '"max_diff_bytes":150000,"max_review_errors":2,"ci_required":false,"allow_self_reported_tests":false}'::jsonb,
   'owner', true,
   'Netlify 예약 함수(devloop-scheduler)·백그라운드 검수 함수·/api/devloop 가 운영 배포에 있고, Claude Code 예약 작업 API 트리거와 GitHub 읽기 토큰이 연결되어야 실제로 동작합니다.'
 )
@@ -52,7 +52,8 @@ declare
   k text;
   allowed constant text[] := array['enabled', 'emergency_stop', 'review_mode', 'executor_agent', 'reviewer_agent', 'repo',
     'base_branch', 'pass_score', 'claim_timeout_minutes', 'max_fires_per_attempt', 'max_fires_per_hour',
-    'review_max_input_tokens', 'review_max_output_tokens', 'max_diff_bytes', 'max_review_errors', 'ci_required'];
+    'review_max_input_tokens', 'review_max_output_tokens', 'max_diff_bytes', 'max_review_errors', 'ci_required',
+    'allow_self_reported_tests'];
 begin
   if new.key <> 'automation.devloop' then
     return new;
@@ -67,12 +68,19 @@ begin
   end loop;
   if jsonb_typeof(v -> 'enabled') is distinct from 'boolean' or jsonb_typeof(v -> 'emergency_stop') is distinct from 'boolean'
      or jsonb_typeof(coalesce(v -> 'ci_required', 'false'::jsonb)) is distinct from 'boolean'
+     or jsonb_typeof(coalesce(v -> 'allow_self_reported_tests', 'false'::jsonb)) is distinct from 'boolean'
      or coalesce(v ->> 'review_mode', '') not in ('mock', 'live')
      or coalesce(v ->> 'executor_agent', '') !~ '^[a-z0-9-]{2,40}$' or coalesce(v ->> 'reviewer_agent', '') !~ '^[a-z0-9-]{2,40}$'
      or v ->> 'executor_agent' = v ->> 'reviewer_agent'
      or coalesce(v ->> 'repo', '') !~ '^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$'
      or coalesce(v ->> 'base_branch', '') !~ '^[A-Za-z0-9._/-]{1,100}$' then
     raise exception 'invalid value: automation.devloop (enabled/emergency_stop boolean, review_mode mock|live, 서로 다른 실행·검수 에이전트, repo owner/name)'
+      using errcode = '22023';
+  end if;
+  -- 실제 검수(운영 작업)는 같은 SHA 의 CI 필수, 또는 owner 가 자기보고 테스트를 명시적으로 허용한 경우만
+  if v ->> 'review_mode' = 'live' and not coalesce((v ->> 'ci_required')::boolean, false)
+     and not coalesce((v ->> 'allow_self_reported_tests')::boolean, false) then
+    raise exception 'invalid value: 실제 검수(live)는 ci_required=true 또는 allow_self_reported_tests=true(명시 승인)가 필요합니다'
       using errcode = '22023';
   end if;
   if jsonb_typeof(v -> 'pass_score') is distinct from 'number' or (v ->> 'pass_score')::numeric not between 60 and 100
@@ -316,6 +324,56 @@ $$;
 -- 4. 개발 실행기 브리지: /api/devloop → svc_devloop_call (service_role 만)
 --    토큰(w2d_) → 서버가 실행 에이전트 신원 결정. 허용 동작: preflight, get_task, claim, progress, submit, fail, message
 -- ---------------------------------------------------------------------
+-- 검수 입력 스냅샷: 작업 지시 + 최근 지시·피드백(실행기·시스템 제외, 최신 8개). 검수 종료 시 이후 새 지시가 있으면 판정하지 않는다
+create or replace function private.devloop_instruction_snapshot(p_task_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  -- 작업 지시(12000자) + 최근 지시·피드백(실행기·시스템 제외, 최신 8개, 각 3000자). 잘림·생략은 플래그로 명시
+  with ex as (select id from public.ai_agents where code = private.devloop_cfg() ->> 'executor_agent'),
+  msgs as (
+    select m.id, m.created_at, coalesce(a.code, m.from_actor::text) as from_, m.message_type, m.body
+      from public.task_messages m left join public.ai_agents a on a.id = m.from_agent_id
+     where m.task_id = p_task_id and m.message_type in ('instruction', 'feedback')
+       and m.from_agent_id is distinct from (select id from ex)
+  ),
+  top as (select * from msgs order by created_at desc, id desc limit 8),
+  ins as (select coalesce(input ->> 'instruction', '') as v from public.work_tasks where id = p_task_id)
+  select jsonb_build_object(
+    'instruction', left((select v from ins), 12000),
+    'instruction_truncated', length((select v from ins)) > 12000,
+    'messages', coalesce((select jsonb_agg(jsonb_build_object('at', created_at, 'from', from_, 'type', message_type,
+                                                              'body', left(body, 3000), 'truncated', length(body) > 3000)
+                                           order by created_at desc, id desc) from top), '[]'::jsonb),
+    'omitted_older_messages', greatest((select count(*) from msgs) - 8, 0),
+    'at', (select max(created_at) from msgs));
+$$;
+
+-- 실행기(Claude 클라우드 세션)로 나가는 유일한 작업 내용: 개발에 필요한 최소 필드만(사용자 ID·실행 오류·승인·출력·전체 메시지 없음)
+create or replace function private.devloop_executor_payload(p_task public.work_tasks)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'task_id', p_task.id, 'title', p_task.title, 'status', p_task.status,
+    'attempt_next', p_task.attempt_count + 1, 'max_attempts', p_task.max_attempts,
+    'snapshot', private.devloop_instruction_snapshot(p_task.id),
+    'reviews', coalesce((select jsonb_agg(jsonb_build_object('at', r.created_at, 'attempt', r.attempt_no, 'head_sha', r.head_sha,
+                                                             'status', r.status, 'score', r.score, 'comment', left(r.comment, 3000))
+                                          order by r.created_at desc)
+                          from (select * from public.devloop_reviews x where x.task_id = p_task.id
+                                 and x.status in ('passed', 'failed', 'stale', 'blocked')
+                                 order by x.created_at desc limit 5) r), '[]'::jsonb),
+    'devloop', jsonb_build_object('repo', private.devloop_cfg() ->> 'repo', 'base_branch', private.devloop_cfg() ->> 'base_branch',
+                                  'branch_prefix', 'claude/devloop-' || left(p_task.id::text, 8)));
+$$;
+
 create or replace function public.svc_devloop_call(p_token text, p_action text, p_args jsonb default '{}'::jsonb)
 returns jsonb
 language plpgsql
@@ -337,6 +395,13 @@ declare
   v_dev jsonb;
   v_text text;
   v_recent integer;
+  v_claim jsonb;
+  v_msg text;
+  -- 예외로 하위 트랜잭션이 되돌려진 뒤에 남겨야 할 조치(발사 만료·민감 정보 보류)
+  v_after text;
+  v_after_disp uuid;
+  v_after_reason text;
+  v_uuid constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 begin
   if p_token is null or p_token !~ '^w2d_[0-9a-f]{64}$' then
     insert into public.devloop_requests (action, ok, error_code) values (left(coalesce(p_action, '?'), 30), false, 'INVALID_TOKEN');
@@ -362,92 +427,85 @@ begin
   end if;
   update public.devloop_credentials set last_used_at = now(), use_count = use_count + 1 where id = v_cred.id;
 
-  v_task_id := case when coalesce(a ->> 'task_id', '') ~ '^[0-9a-f-]{36}$' then (a ->> 'task_id')::uuid end;
+  v_task_id := case when coalesce(a ->> 'task_id', '') ~ v_uuid then (a ->> 'task_id')::uuid end;
 
   begin
     if p_action is null or p_action not in ('preflight', 'get_task', 'claim', 'progress', 'submit', 'fail', 'message') then
-      raise exception 'action not allowed' using errcode = '42501';
+      raise exception 'ACTION_NOT_ALLOWED' using errcode = '42501';
+    end if;
+    -- 모든 동작: 정지·꺼짐이면 작업 내용 없이 사유만
+    v_block := private.devloop_block_reason();
+    if v_block is not null then
+      raise exception '%', v_block using errcode = '55000';
+    end if;
+    if coalesce(a ->> 'dispatch_id', '') !~ v_uuid then
+      raise exception 'DISPATCH_ID_REQUIRED' using errcode = '22023';
     end if;
     perform set_config('w2.verified_agent', v_agent.code, true);
 
-    -- 실행 중 동작은 run_id 로 작업을 찾는다(본인 실행만)
-    if p_action in ('progress', 'submit', 'fail') then
-      select * into v_run from public.task_runs where id = (a ->> 'run_id')::uuid;
-      if not found or v_run.agent_id <> v_agent.id then
-        raise exception 'run not found for this agent' using errcode = '42501';
-      end if;
-      -- fence: dev loop 로 점유한 실행(채널 devloop + claimed 발사와 결합)만. 다른 채널 실행·늦은 이전 세션은 거부
-      select * into v_disp from public.devloop_dispatches
-       where run_id = v_run.id and status = 'claimed' and id::text = coalesce(a ->> 'dispatch_id', '') for update;
-      if not found or v_run.channel is distinct from 'devloop' or v_run.status <> 'running' then
-        raise exception 'RUN_NOT_BOUND_TO_DISPATCH (dev loop 점유 실행이 아님)' using errcode = '42501';
-      end if;
-      v_task_id := v_run.task_id;
+    -- fence (모든 동작에 적용)
+    --   점유 전(preflight·get_task·claim): 이 작업·현재 시도·점유 시한 이내의 fired 발사와 dispatch_id 정확 일치
+    --   점유 후(preflight·get_task·progress·submit·fail·message): run_id 가 devloop 채널·running 이고 그 run 과 결합된 claimed 발사와 일치
+    select * into v_disp from public.devloop_dispatches where id = (a ->> 'dispatch_id')::uuid for update;
+    if not found then
+      raise exception 'NO_FIRED_DISPATCH' using errcode = '42501';
     end if;
-    if v_task_id is null then
-      raise exception 'task_id is required' using errcode = '22023';
+    if v_disp.status = 'claimed' and p_action <> 'claim' then
+      select * into v_run from public.task_runs where id = case when coalesce(a ->> 'run_id', '') ~ v_uuid then (a ->> 'run_id')::uuid end;
+      if not found or v_run.id <> v_disp.run_id or v_run.agent_id <> v_agent.id or v_run.channel is distinct from 'devloop'
+         or v_run.status <> 'running' then
+        raise exception 'RUN_NOT_BOUND_TO_DISPATCH' using errcode = '42501';
+      end if;
+    elsif v_disp.status = 'fired' and p_action in ('preflight', 'get_task', 'claim') then
+      if v_disp.fired_at < now() - make_interval(mins => coalesce((v_cfg ->> 'claim_timeout_minutes')::int, 20)) then
+        v_after := 'expire'; v_after_disp := v_disp.id; v_after_reason := 'CLAIM_TOO_LATE';
+        raise exception 'STALE_DISPATCH' using errcode = '55000';
+      end if;
+    elsif p_action in ('progress', 'submit', 'fail', 'message') then
+      raise exception 'RUN_NOT_BOUND_TO_DISPATCH' using errcode = '42501';
+    else
+      raise exception 'NO_FIRED_DISPATCH' using errcode = '42501';
     end if;
+    if v_task_id is not null and v_task_id <> v_disp.task_id then
+      raise exception 'TASK_DISPATCH_MISMATCH' using errcode = '42501';
+    end if;
+    v_task_id := v_disp.task_id;
     select * into v_task from public.work_tasks where id = v_task_id;
     if not found or not private.devloop_eligible(v_task) then
-      raise exception 'not a devloop task (development + input.devloop=true + executor 배정만)' using errcode = '42501';
+      raise exception 'NOT_DEVLOOP_TASK' using errcode = '42501';
+    end if;
+    if v_disp.status = 'fired' and v_disp.attempt_no <> v_task.attempt_count + 1 then
+      v_after := 'expire'; v_after_disp := v_disp.id; v_after_reason := 'ATTEMPT_MISMATCH';
+      raise exception 'STALE_DISPATCH' using errcode = '55000';
     end if;
 
-    if p_action = 'preflight' or p_action = 'get_task' then
-      v_result := jsonb_build_object(
-        'task', private.collab_task_detail(v_task_id),
-        'devloop', jsonb_build_object(
-          'block_reason', private.devloop_block_reason(),
-          'repo', v_cfg ->> 'repo', 'base_branch', v_cfg ->> 'base_branch',
-          'branch_prefix', 'claude/devloop-' || left(v_task_id::text, 8),
-          'attempt_next', v_task.attempt_count + 1, 'max_attempts', v_task.max_attempts),
-        'recent_instructions', coalesce((
-          select jsonb_agg(jsonb_build_object('at', m.created_at, 'from', coalesce(fa.code, m.from_actor::text), 'type', m.message_type,
-                                              'body', left(m.body, 4000)) order by m.created_at desc)
-            from (select * from public.task_messages where task_id = v_task_id and message_type in ('instruction', 'feedback', 'question')
-                   order by created_at desc limit 12) m
-            left join public.ai_agents fa on fa.id = m.from_agent_id), '[]'::jsonb),
-        'reviews', coalesce((
-          select jsonb_agg(jsonb_build_object('at', r.created_at, 'attempt', r.attempt_no, 'head_sha', r.head_sha, 'status', r.status,
-                                              'score', r.score, 'comment', left(r.comment, 4000)) order by r.created_at desc)
-            from public.devloop_reviews r where r.task_id = v_task_id), '[]'::jsonb));
+    if p_action in ('preflight', 'get_task', 'claim') then
+      -- 실행기로 나갈 내용은 최소 필드 payload 뿐. 직렬화한 전체 응답을 전송 직전에 검사(값은 어디에도 다시 쓰지 않음)
+      v_result := jsonb_build_object('task', private.devloop_executor_payload(v_task));
       if p_action = 'preflight' then
         v_result := v_result || jsonb_build_object('system', jsonb_build_object(
-          'worker_emergency_stop', coalesce((private.auto_setting('automation.worker') ->> 'emergency_stop')::boolean, true),
+          'devloop_block_reason', null,
           'schedule_enabled', coalesce((private.auto_setting('automation.schedule') ->> 'enabled')::boolean, false),
-          'pending_approvals', (select count(*) from public.approvals where status = 'pending'),
-          'open_devloop_tasks', (select count(*) from public.work_tasks t where private.devloop_eligible(t)
-                                   and t.status not in ('done', 'cancelled', 'failed')),
-          'migrations_note', '운영 DB 마이그레이션 기록은 관리자 화면/확인 SQL 로 확인(이 브리지는 조회 권한 없음)'));
+          'review_mode', v_cfg ->> 'review_mode', 'ci_required', coalesce((v_cfg ->> 'ci_required')::boolean, false)));
       end if;
-
-    elsif p_action = 'claim' then
-      v_block := private.devloop_block_reason();
-      if v_block is not null then
-        raise exception '%', v_block using errcode = '55000';
+      if p_action = 'claim' then
+        v_result := v_result || jsonb_build_object('dispatch_id', v_disp.id, 'attempt_no', v_task.attempt_count + 1,
+                                                   'branch', 'claude/devloop-' || left(v_task_id::text, 8),
+                                                   'repo', v_cfg ->> 'repo', 'base_branch', v_cfg ->> 'base_branch');
       end if;
-      -- fence: 발사 본문의 dispatch_id 와 정확히 일치하는, 이 작업·현재 시도·점유 시한 이내의 fired 발사만
-      if coalesce(a ->> 'dispatch_id', '') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
-        raise exception 'DISPATCH_ID_REQUIRED' using errcode = '22023';
+      v_err := private.devloop_sensitive(v_result::text);
+      if v_err is not null then
+        v_after := 'sensitive'; v_after_disp := v_disp.id; v_after_reason := v_err;
+        raise exception 'SENSITIVE_PAYLOAD_BLOCKED' using errcode = '42501';
       end if;
-      select * into v_disp from public.devloop_dispatches where id = (a ->> 'dispatch_id')::uuid for update;
-      if not found or v_disp.task_id <> v_task_id or v_disp.status <> 'fired' then
-        raise exception 'NO_FIRED_DISPATCH (발사 기록 없는 점유 불가: %)', coalesce(v_disp.status, 'none') using errcode = '42501';
+      if p_action = 'claim' then
+        -- 검사 통과 뒤에만 점유(실패하면 위에서 되돌려져 시도·점유 소모 없음)
+        v_claim := public.agent_claim_task(v_agent.code, v_task_id, 'devloop',
+                                           left('routine:' || v_disp.id::text || ':' || coalesce(a ->> 'session', '-'), 500));
+        update public.devloop_dispatches set status = 'claimed', claimed_at = now(), run_id = (v_claim ->> 'run_id')::uuid
+         where id = v_disp.id;
+        v_result := v_result || jsonb_build_object('run_id', v_claim ->> 'run_id', 'lock_expires_at', v_claim ->> 'lock_expires_at');
       end if;
-      if v_disp.fired_at < now() - make_interval(mins => coalesce((v_cfg ->> 'claim_timeout_minutes')::int, 20)) then
-        update public.devloop_dispatches set status = 'expired', finished_at = now(), error = 'CLAIM_TOO_LATE' where id = v_disp.id;
-        raise exception 'STALE_DISPATCH (점유 시한 초과)' using errcode = '55000';
-      end if;
-      if v_disp.attempt_no <> v_task.attempt_count + 1 then
-        update public.devloop_dispatches set status = 'expired', finished_at = now(), error = 'ATTEMPT_MISMATCH' where id = v_disp.id;
-        raise exception 'STALE_DISPATCH (시도 불일치)' using errcode = '55000';
-      end if;
-      v_result := public.agent_claim_task(v_agent.code, v_task_id, 'devloop',
-                                          left('routine:' || v_disp.id::text || ':' || coalesce(a ->> 'session', '-'), 500));
-      update public.devloop_dispatches set status = 'claimed', claimed_at = now(), run_id = (v_result ->> 'run_id')::uuid
-       where id = v_disp.id;
-      v_result := v_result || jsonb_build_object('dispatch_id', v_disp.id,
-                                                 'branch', 'claude/devloop-' || left(v_task_id::text, 8),
-                                                 'repo', v_cfg ->> 'repo', 'base_branch', v_cfg ->> 'base_branch');
 
     elsif p_action = 'progress' then
       v_text := a ->> 'note';
@@ -455,7 +513,8 @@ begin
       if v_err is not null then
         raise exception 'SENSITIVE_CONTENT:%', v_err using errcode = '22023';
       end if;
-      v_result := public.agent_update_progress(v_agent.code, v_run.id, (a ->> 'progress')::int, v_text);
+      v_claim := public.agent_update_progress(v_agent.code, v_run.id, (a ->> 'progress')::int, v_text);
+      v_result := jsonb_build_object('progress', v_claim -> 'progress_pct', 'lock_expires_at', v_claim -> 'lock_expires_at');
 
     elsif p_action = 'submit' then
       v_dev := a -> 'devloop';
@@ -469,23 +528,25 @@ begin
       if v_err is not null then
         raise exception '%', v_err using errcode = '22023';
       end if;
-      v_result := public.agent_submit_result(v_agent.code, v_run.id, a ->> 'summary',
+      perform public.agent_submit_result(v_agent.code, v_run.id, a ->> 'summary',
         coalesce(a -> 'output', '{}'::jsonb) || jsonb_build_object('devloop',
           (v_dev - 'attempt_no' - 'run_id') || jsonb_build_object('attempt_no', v_run.attempt_no, 'run_id', v_run.id)),
         'review');
       update public.devloop_dispatches set status = 'done', finished_at = now() where id = v_disp.id;
       perform private.collab_audit('devloop.submit', 'work_tasks', v_task_id::text,
         jsonb_build_object('run_id', v_run.id, 'head_sha', v_dev ->> 'head_sha', 'branch', v_dev ->> 'branch'), v_agent.id);
+      v_result := jsonb_build_object('task_status', 'review');
 
     elsif p_action = 'fail' then
-      v_err := private.devloop_sensitive(a ->> 'error_message');
+      v_err := private.devloop_sensitive(coalesce(a ->> 'error_message', '') || ' ' || coalesce(a ->> 'error_code', ''));
       if v_err is not null then
         raise exception 'SENSITIVE_CONTENT:%', v_err using errcode = '22023';
       end if;
-      v_result := public.agent_fail_run(v_agent.code, v_run.id, left(coalesce(a ->> 'error_code', 'DEV_FAILED'), 100),
-                                        coalesce(a ->> 'error_message', '-'), coalesce((a ->> 'retryable')::boolean, true));
+      perform public.agent_fail_run(v_agent.code, v_run.id, left(coalesce(a ->> 'error_code', 'DEV_FAILED'), 100),
+                                    coalesce(a ->> 'error_message', '-'), coalesce((a ->> 'retryable')::boolean, true));
       update public.devloop_dispatches set status = 'done', finished_at = now(), error = left(a ->> 'error_code', 100)
        where id = v_disp.id;
+      v_result := jsonb_build_object('task_status', (select status from public.work_tasks where id = v_task_id));
 
     elsif p_action = 'message' then
       v_err := private.devloop_sensitive(a ->> 'body');
@@ -495,17 +556,33 @@ begin
       if coalesce(a ->> 'type', 'note') not in ('note', 'question') then
         raise exception 'message type must be note | question' using errcode = '22023';
       end if;
-      v_result := public.agent_post_message(v_agent.code, v_task_id, coalesce(a ->> 'type', 'note'), a ->> 'body', a ->> 'to_agent', null);
+      perform public.agent_post_message(v_agent.code, v_task_id, coalesce(a ->> 'type', 'note'), a ->> 'body', a ->> 'to_agent', null);
+      v_result := jsonb_build_object('posted', true);
     end if;
 
     perform set_config('w2.verified_agent', '', true);
     insert into public.devloop_requests (credential_id, action, task_id, ok) values (v_cred.id, p_action, v_task_id, true);
     return jsonb_build_object('ok', true, 'result', v_result);
   exception when others then
+    -- 하위 트랜잭션은 이미 되돌려짐(점유·시도 소모 없음). 남길 조치만 수행
     perform set_config('w2.verified_agent', '', true);
+    v_msg := left(sqlerrm, 300);
+    if private.devloop_sensitive(v_msg) is not null then
+      v_msg := 'SENSITIVE_REDACTED';
+    end if;
+    if v_after = 'expire' then
+      update public.devloop_dispatches set status = 'expired', finished_at = now(), error = v_after_reason
+       where id = v_after_disp and status = 'fired';
+    elsif v_after = 'sensitive' then
+      update public.devloop_dispatches set status = 'cancelled', finished_at = now(), error = 'SENSITIVE_PAYLOAD'
+       where id = v_after_disp and status = 'fired';
+      perform private.devloop_hold((select task_id from public.devloop_dispatches where id = v_after_disp),
+        '실행기로 보낼 내용(지시·최근 지시·검수 의견 등)에 민감 정보 형식(' || v_after_reason || ') — 보내지 않음. 해당 메시지·입력을 정리한 뒤 재개',
+        (select status from public.work_tasks where id = (select task_id from public.devloop_dispatches where id = v_after_disp)));
+    end if;
     insert into public.devloop_requests (credential_id, action, task_id, ok, error_code)
-    values (v_cred.id, left(coalesce(p_action, '?'), 30), v_task_id, false, left(sqlerrm, 200));
-    return jsonb_build_object('ok', false, 'error', sqlstate, 'message', left(sqlerrm, 500));
+    values (v_cred.id, left(coalesce(p_action, '?'), 30), v_task_id, false, v_msg);
+    return jsonb_build_object('ok', false, 'error', sqlstate, 'message', v_msg);
   end;
 end;
 $$;
@@ -528,6 +605,7 @@ declare
   v_review jsonb := '[]'::jsonb;
   v_reaped integer := 0;
   v_fire_no integer;
+  v_sens text;
   v_run uuid;
   r public.devloop_reviews;
 begin
@@ -618,9 +696,11 @@ begin
       continue when t.attempt_count >= t.max_attempts;
       continue when exists (select 1 from public.devloop_dispatches x where x.task_id = t.id and x.status in ('pending', 'fired', 'claimed'));
       -- 작업 입력 경계: 제목·지시에 비밀·개인정보 형식이 있으면 실행기로 보내지 않고 보류(환자 데이터는 작업 입력에 허용하지 않음)
-      if private.devloop_sensitive(coalesce(t.title, '') || ' ' || coalesce(t.input::text, '')) is not null then
-        perform private.devloop_hold(t.id, '작업 입력에 민감 정보 형식(' || private.devloop_sensitive(coalesce(t.title, '') || ' ' || coalesce(t.input::text, ''))
-                                     || ') — 실행기로 보내지 않음. 입력에서 제거 후 재개', 'assigned');
+      -- 실행기로 보낼 최소 payload(지시·최근 지시·검수 의견) + 작업 입력 전체를 발사 전에 검사(발사 뒤 추가분은 preflight·claim 이 다시 검사)
+      v_sens := private.devloop_sensitive(private.devloop_executor_payload(t)::text || ' ' || coalesce(t.input::text, ''));
+      if v_sens is not null then
+        perform private.devloop_hold(t.id, '실행기로 보낼 작업 내용에 민감 정보 형식(' || v_sens || ') — 보내지 않음. 해당 입력·메시지를 정리한 뒤 재개',
+                                     'assigned');
         continue;
       end if;
       select coalesce(max(fire_no), 0) + 1 into v_fire_no from public.devloop_dispatches
@@ -680,28 +760,7 @@ begin
 end;
 $$;
 
--- 검수 입력 스냅샷: 작업 지시 + 최근 지시·피드백(실행기·시스템 제외, 최신 8개). 검수 종료 시 이후 새 지시가 있으면 판정하지 않는다
-create or replace function private.devloop_instruction_snapshot(p_task_id uuid)
-returns jsonb
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  with ex as (select id from public.ai_agents where code = private.devloop_cfg() ->> 'executor_agent'),
-  msgs as (
-    select m.created_at, coalesce(a.code, m.from_actor::text) as from_, m.message_type, left(m.body, 3000) as body
-      from public.task_messages m left join public.ai_agents a on a.id = m.from_agent_id
-     where m.task_id = p_task_id and m.message_type in ('instruction', 'feedback')
-       and m.from_agent_id is distinct from (select id from ex)
-  ),
-  top as (select * from msgs order by created_at desc limit 8)
-  select jsonb_build_object(
-    'instruction', left(coalesce((select input ->> 'instruction' from public.work_tasks where id = p_task_id), ''), 12000),
-    'messages', coalesce((select jsonb_agg(jsonb_build_object('at', created_at, 'from', from_, 'type', message_type, 'body', body)
-                                           order by created_at desc) from top), '[]'::jsonb),
-    'at', (select max(created_at) from msgs));
-$$;
+
 
 -- ---------------------------------------------------------------------
 -- 6. 검수 (service_role 만): begin → (live) reserve → dispatch → finish
@@ -753,6 +812,10 @@ begin
     return jsonb_build_object('ok', false, 'error', 'ALREADY_REVIEWED');
   end if;
   v_snap := private.devloop_instruction_snapshot(t.id);
+  if (v_snap ->> 'instruction_truncated')::boolean then
+    perform private.devloop_hold(t.id, '작업 지시가 12,000자를 넘어 검수 입력에 다 담을 수 없음 — 지시를 줄이거나 나눈 뒤 재개', 'review');
+    return jsonb_build_object('ok', false, 'error', 'INSTRUCTION_TOO_LONG');
+  end if;
   select coalesce(max(review_seq), 0) + 1 into v_seq from public.devloop_reviews where run_id = p_run_id;
   if private.devloop_review_errors(p_run_id, t.id) >= coalesce((v_cfg ->> 'max_review_errors')::int, 2) or v_seq > 20 then
     return jsonb_build_object('ok', false, 'error', 'REVIEW_ERROR_LIMIT');
@@ -769,6 +832,7 @@ begin
     'branch', v_dev ->> 'branch', 'base_sha', v_dev ->> 'base_sha', 'head_sha', v_dev ->> 'head_sha', 'pr_url', v_dev ->> 'pr_url',
     'is_test', t.is_test, 'attempt_no', coalesce((v_dev ->> 'attempt_no')::int, t.attempt_count), 'max_attempts', t.max_attempts,
     'title', t.title, 'instruction', v_snap ->> 'instruction', 'recent_instructions', v_snap -> 'messages',
+    'omitted_older_messages', (v_snap ->> 'omitted_older_messages')::int,
     'snapshot_hash', md5(v_snap::text), 'base_branch', v_cfg ->> 'base_branch', 'ci_required', coalesce((v_cfg ->> 'ci_required')::boolean, false),
     'summary', left(coalesce(t.result_summary, ''), 4000), 'tests_reported', v_dev -> 'tests', 'mock_review', t.input ->> 'mock_review',
     'pass_score', (v_cfg ->> 'pass_score')::numeric, 'max_diff_bytes', (v_cfg ->> 'max_diff_bytes')::int,
@@ -1012,10 +1076,8 @@ begin
           or (t.output -> 'devloop' ->> 'run_id') is distinct from r.run_id::text then
       v_final := 'cancelled';
       p_error_code := 'TASK_CHANGED';
-    elsif exists (select 1 from public.task_messages m
-                   where m.task_id = t.id and m.message_type in ('instruction', 'feedback') and m.created_at > r.snapshot_at
-                     and m.from_agent_id is distinct from (select id from public.ai_agents where code = v_cfg ->> 'executor_agent')) then
-      -- 검수 중 새 지시·피드백 → 이 판정은 쓰지 않고 최신 스냅샷으로 다시 검수(오류로 세지 않음)
+    elsif md5(private.devloop_instruction_snapshot(t.id)::text) is distinct from r.snapshot_hash then
+      -- 검수 입력 스냅샷이 바뀜(새 지시·피드백, 작업 지시 수정, 메시지 수정, 같은 시각 추가 모두) → 판정하지 않고 최신 스냅샷으로 재검수
       v_final := 'superseded';
       p_error_code := 'INSTRUCTION_CHANGED';
     elsif p_review_base_sha is null then

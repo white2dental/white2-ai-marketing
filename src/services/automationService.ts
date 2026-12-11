@@ -77,6 +77,8 @@ export interface DevloopSettings {
   review_max_output_tokens: number;
   max_diff_bytes: number;
   max_review_errors: number;
+  ci_required: boolean;
+  allow_self_reported_tests: boolean;
 }
 
 export interface DevloopStatus {

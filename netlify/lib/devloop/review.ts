@@ -21,6 +21,9 @@ import { GitHubError, type GitHubReader } from './github.ts';
 import { detectSensitive, detectSensitiveInDiff } from './sensitive.ts';
 
 export const CI_WORKFLOW_NAME = 'devloop-ci';
+export const CI_WORKFLOW_PATH = '.github/workflows/devloop-ci.yml';
+/** 실행 코드 문제가 아닌 CI 환경 결론 → 재작업(시도 소모)이 아니라 보류 */
+const CI_INFRA_CONCLUSIONS = new Set(['cancelled', 'timed_out', 'startup_failure', 'action_required', 'stale', 'neutral', 'skipped']);
 export const REVIEW_CALL_TIMEOUT_MS = 90_000;
 const RPC_TIMEOUT_MS = 10_000;
 
@@ -44,7 +47,8 @@ export interface ReviewBegin {
   pass_score?: number;
   base_branch?: string;
   ci_required?: boolean;
-  recent_instructions?: Array<{ at: string; from: string; type: string; body: string }>;
+  recent_instructions?: Array<{ at: string; from: string; type: string; body: string; truncated?: boolean }>;
+  omitted_older_messages?: number;
   snapshot_hash?: string;
   tests_reported?: Record<string, unknown> | null;
   max_diff_bytes?: number;
@@ -96,7 +100,8 @@ export const REVIEW_SYSTEM =
   '"criteria": {"instruction": 0~100, "correctness": 0~100, "security": 0~100, "tests": 0~100, "boundaries": 0~100}}';
 
 export function buildDevReviewPrompt(b: ReviewBegin, diff: string, range: { base: string; behindBy: number; tests: string }): string {
-  const recent = (b.recent_instructions ?? []).map((m) => `- [${m.at}] ${m.from} (${m.type}): ${m.body}`).join('\n');
+  const recent = (b.recent_instructions ?? []).map((m) => `- [${m.at}] ${m.from} (${m.type}): ${m.body}${m.truncated ? ' …(3000자 이후 생략)' : ''}`).join('\n')
+    + ((b.omitted_older_messages ?? 0) > 0 ? `\n- (이보다 오래된 지시·피드백 ${b.omitted_older_messages}건 생략 — 최신 지시 우선)` : '');
   return [
     `# 개발 작업 검수: ${b.title ?? ''}`,
     `저장소: ${b.repo} · 브랜치: ${b.branch} · PR: ${b.pr_url ?? '-'}`,
@@ -236,18 +241,38 @@ export async function runDevloopReview(deps: ReviewDeps, taskId: string, runId: 
     if (!d.diff.trim()) return await finish({ outcome: 'blocked', billing: 'none', errorCode: 'EMPTY_DIFF', diffBytes: 0, diffSha256: diffSha });
     const meta = { diffBytes: d.bytes, diffSha256: diffSha };
 
-    // (4) CI 증거(같은 SHA)
+    // (4) CI 증거(같은 SHA). 신뢰 조건: 워크플로 정의가 기준 브랜치(승인된 main)와 같고, pull_request 이벤트·같은 경로·같은 head SHA
+    //     (pull_request 실행은 merge ref 에서 돌지만 head_sha 는 PR head — 근거에 함께 기록)
     if (begin.ci_required) {
-      const runs = (await gh.ciRuns(repo, head)).filter((r) => r.name === CI_WORKFLOW_NAME && r.headSha === head);
-      if (runs.some((r) => r.status === 'completed' && r.conclusion !== 'success' && r.conclusion !== 'skipped')) {
-        evidence.tests = 'ci_failed';
-        return await rework('CI_FAILED', `커밋 ${head.slice(0, 12)} 의 ${CI_WORKFLOW_NAME} 가 실패했습니다. GitHub Actions 로그를 확인해 고치십시오.`, meta);
+      const [wfHead, wfBase] = await Promise.all([gh.fileBlobSha(repo, CI_WORKFLOW_PATH, head), gh.fileBlobSha(repo, CI_WORKFLOW_PATH, baseBranch)]);
+      evidence.ci_workflow = { path: CI_WORKFLOW_PATH, head_blob: wfHead, base_blob: wfBase };
+      if (!wfBase || wfHead !== wfBase) {
+        evidence.tests = 'ci_untrusted_workflow';
+        return await finish({ outcome: 'blocked', billing: 'none', errorCode: wfBase ? 'CI_WORKFLOW_CHANGED' : 'CI_WORKFLOW_MISSING', ...meta,
+          comment: 'CI 워크플로 정의가 기준 브랜치와 다르거나 없습니다. 워크플로 변경은 관리자가 별도로 검토·병합한 뒤 재개하십시오.' });
       }
-      if (!runs.some((r) => r.status === 'completed' && r.conclusion === 'success')) {
+      const runs = (await gh.ciRuns(repo, head))
+        .filter((r) => r.name === CI_WORKFLOW_NAME && r.path === CI_WORKFLOW_PATH && r.event === 'pull_request' && r.headSha === head);
+      const done = runs.filter((r) => r.status === 'completed');
+      const ok = done.find((r) => r.conclusion === 'success');
+      const failed = done.find((r) => r.conclusion === 'failure');
+      const infra = done.find((r) => CI_INFRA_CONCLUSIONS.has(String(r.conclusion)));
+      if (ok) {
+        evidence.tests = 'ci_passed';
+        evidence.ci = { run_id: ok.id, head_sha: ok.headSha, event: ok.event, path: ok.path, note: 'pull_request 실행(merge ref), head_sha = PR head' };
+      } else if (failed) {
+        evidence.tests = 'ci_failed';
+        evidence.ci = { run_id: failed.id, conclusion: failed.conclusion };
+        return await rework('CI_FAILED', `커밋 ${head.slice(0, 12)} 의 ${CI_WORKFLOW_NAME}(실행 ${failed.id})가 실패했습니다. GitHub Actions 로그를 확인해 고치십시오.`, meta);
+      } else if (infra) {
+        evidence.tests = 'ci_infra';
+        evidence.ci = { run_id: infra.id, conclusion: infra.conclusion };
+        return await finish({ outcome: 'blocked', billing: 'none', errorCode: `CI_INFRA_${String(infra.conclusion).toUpperCase()}`, ...meta,
+          comment: 'CI 가 코드 결과가 아닌 환경 사유로 끝났습니다(취소·시간 초과·시작 실패 등). 재작업 시도를 쓰지 않고 보류합니다.' });
+      } else {
         evidence.tests = 'ci_pending';
         return await finish({ outcome: 'deferred', billing: 'none', errorCode: 'CI_PENDING', ...meta });
       }
-      evidence.tests = 'ci_passed';
     }
 
     // (5) 민감 정보: 추가된 줄 → 재작업 / 그 밖의 외부 전송 내용 → 보내지 않고 보류
@@ -266,10 +291,24 @@ export async function runDevloopReview(deps: ReviewDeps, taskId: string, runId: 
                  '작업 입력·저장소 기록에서 제거하고, 비밀이면 폐기·교체한 뒤 관리자가 재개하십시오.' });
     }
 
-    // (6) 모의 검수 — 판정 전 머리 SHA 재확인
+    // 판정 직전 재확인: 브랜치 머리·PR(열림·head)·merge-base 가 검수 시작 때와 같아야 한다
+    const recheck = async (): Promise<string | null> => {
+      try {
+        if ((await gh.branchHead(repo, branch)) !== head) return 'STALE_SHA_AFTER_REVIEW';
+        const p2 = await gh.pullRequest(repo, num!);
+        if (!p2 || p2.state !== 'open' || p2.headSha !== head || p2.baseRef !== baseBranch) return 'PR_CHANGED_AFTER_REVIEW';
+        if ((await gh.compareInfo(repo, baseBranch, head)).mergeBase !== cmp.mergeBase) return 'BASE_CHANGED_AFTER_REVIEW';
+        return null;
+      } catch {
+        return 'RECHECK_FAILED';
+      }
+    };
+
+    // (6) 모의 검수 — 판정 전 재확인
     if (begin.mode !== 'live') {
       const v = mockDevReview(begin);
-      if ((await gh.branchHead(repo, branch)) !== head) return await finish({ outcome: 'stale', billing: 'none', errorCode: 'STALE_SHA_AFTER_REVIEW', ...meta });
+      const changed = await recheck();
+      if (changed) return await finish({ outcome: 'stale', billing: 'none', errorCode: changed, ...meta });
       return await finish({ outcome: v.passed ? 'passed' : 'failed', billing: 'none', score: v.score, comment: v.comment, ...meta, criteria: { mock: 1 } });
     }
 
@@ -299,11 +338,9 @@ export async function runDevloopReview(deps: ReviewDeps, taskId: string, runId: 
     const verdict = parseReviewVerdict(r.text);
     if (!verdict || r.incomplete) return await finish({ ...base0, outcome: 'error', errorCode: r.incomplete ? 'INCOMPLETE' : 'VERDICT_PARSE' });
 
-    // (8) 검수 중 브랜치가 움직였으면 판정을 쓰지 않는다
-    const after = await gh.branchHead(repo, branch).catch(() => undefined);
-    if (after !== head) {
-      return await finish({ ...base0, outcome: 'stale', errorCode: after === undefined ? 'HEAD_RECHECK_FAILED' : 'STALE_SHA_AFTER_REVIEW' });
-    }
+    // (8) 검수 중 브랜치·PR·merge-base 가 바뀌었으면 판정을 쓰지 않는다
+    const changed = await recheck();
+    if (changed) return await finish({ ...base0, outcome: 'stale', errorCode: changed });
     return await finish({ ...base0, outcome: verdict.passed ? 'passed' : 'failed', score: verdict.score, comment: verdict.comment,
                           criteria: parseCriteria(r.text) });
   } catch (e) {

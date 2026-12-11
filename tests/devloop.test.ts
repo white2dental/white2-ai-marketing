@@ -101,9 +101,19 @@ describe('검수 실행기', () => {
     compareInfo: async () => ({ mergeBase: MB, status: 'ahead', aheadBy: 2, behindBy: 1 }),
     compareDiff: async () => ({ diff: '--- a/a\n+++ b/a\n+x\n', bytes: 20 }),
     ciRuns: async () => [],
+    fileBlobSha: async () => 'f'.repeat(40),
     ...over,
   });
   const live = { ...begin, pr_url: 'https://github.com/o/r/pull/3', base_branch: 'main' };
+  const run = (status: string, conclusion: string | null) =>
+    ({ id: 1, name: 'devloop-ci', path: '.github/workflows/devloop-ci.yml', event: 'pull_request', status, conclusion, headSha: H });
+  it('판정 직전 PR·merge-base 가 바뀌면 stale', async () => {
+    let n = 0;
+    const x = fakeRpc({ svc_devloop_review_begin: { ...live, mode: 'mock' } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ compareInfo: async () => ({ mergeBase: n++ === 0 ? MB : 'a'.repeat(40), status: 'ahead', aheadBy: 1, behindBy: 0 }) }),
+                             providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'stale', p_error_code: 'BASE_CHANGED_AFTER_REVIEW' });
+  });
   it('검수 범위는 제출 base 가 아니라 서버가 확인한 merge-base', async () => {
     const seen: string[] = [];
     const x = fakeRpc({ svc_devloop_review_begin: { ...live, mode: 'mock' } });
@@ -132,11 +142,25 @@ describe('검수 실행기', () => {
     expect(x.calls.map((c) => c[0])).not.toContain('svc_devloop_review_dispatch');
     expect(x.calls.at(-1)![1]).toMatchObject({ p_billing: 'released', p_error_code: 'PROVIDER_NOT_CONFIGURED' });
     x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
-    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [{ name: 'devloop-ci', status: 'in_progress', conclusion: null, headSha: H }] }), providerFor: () => null }, T, R);
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [run('in_progress', null)] }), providerFor: () => null }, T, R);
     expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'deferred', p_error_code: 'CI_PENDING' });
     x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
-    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [{ name: 'devloop-ci', status: 'completed', conclusion: 'failure', headSha: H }] }), providerFor: () => null }, T, R);
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [run('completed', 'failure')] }), providerFor: () => null }, T, R);
     expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'failed', p_error_code: 'CI_FAILED' });
+    x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [run('completed', 'timed_out')] }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'blocked', p_error_code: 'CI_INFRA_TIMED_OUT' });
+    // 다른 이벤트·경로·SHA 의 성공은 인정하지 않음
+    x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [{ ...run('completed', 'success'), event: 'push' },
+      { ...run('completed', 'success'), path: '.github/workflows/other.yml' }, { ...run('completed', 'success'), headSha: 'e'.repeat(40) }] }),
+      providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'deferred' });
+    // 워크플로 정의가 기준 브랜치와 다르면 보류
+    x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ fileBlobSha: async (_r, _p, ref) => (ref === 'main' ? 'a'.repeat(40) : 'b'.repeat(40)),
+      ciRuns: async () => [run('completed', 'success')] }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'blocked', p_error_code: 'CI_WORKFLOW_CHANGED' });
   });
   it('외부로 보낼 전체 내용(지시·삭제 줄)에 민감 정보가 있으면 보내지 않고 보류', async () => {
     const key = 'sk-' + 'proj-' + 'q'.repeat(30);

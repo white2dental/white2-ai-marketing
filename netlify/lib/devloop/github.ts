@@ -25,7 +25,10 @@ export interface PullInfo {
   baseRepo: string | null;
 }
 export interface CiRun {
+  id: number;
   name: string;
+  path: string;
+  event: string;
   status: string;
   conclusion: string | null;
   headSha: string;
@@ -42,6 +45,8 @@ export interface GitHubReader {
   pullRequest(repo: string, num: number): Promise<PullInfo | null>;
   /** head SHA 에 묶인 GitHub Actions 실행 목록(이름·상태·결론) */
   ciRuns(repo: string, headSha: string): Promise<CiRun[]>;
+  /** 파일의 blob SHA(ref 기준). 없으면 null — CI 워크플로가 승인된 기준 브랜치 정의와 같은지 확인 */
+  fileBlobSha(repo: string, path: string, ref: string): Promise<string | null>;
 }
 
 export class GitHubError extends Error {
@@ -121,10 +126,22 @@ export class GitHubRestReader implements GitHubReader {
 
   async ciRuns(repo: string, headSha: string): Promise<CiRun[]> {
     if (!REPO.test(repo) || !SHA.test(headSha)) throw new GitHubError('INVALID_REF', 0);
-    const j = await this.getJson<{ workflow_runs?: Array<{ name?: string; status?: string; conclusion?: string | null; head_sha?: string }> }>(
+    const j = await this.getJson<{ workflow_runs?: Array<{ id?: number; name?: string; path?: string; event?: string; status?: string;
+                                                           conclusion?: string | null; head_sha?: string }> }>(
       `/repos/${repo}/actions/runs?head_sha=${headSha}&per_page=20`);
-    return (j?.workflow_runs ?? []).map((r) => ({ name: String(r.name ?? ''), status: String(r.status ?? ''),
+    return (j?.workflow_runs ?? []).map((r) => ({ id: Number(r.id ?? 0), name: String(r.name ?? ''), path: String(r.path ?? ''),
+                                                   event: String(r.event ?? ''), status: String(r.status ?? ''),
                                                    conclusion: r.conclusion ?? null, headSha: String(r.head_sha ?? '') }));
+  }
+
+  async fileBlobSha(repo: string, path: string, ref: string): Promise<string | null> {
+    if (!REPO.test(repo) || !/^[A-Za-z0-9._/-]{1,200}$/.test(path) || path.includes('..') || !BRANCH.test(ref) || ref.includes('..')) {
+      throw new GitHubError('INVALID_REF', 0);
+    }
+    const j = await this.getJson<{ sha?: unknown; type?: unknown }>(`/repos/${repo}/contents/${path}?ref=${encodeURIComponent(ref)}`);
+    if (!j) return null;
+    if (j.type !== 'file' || typeof j.sha !== 'string' || !/^[0-9a-f]{40}$/.test(j.sha)) throw new GitHubError('GITHUB_MALFORMED', 200);
+    return j.sha;
   }
 
   async compareDiff(repo: string, base: string, head: string, maxBytes: number) {

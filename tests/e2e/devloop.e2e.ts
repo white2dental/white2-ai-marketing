@@ -43,8 +43,8 @@ const asUser = (uid: string, q: string) =>
 let repoDir = '';
 const prs = new Map<number, string>();
 let prSeq = 100;
-const ci = new Map<string, 'pending' | 'success' | 'failure' | 'none'>();
-let ciDefault: 'pending' | 'success' | 'failure' | 'none' = 'success';
+const ci = new Map<string, 'pending' | 'success' | 'failure' | 'cancelled' | 'none'>();
+let ciDefault: 'pending' | 'success' | 'failure' | 'cancelled' | 'none' = 'success';
 const git = (...args: string[]) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 const githubCalls: string[] = [];
 const github: GitHubReader = {
@@ -72,8 +72,15 @@ const github: GitHubReader = {
   },
   async ciRuns(_repo, headSha) {
     const st = ci.get(headSha) ?? ciDefault;
-    return st === 'none' ? [] : [{ name: 'devloop-ci', status: st === 'pending' ? 'in_progress' : 'completed',
-                                    conclusion: st === 'pending' ? null : st, headSha }];
+    return st === 'none' ? [] : [{ id: 9001, name: 'devloop-ci', path: '.github/workflows/devloop-ci.yml', event: 'pull_request',
+                                    status: st === 'pending' ? 'in_progress' : 'completed', conclusion: st === 'pending' ? null : st, headSha }];
+  },
+  async fileBlobSha(_repo, path, ref) {
+    try {
+      return git('rev-parse', `${ref.length === 40 ? ref : `refs/heads/${ref}`}:${path}`);
+    } catch {
+      return null;
+    }
   },
   async compareDiff(repo, base, head, maxBytes) {
     expect(repo).toBe(REPO);
@@ -86,7 +93,9 @@ const github: GitHubReader = {
 
 // ---- 가짜 Claude Code 클라우드 세션 (예약 작업 프롬프트 docs/devloop/ROUTINE_PROMPT.md 의 절차를 그대로 수행) -------
 let devToken = '';
-type Behavior = 'normal' | 'leak_secret_first' | 'push_after_submit' | 'tests_fail' | 'forge_base' | 'remove_main_secret';
+let lastBlocked = '';
+type Behavior = 'normal' | 'leak_secret_first' | 'push_after_submit' | 'tests_fail' | 'forge_base' | 'remove_main_secret'
+  | 'sensitive_feedback_after_fire' | 'change_workflow';
 let behavior: Behavior = 'normal';
 const sessions: Array<{ task: string; attempt: number; outcome: string }> = [];
 const bridge = async (action: string, args: Record<string, unknown>) =>
@@ -97,10 +106,19 @@ async function cloudSession(text: string): Promise<void> {
   const m = /^W2_DEVLOOP task_id=([0-9a-f-]{36}) dispatch_id=([0-9a-f-]{36})$/.exec(text);
   if (!m) throw new Error(`fire text format: ${text}`);
   const taskId = m[1];
-  const pre = await bridge('preflight', { task_id: taskId });
-  if (!pre.ok) throw new Error(`preflight: ${JSON.stringify(pre)}`);
-  if ((pre.result!.devloop as { block_reason: string | null }).block_reason) return;
   const dispatchId = m[2];
+  if (behavior === 'sensitive_feedback_after_fire') {
+    // 발사 뒤·세션 시작 전에 GPT 가 민감 형식이 든 피드백을 남김 → 세션으로 나가기 전에 막혀야 한다
+    await pgRpc.call('svc_agent_call', { p_token: gptToken, p_action: 'post_message',
+      p_args: { task_id: taskId, type: 'feedback', body: '참고 연락처 010-2468-1357' } });
+  }
+  const pre = await bridge('preflight', { task_id: taskId, dispatch_id: dispatchId });
+  if (!pre.ok) {
+    sessions.push({ task: taskId, attempt: 0, outcome: `preflight:${pre.message}` });
+    lastBlocked = JSON.stringify(pre);
+    return;
+  }
+  const payload = (pre.result!.task as { snapshot: unknown; reviews: Array<{ comment: string | null }> });
   const claim = await bridge('claim', { task_id: taskId, dispatch_id: dispatchId, session: 'e2e' });
   if (!claim.ok) {
     sessions.push({ task: taskId, attempt: 0, outcome: `claim:${claim.message}` });
@@ -109,7 +127,7 @@ async function cloudSession(text: string): Promise<void> {
   const runId = claim.result!.run_id as string;
   const attempt = claim.result!.attempt_no as number;
   const branch = claim.result!.branch as string;
-  const reviews = (pre.result!.reviews as Array<{ comment: string | null }>).map((r) => r.comment ?? '').join(' | ');
+  const reviews = payload.reviews.map((r) => r.comment ?? '').join(' | ');
 
   // 브랜치: 재작업이면 기존 브랜치에서, 아니면 main 에서
   const exists = (() => { try { git('rev-parse', '--verify', `refs/heads/${branch}`); return true; } catch { return false; } })();
@@ -120,6 +138,9 @@ async function cloudSession(text: string): Promise<void> {
     writeFileSync(join(repoDir, 'hidden.ts'), 'export const hidden = true;\n');
     git('add', '.');
     git('-c', 'user.email=claude@e2e', '-c', 'user.name=claude', 'commit', '-q', '-m', 'hidden');
+  }
+  if (behavior === 'change_workflow') {
+    writeFileSync(join(repoDir, '.github/workflows/devloop-ci.yml'), 'name: devloop-ci\non: pull_request\njobs: {}\n');
   }
   if (behavior === 'remove_main_secret') {
     execFileSync('git', ['-C', repoDir, 'rm', '-q', 'legacy.env'], { stdio: 'ignore' });
@@ -175,6 +196,7 @@ const providerFor = (p: string): Provider | null => (p === 'openai' ? new OpenAI
 // ---- 가짜 플랫폼: /fire 와 백그라운드 검수 함수 -----------------------------------------------------------------
 let fireStatus = 200;
 let pending: Array<Promise<unknown>> = [];
+let queued: string[] = [];
 const reviewReports: ReviewReport[] = [];
 const replay: Array<{ body: string; sig: string }> = [];
 const platformFetch: FetchLike = async (url, init) => {
@@ -184,7 +206,8 @@ const platformFetch: FetchLike = async (url, init) => {
     expect(h['anthropic-beta']).toBe('experimental-cc-routine-2026-04-01');
     if (fireStatus !== 200) return new Response('{"error":"x"}', { status: fireStatus });
     const text = (JSON.parse(String(init.body)) as { text: string }).text;
-    pending.push(cloudSession(text));
+    // 실제 클라우드 세션은 /fire 응답 뒤에 시작된다 → 점검(발사 기록) 이 끝난 뒤 실행
+    queued.push(text);
     return new Response(JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'session_e2e',
       claude_code_session_url: 'https://claude.ai/code/session_e2e' }), { status: 200 });
   }
@@ -208,12 +231,16 @@ const tick = async (): Promise<DevloopSchedulerReport> => {
   const p = pending;
   pending = [];
   await Promise.all(p);
+  const q = queued;
+  queued = [];
+  for (const text of q) await cloudSession(text);
   return r;
 };
 const status = (id: string) => one(`select status from public.work_tasks where id = '${id}'`);
 const runUntil = async (id: string, done: (s: string) => boolean, max = 12) => {
   for (let i = 0; i < max; i++) {
     if (done(status(id))) return i;
+    if (process.env.DL_DEBUG && i === max - 1) console.warn('DEBUG', status(id), JSON.stringify(sessions.slice(-3)), JSON.stringify(reviewReports.slice(-2)), one(`select hold_reason from public.work_tasks where id = '${id}'`));
     await tick();
   }
   return -1;
@@ -240,6 +267,8 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
     repoDir = mkdtempSync(join(tmpdir(), 'w2-devloop-'));
     execFileSync('git', ['init', '-q', '-b', 'main', repoDir]);
     writeFileSync(join(repoDir, 'README.md'), '# e2e\n');
+    execFileSync('mkdir', ['-p', join(repoDir, '.github/workflows')]);
+    writeFileSync(join(repoDir, '.github/workflows/devloop-ci.yml'), 'name: devloop-ci\non:\n  pull_request:\n    branches: [main]\n');
     git('add', '.');
     git('-c', 'user.email=a@e2e', '-c', 'user.name=a', 'commit', '-q', '-m', 'init');
 
@@ -263,7 +292,7 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
     ciDefault = 'success';
     fireStatus = 200;
     fireUrl = FIRE_URL;
-    devloopCfg('{"emergency_stop":false,"review_mode":"mock","ci_required":false}');
+    devloopCfg('{"emergency_stop":false,"review_mode":"mock","ci_required":false,"allow_self_reported_tests":false}');
   });
 
   afterAll(() => {
@@ -349,7 +378,7 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
   });
 
   it('실제 검수(가짜 GPT): 같은 SHA diff 로 검수, 불합격 → 재작업 → 통과, 비용은 기존 원장에 정산', async () => {
-    devloopCfg('{"review_mode":"live"}');
+    devloopCfg('{"review_mode":"live","allow_self_reported_tests":true}');
     openai.verdicts = [{ score: 60, passed: false }, { score: 96, passed: true }];
     openai.calls = 0;
     openai.prompts = [];
@@ -376,7 +405,7 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
   });
 
   it('제출 base 를 조작해도 서버가 merge-base 부터 전체 변경을 검수한다(실제 검수, 가짜 GPT)', async () => {
-    devloopCfg('{"review_mode":"live"}');
+    devloopCfg('{"review_mode":"live","allow_self_reported_tests":true}');
     behavior = 'forge_base';
     openai.verdicts = [{ score: 95, passed: true }];
     openai.prompts = [];
@@ -397,7 +426,7 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
     writeFileSync(join(repoDir, 'legacy.env'), `KEY=${'sk-' + 'proj-' + 'z'.repeat(30)}\n`);
     git('add', '.');
     git('-c', 'user.email=a@e2e', '-c', 'user.name=a', 'commit', '-q', '-m', 'legacy');
-    devloopCfg('{"review_mode":"live"}');
+    devloopCfg('{"review_mode":"live","allow_self_reported_tests":true}');
     behavior = 'remove_main_secret';
     const before = openai.calls;
     const id = await gptCreatesDevTask(false);
@@ -418,6 +447,36 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
     one(`update public.devloop_reviews set finished_at = now() - interval '6 minutes' where task_id = '${id}'`);
     expect(await runUntil(id, (s) => s === 'awaiting_approval')).toBeGreaterThan(0);
     expect(one(`select evidence ->> 'tests' from public.devloop_reviews where task_id = '${id}' and status = 'passed'`)).toBe('ci_passed');
+  });
+
+  it('발사 뒤 추가된 민감 정보는 실행기 세션으로 나가기 전에 차단되고 보류된다', async () => {
+    behavior = 'sensitive_feedback_after_fire';
+    const id = await gptCreatesDevTask(true);
+    expect(await runUntil(id, (s) => s === 'on_hold', 4)).toBeGreaterThan(0);
+    expect(sessions.filter((x) => x.task === id).map((x) => x.outcome)).toEqual(['preflight:SENSITIVE_PAYLOAD_BLOCKED']);
+    expect(lastBlocked).not.toContain('2468');
+    expect(one(`select count(*) from public.task_runs where task_id = '${id}'`)).toBe('0');
+    expect(one(`select hold_reason like '%PHONE%' and hold_reason not like '%2468%' from public.work_tasks where id = '${id}'`)).toBe('t');
+    closeOpen();
+  });
+
+  it('CI 필수: PR 이 CI 워크플로 정의를 바꾸면 CI 결과를 믿지 않고 보류', async () => {
+    devloopCfg('{"ci_required":true}');
+    behavior = 'change_workflow';
+    const id = await gptCreatesDevTask(true);
+    expect(await runUntil(id, (s) => s === 'on_hold')).toBeGreaterThan(0);
+    expect(one(`select status || ':' || error_code from public.devloop_reviews where task_id = '${id}'`)).toBe('blocked:CI_WORKFLOW_CHANGED');
+    closeOpen();
+  });
+
+  it('CI 필수: 환경 사유 종료(취소)는 재작업 시도를 쓰지 않고 보류', async () => {
+    devloopCfg('{"ci_required":true}');
+    ciDefault = 'cancelled';
+    const id = await gptCreatesDevTask(true);
+    expect(await runUntil(id, (s) => s === 'on_hold')).toBeGreaterThan(0);
+    expect(one(`select status || ':' || error_code from public.devloop_reviews where task_id = '${id}'`)).toBe('blocked:CI_INFRA_CANCELLED');
+    expect(one(`select attempt_count from public.work_tasks where id = '${id}'`)).toBe('1');
+    closeOpen();
   });
 
   it('감사 기록: 발사·점유·제출·검수 단계가 모두 남는다', () => {

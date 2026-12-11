@@ -18,8 +18,9 @@ select check_name, pass from (values
   ('설정 존재 · 변경 최소 역할 owner · 값 검증 트리거',
     (select min_role::text = 'owner' from public.system_settings where key = 'automation.devloop')
     and exists (select 1 from pg_trigger where tgname = 'system_settings_devloop_validate' and not tgisinternal)),
-  ('적용 직후 OFF · 비상 정지 해제 · 모의 검수 (관리자 승인 전 켜지 않음 — 켠 뒤에는 false 가 정상)',
-    (select (value ->> 'enabled') = 'false' and (value ->> 'review_mode') = 'mock' from public.system_settings where key = 'automation.devloop')),
+  ('적용 직후 OFF · 모의 검수 · CI 강제 OFF · 자기보고 허용 OFF (관리자 승인 전 — 바꾼 뒤에는 false 가 정상)',
+    (select (value ->> 'enabled') = 'false' and (value ->> 'review_mode') = 'mock' and (value ->> 'ci_required') = 'false'
+            and (value ->> 'allow_self_reported_tests') = 'false' from public.system_settings where key = 'automation.devloop')),
   ('svc_devloop_* 7개는 service_role 만 실행',
     (select count(*) = 7 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.proname like 'svc\_devloop\_%' and p.prosecdef
@@ -32,7 +33,7 @@ select check_name, pass from (values
   ('private 헬퍼 외부 실행 불가',
     not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'private' and p.proname in ('devloop_cfg', 'devloop_block_reason', 'devloop_sensitive', 'devloop_eligible', 'devloop_hold',
-                                                    'devloop_output_error', 'devloop_review_errors', 'devloop_instruction_snapshot',
+                                                    'devloop_output_error', 'devloop_review_errors', 'devloop_instruction_snapshot', 'devloop_executor_payload',
                                                     'devloop_validate_settings')
         and (has_function_privilege('authenticated', p.oid, 'execute') or has_function_privilege('service_role', p.oid, 'execute')))),
   ('텍스트 워커의 development 제외 유지',

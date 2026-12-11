@@ -19,7 +19,7 @@ const DISPATCH_LABELS: Record<string, string> = {
 };
 const REVIEW_LABELS: Record<string, string> = {
   started: '검수 시작', reserved: '예산 예약', dispatched: '검수 호출 중', passed: '통과', failed: '불합격(재작업)',
-  stale: '커밋 변경(보류)', blocked: '차단(보류)', error: '오류', cancelled: '작업 변경', superseded: '새 지시로 재검수', deferred: 'CI 대기',
+  stale: '커밋·PR 변경(보류)', blocked: '차단(보류)', error: '오류', cancelled: '작업 변경', superseded: '새 지시로 재검수', deferred: 'CI 대기',
 };
 const tone = (s: string) => (['passed', 'done', 'claimed'].includes(s) ? 'good' : ['failed', 'stale', 'blocked', 'error', 'expired'].includes(s) ? 'warning' : 'neutral');
 
@@ -101,9 +101,24 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
             <button className="btn" onClick={() => change({ emergency_stop: false }, '비상 정지를 해제합니다.', '비상 정지를 해제했습니다.')}>정지 해제</button>
           )}
           {isOwner && (
-            <button className="btn" onClick={() => change({ review_mode: s.review_mode === 'mock' ? 'live' : 'mock' },
-              s.review_mode === 'mock' ? '실제 검수로 바꿉니다. 운영 작업만 대상이 되며 검수 1회마다 예산 원장에 비용이 기록됩니다.' : '모의 검수로 바꿉니다(테스트 작업만 대상).',
+            <button className="btn" onClick={() => change(
+              s.review_mode === 'mock'
+                ? (s.ci_required ? { review_mode: 'live' } : { review_mode: 'live', allow_self_reported_tests: true })
+                : { review_mode: 'mock' },
+              s.review_mode === 'mock'
+                ? (s.ci_required
+                    ? '실제 검수로 바꿉니다. 운영 작업만 대상이 되며 검수 1회마다 예산 원장에 비용이 기록됩니다.'
+                    : '실제 검수로 바꿉니다. CI 강제가 꺼져 있어 테스트 결과는 실행기 자기보고로만 확인됩니다(관리자 명시 허용으로 기록). 검수 1회마다 비용이 기록됩니다. 진행하시겠습니까?')
+                : '모의 검수로 바꿉니다(테스트 작업만 대상).',
               '검수 모드를 바꿨습니다.')}>{s.review_mode === 'mock' ? '실제 검수로 전환' : '모의 검수로 전환'}</button>
+          )}
+          {isOwner && (
+            <button className="btn" onClick={() => change(
+              s.ci_required ? (s.review_mode === 'live' ? { ci_required: false, allow_self_reported_tests: true } : { ci_required: false }) : { ci_required: true },
+              s.ci_required
+                ? 'CI 강제를 끕니다. 테스트 결과는 실행기 자기보고로만 확인됩니다' + (s.review_mode === 'live' ? '(실제 검수 중이므로 자기보고 명시 허용으로 기록)' : '') + '. 진행하시겠습니까?'
+                : 'CI 강제를 켭니다. 같은 커밋의 GitHub Actions devloop-ci 성공(워크플로 정의가 main 과 같을 때)이 있어야 검수가 진행됩니다.',
+              'CI 설정을 바꿨습니다.')}>{s.ci_required ? 'CI 강제 끄기' : 'CI 강제 켜기'}</button>
           )}
         </div>
       }
@@ -112,7 +127,8 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
         <StatTile label="상태" value={<Badge tone={d.block_reason || conn?.devloop?.routine === false ? 'neutral' : 'good'}>
             {d.block_reason ? BLOCK_LABELS[d.block_reason] ?? d.block_reason : conn?.devloop?.routine === false ? '켜짐 · 실행기 미연동' : '동작 중'}</Badge>}
           hint="켜기·실제 검수 전환 소유자 · 끄기·비상 정지 관리자" />
-        <StatTile label="검수 모드" value={<span className="small">{s.review_mode === 'mock' ? '모의 (테스트 작업만)' : '실제 (운영 작업만)'}</span>} hint={`통과 기준 ${s.pass_score}점 · 검수 ${s.reviewer_agent}`} />
+        <StatTile label="검수 모드" value={<span className="small">{s.review_mode === 'mock' ? '모의 (테스트 작업만)' : '실제 (운영 작업만)'}</span>}
+          hint={`통과 기준 ${s.pass_score}점 · 테스트 증거 ${s.ci_required ? 'CI 필수' : s.allow_self_reported_tests ? '자기보고(명시 허용)' : '자기보고'}`} />
         <StatTile label="실행기 연결" value={conn?.devloop == null ? '확인 불가' : conn.devloop.routine ? <Badge tone="good">설정됨</Badge> : <NotConnectedBadge text="미연동" />}
           hint="Claude Code 예약 작업 API 트리거 (서버 전용)" />
         <StatTile label="GitHub 읽기" value={conn?.devloop == null ? '확인 불가' : conn.devloop.github ? <Badge tone="good">설정됨</Badge> : <NotConnectedBadge text="미연동" />}

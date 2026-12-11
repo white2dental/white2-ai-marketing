@@ -38,6 +38,7 @@ drop function if exists private.devloop_update(jsonb, text);
 drop function if exists private.devloop_issue_token(text, integer);
 drop function if exists private.devloop_revoke_token(uuid, text);
 drop function if exists private.devloop_review_errors(uuid, uuid);
+drop function if exists private.devloop_executor_payload(public.work_tasks);
 drop function if exists private.devloop_instruction_snapshot(uuid);
 drop function if exists private.devloop_output_error(public.work_tasks, jsonb);
 drop function if exists private.devloop_hold(uuid, text, public.task_status);

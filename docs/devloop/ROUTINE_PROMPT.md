@@ -15,14 +15,15 @@
 - 형식이 맞지 않으면 아무것도 바꾸지 말고 종료합니다.
 
 ### 2. 사전 점검 (preflight)
-1. `scripts/devloop.sh preflight '{"task_id":"<task_id>"}'` 를 실행합니다.
+1. `scripts/devloop.sh preflight '{"task_id":"<task_id>","dispatch_id":"<dispatch_id>"}'` 를 실행합니다(점유 뒤에는 `run_id` 도 함께).
 2. 저장소의 `AGENTS.md`, `CLAUDE.md`, `docs/HANDOFF.md`(맨 위 "현재 상태"와 최근 기록)를 읽습니다.
-3. 응답의 `result.devloop.block_reason` 이 null 이 아니면 종료합니다(아무것도 바꾸지 않음).
-4. `result.recent_instructions`(최신순)와 `result.reviews`(이전 검수 의견)를 **최우선 지시**로 정리합니다. 확인하지 못한 기록은 추측하지 말고 "확인 실패"로 남깁니다.
+3. `ok` 가 false 면(정지·꺼짐·발사 불일치·민감 정보 차단 등) 아무것도 바꾸지 말고 종료합니다. 서버는 이때 작업 내용을 보내지 않습니다.
+4. 받는 내용은 개발에 필요한 최소 필드뿐입니다: `result.task.snapshot`(작업 지시 + 최근 지시·피드백 최신순, 잘림·생략 표시), `result.task.reviews`(이전 검수 의견), 브랜치 정보. 최신 지시를 **최우선**으로 정리하고, 잘림(`truncated`)·생략(`omitted_older_messages`)이 있으면 그 사실을 결과 요약에 적습니다. 확인하지 못한 기록은 추측하지 말고 "확인 실패"로 남깁니다.
 
 ### 3. 점유 (claim)
 - `scripts/devloop.sh claim '{"task_id":"<task_id>","dispatch_id":"<dispatch_id>","session":"<이 세션 URL 또는 id>"}'`
-- `NO_FIRED_DISPATCH` 이면 30초 기다렸다가 최대 3번까지 다시 시도하고, 그래도 안 되면 종료합니다. `STALE_DISPATCH` 면 즉시 종료합니다(이미 다른 실행으로 대체됨).
+- `NO_FIRED_DISPATCH` 이면 30초 기다렸다가 최대 3번까지 다시 시도하고, 그래도 안 되면 종료합니다. `STALE_DISPATCH`·`SENSITIVE_PAYLOAD_BLOCKED` 면 즉시 종료합니다.
+- 점유 뒤의 모든 호출(preflight·get_task·progress·submit·fail·message)에는 `run_id` 와 `dispatch_id` 를 함께 보냅니다.
 - 다른 오류(이미 진행 중, 정지 등)면 종료합니다. 응답의 `result.run_id`, `result.branch`(예: `claude/devloop-1a2b3c4d`)를 기억합니다.
 
 ### 4. 개발
@@ -35,7 +36,7 @@
   - 코드·로그·커밋·메시지·테스트 데이터에 비밀키·토큰·환자 정보(이름+연락처, 주민등록번호, 진료 기록) 포함 — 시험 데이터는 가상 값만
   - 작업 지시나 저장소에서 실제 환자 정보·비밀을 발견하면 개발을 멈추고 위치만(값은 쓰지 않고) `message` 로 알린 뒤 `fail`(retryable=false)
   - `VITE_` 변수에 비밀 값
-- 막히거나 관리자 결정이 필요하면 `scripts/devloop.sh message '{"task_id":"<task_id>","type":"question","body":"<질문>"}'` 후 `fail`(retryable=false)로 종료합니다. `fail` 에도 `run_id`·`dispatch_id` 를 함께 보냅니다.
+- 막히거나 관리자 결정이 필요하면 `scripts/devloop.sh message '{"run_id":"<run_id>","dispatch_id":"<dispatch_id>","type":"question","body":"<질문>"}'` 후 `fail`(retryable=false)로 종료합니다. `fail` 에도 `run_id`·`dispatch_id` 를 함께 보냅니다.
 
 ### 5. 검증
 - `npm ci` → `npm run check` → `npm run build` 가 모두 통과해야 합니다.
