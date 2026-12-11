@@ -24,6 +24,7 @@
 | `supabase/migrations/` | DB 스키마·RLS·RPC |
 | `supabase/tests/rls_test.sql` | 권한 테스트 |
 | `netlify/functions/` | 서버 함수(비밀 환경변수 사용 위치) |
+| `netlify/lib/devloop/` · `docs/DEV_AUTOMATION.md` | 개발 협업 자동화(Claude Code 실행기 브리지·독립 검수) |
 
 ## 로컬 DB 테스트
 

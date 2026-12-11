@@ -37,6 +37,7 @@ import {
   validateIssueToken,
   validateModelForm,
 } from './automationLogic';
+import { DevloopPanel } from './DevloopPanel';
 import { useAsyncData } from './useAsyncData';
 
 /** Phase 2-B: 자동 협업 엔진 관리 (실행 모드·비상 정지·비용 한도·에이전트 연결·토큰) */
@@ -80,6 +81,7 @@ export function AutomationPage() {
         <>
           <ModePanel s={s} conn={env.data ?? null} isAdmin={isAdmin} isOwner={isOwner} onChanged={status.reload} />
           <SchedulePanel s={s} conn={env.data ?? null} isAdmin={isAdmin} isOwner={isOwner} onChanged={status.reload} />
+          {isAdmin && <DevloopPanel conn={env.data ?? null} isOwner={isOwner} />}
           <BudgetPanel s={s} isOwner={isOwner} onChanged={status.reload} />
           <AgentsPanel s={s} conn={env.data ?? null} isOwner={isOwner} onChanged={status.reload} />
           {s.tokens && <TokensPanel s={s} isOwner={isOwner} isAdmin={isAdmin} onChanged={status.reload} />}

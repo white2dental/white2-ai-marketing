@@ -59,3 +59,51 @@ export async function runWorkerOnce(): Promise<WorkerRunResponse> {
   if (!body) throw new Error(`워커 실행 실패 (HTTP ${res.status})`);
   return body;
 }
+
+// ---- 개발 협업 자동화 (dev loop) ----------------------------------------------------------------
+export interface DevloopSettings {
+  enabled: boolean;
+  emergency_stop: boolean;
+  review_mode: 'mock' | 'live';
+  executor_agent: string;
+  reviewer_agent: string;
+  repo: string;
+  base_branch: string;
+  pass_score: number;
+  claim_timeout_minutes: number;
+  max_fires_per_attempt: number;
+  max_fires_per_hour: number;
+  review_max_input_tokens: number;
+  review_max_output_tokens: number;
+  max_diff_bytes: number;
+  max_review_errors: number;
+}
+
+export interface DevloopStatus {
+  settings: DevloopSettings;
+  block_reason: string | null;
+  tokens: Array<{ id: string; label: string; prefix: string; created_at: string; expires_at: string; revoked_at: string | null;
+                  last_used_at: string | null; use_count: number }>;
+  dispatches: Array<{ id: string; task_id: string; title: string; attempt_no: number; fire_no: number; status: string; created_at: string;
+                      fired_at: string | null; claimed_at: string | null; finished_at: string | null; http_status: number | null;
+                      session_url: string | null; error: string | null }>;
+  reviews: Array<{ id: string; task_id: string; title: string; attempt_no: number; mode: 'mock' | 'live'; branch: string; head_sha: string;
+                   pr_url: string | null; status: string; score: number | null; error_code: string | null; created_at: string;
+                   finished_at: string | null; actual_krw: number | null }>;
+  open_tasks: number;
+  requests_24h: number;
+  failed_requests_24h: number;
+}
+
+/** admin 이상 조회 */
+export const getDevloopStatus = () => rpc<DevloopStatus>('devloop_get_status', {});
+/** 켜기·실제 검수 전환·한도 변경은 owner, 끄기·비상 정지 켜기는 admin (서버 재검사) */
+export const updateDevloop = (patch: Partial<DevloopSettings>, reason: string) =>
+  rpc<{ changed: boolean; version?: number }>('devloop_update', { p_patch: patch, p_reason: reason });
+export const issueDevloopToken = (label: string, expiresDays: number) =>
+  rpc<{ id: string; token: string; token_prefix: string; expires_at: string; notice: string }>('devloop_issue_token', {
+    p_label: label,
+    p_expires_days: expiresDays,
+  });
+export const revokeDevloopToken = (tokenId: string, reason: string) =>
+  rpc<{ revoked: boolean }>('devloop_revoke_token', { p_token_id: tokenId, p_reason: reason });

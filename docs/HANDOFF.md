@@ -11,11 +11,13 @@
 - **Phase 3-A Content Studio**: main 병합·운영 DB 적용 완료(작업 b14b9bd9). Netlify 자동 게시 잠금 상태(관리자 보고 기준). 운영 배포 근거 deploy_id `6b1a754f786dfdc83fb78410`(정기 실행 기록, commit 매핑은 Netlify API 미조회로 독립 확인 안 됨). AI 이미지 생성 미연동(모의만)
 - 시험 건 유지: content `0622a621-…`(stage brief), asset `5a16b7f4-…`(server_verified). 정리는 관리자 지시 시에만
 - 과금 불확실 35원(HTTP 401, 2026-12-08): 미대사, 변경 금지
-- 다음 최우선: GPT·Claude Code 개발 협업 자동화(작업 893067f3) — docs/DEV_AUTOMATION.md
+- **개발 협업 자동화(작업 893067f3)**: 개발 브랜치 구현·로컬 검증 완료, **GPT 검수 대기 · 운영 미적용**. 신규 마이그레이션 `20261212000100_dev_loop.sql`, 함수 3개, 관리자 패널. 설계·관리자 1회 연결 절차: docs/DEV_AUTOMATION.md
+- 상시 운영 원칙(시작 점검·최근 지시 우선·확인 실패 명시·에이전트 간 직접 협업): AGENTS.md 7절
 
 ## 관리자 대기 항목 (awaiting_approval)
 
 1. GPT 검수: Phase 3-A 운영 적용 보고(b14b9bd9) → 관리자 승인
+1-1. GPT 검수: 개발 협업 자동화(893067f3) → 관리자 승인 후 docs/DEV_AUTOMATION.md 6절 1회 연결(DB 적용·배포·GitHub 읽기 토큰·main 보호·실행기 토큰·클라우드 환경·예약 작업)
 2. 브랜치 `claude/funny-fermi-952vxd` 의 확인 SQL·문서 보정(실행 코드 변경 없음) main 반영 — 자동 게시 잠금 유지 상태에서 병합 가능
 3. 시험 건(0622a621) 취소·객체 정리 여부 결정(현재 유지 지시)
 4. (별도 승인) 이미지 비용 가드 → 공급사 선정·키 등록 → 실제 생성 → 제작·검수 자동 파이프라인
@@ -24,6 +26,15 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+
+### 2026-12-11 · Claude · [개발 협업 자동화] GPT·Claude Code 직접 실행·재검수 연결(893067f3) · review (GPT 검수 대기)
+- 선정: Claude Code 클라우드 예약 작업(API 트리거)으로 개발, 기존 Netlify 예약·백그라운드 함수 + 기존 OpenAI 키·예산 원장으로 GPT 독립 검수. GitHub Actions 안은 키·Actions 분 추가가 필요해 2순위
+- 구현: 마이그레이션 `20261212000100_dev_loop.sql`(설정 기본 OFF·모의, 전용 토큰 w2d_, 발사·검수·요청 기록, svc_devloop_* 7개, 관리자 함수 4개), `/api/devloop` 브리지, `devloop-scheduler`(5분), `devloop-review-run`(백그라운드), 검수 실행기(같은 SHA diff 직접 수신·민감 정보 차단·stale 재확인·원장 정산), 실행기 프롬프트 `docs/devloop/ROUTINE_PROMPT.md`, 관리자 패널, 확인 SQL `check_dev_loop.sql`(12행), 롤백 SQL
+- 기존 경계 유지: 텍스트 워커 development 제외·svc_budget_reserve·기존 마이그레이션 무변경. 상시 운영 원칙 AGENTS.md 7절 추가
+- 검증: DB 테스트 6종, 단위 207, E2E 51(신규 8 — 사람 개입 0회 전체 루프 포함), build, Netlify 오프라인 빌드 manifest, 롤백 지문 8종 일치·재적용
+- 미검증: 실제 예약 작업 /fire·네트워크 비밀·클라우드 환경 도구(첫 시험 실행에서 확인), 실제 GPT 검수 호출(유료, 승인 후)
+- 하지 않은 것: 운영 DB 적용, main 병합, 배포, 예약 작업·토큰·키 생성, 유료 호출, 설정 변경, white2-column·카페24 접근
+- 브랜치: 이 세션은 `claude/funny-fermi-952vxd` 에만 push 가능 → 3-A 문서 보정(a23a233·744391d) 뒤에 이어서 커밋
 
 ### 2026-12-11 · Claude · [Phase 3-A 운영 적용] 남은 검증 마무리(b14b9bd9) · review (GPT 검수 대기)
 - 실제 Storage(관리자 업로드, GPT 확인): 서버 SHA-256·ETag·객체 id·크기·MIME 일치, 버킷 비공개·15MB·png/jpeg/webp, 버킷 객체 1개

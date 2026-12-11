@@ -12,7 +12,7 @@ for f in "$ROOT"/supabase/migrations/*.sql; do
   echo "apply: $(basename "$f")"
   psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$f"
 done
-for t in rls_test collab_test collab_auto_test collab_sched_test studio_test; do
+for t in rls_test collab_test collab_auto_test collab_sched_test studio_test devloop_test; do
   echo "test: $t"
   psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/$t.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
 done

@@ -1,0 +1,346 @@
+/**
+ * 개발 협업 자동화 E2E — 관리자 중계·세션 재호출 없이 전체 루프가 도는지 확인
+ *
+ *   GPT(gpt-main)가 기존 게이트웨이로 개발 작업 등록(input.devloop=true)
+ *   → 예약 점검(runDevloopCheck) → /fire(가짜 Claude Code 예약 작업 API) → 가짜 "클라우드 세션"이
+ *     /api/devloop 브리지(svc_devloop_call)로 사전 점검·점유 → 실제 로컬 git 저장소에 브랜치·커밋 → 결과 제출
+ *   → 다음 점검 → 서명된 검수 트리거(가짜 백그라운드 함수) → runDevloopReview 가 git 에서 같은 SHA diff 를 직접 읽어 검수
+ *   → 불합격이면 다음 점검에서 자동 재발사·재작업 → 통과하면 기존 관리자 승인 대기
+ *
+ * 로컬 PostgreSQL + 임시 git 저장소. 네트워크·유료 호출·운영 DB 접속 없음. 실행: ./scripts/test-worker-e2e.sh devloop
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  REVIEW_SIGNATURE_HEADER,
+  REVIEW_TRIGGER_PATH,
+  runDevloopCheck,
+  verifyReviewTrigger,
+  type DevloopSchedulerReport,
+} from '../../netlify/lib/devloop/dispatcher';
+import type { GitHubReader } from '../../netlify/lib/devloop/github';
+import { runDevloopReview, type ReviewReport } from '../../netlify/lib/devloop/review';
+import { OpenAIProvider, type FetchLike, type Provider } from '../../netlify/lib/worker/providers';
+import { e2eEnabled, pgRpc, sql } from './pgRpc';
+
+const OWNER = '00000000-0000-0000-0000-0000000000d1';
+const ADMIN = '00000000-0000-0000-0000-0000000000d2';
+const PREFIX = 'DEVLOOP-E2E';
+const SECRET = 'e2e-devloop-trigger-secret-0123456789abcdef';
+const SITE = 'https://w2-devloop-e2e.netlify.app';
+const FIRE_URL = 'https://api.anthropic.com/v1/claude_code/routines/trig_01E2ETESTROUTINE0001/fire';
+const FIRE_TOKEN = 'e2e-routine-token-not-a-real-secret';
+const REPO = 'white2dental/white2-ai-marketing';
+
+const one = (q: string) => sql(q);
+const asUser = (uid: string, q: string) =>
+  sql(`set role authenticated; select set_config('request.jwt.claim.sub', '${uid}', false); ${q}`).split('\n').pop()!;
+
+// ---- 임시 git 저장소 + 가짜 GitHub 읽기(실제 git 명령으로 브랜치 머리·diff 계산) -----------------------------
+let repoDir = '';
+const git = (...args: string[]) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+const githubCalls: string[] = [];
+const github: GitHubReader = {
+  async branchHead(repo, branch) {
+    githubCalls.push(`head ${branch}`);
+    expect(repo).toBe(REPO);
+    try {
+      return git('rev-parse', '--verify', `refs/heads/${branch}`);
+    } catch {
+      return null;
+    }
+  },
+  async compareDiff(repo, base, head, maxBytes) {
+    expect(repo).toBe(REPO);
+    githubCalls.push(`diff ${base.slice(0, 7)}...${head.slice(0, 7)}`);
+    const diff = git('diff', `${base}...${head}`) + '\n';
+    const bytes = Buffer.byteLength(diff);
+    return bytes > maxBytes ? { tooLarge: true as const, bytes } : { diff, bytes };
+  },
+};
+
+// ---- 가짜 Claude Code 클라우드 세션 (예약 작업 프롬프트 docs/devloop/ROUTINE_PROMPT.md 의 절차를 그대로 수행) -------
+let devToken = '';
+type Behavior = 'normal' | 'leak_secret_first' | 'push_after_submit' | 'tests_fail';
+let behavior: Behavior = 'normal';
+const sessions: Array<{ task: string; attempt: number; outcome: string }> = [];
+const bridge = async (action: string, args: Record<string, unknown>) =>
+  pgRpc.call<{ ok: boolean; error?: string; message?: string; result?: Record<string, unknown> }>('svc_devloop_call',
+    { p_token: devToken, p_action: action, p_args: args });
+
+async function cloudSession(text: string): Promise<void> {
+  const m = /^W2_DEVLOOP task_id=([0-9a-f-]{36}) dispatch_id=([0-9a-f-]{36})$/.exec(text);
+  if (!m) throw new Error(`fire text format: ${text}`);
+  const taskId = m[1];
+  const pre = await bridge('preflight', { task_id: taskId });
+  if (!pre.ok) throw new Error(`preflight: ${JSON.stringify(pre)}`);
+  if ((pre.result!.devloop as { block_reason: string | null }).block_reason) return;
+  const claim = await bridge('claim', { task_id: taskId, session: 'e2e' });
+  if (!claim.ok) {
+    sessions.push({ task: taskId, attempt: 0, outcome: `claim:${claim.message}` });
+    return;
+  }
+  const runId = claim.result!.run_id as string;
+  const attempt = claim.result!.attempt_no as number;
+  const branch = claim.result!.branch as string;
+  const reviews = (pre.result!.reviews as Array<{ comment: string | null }>).map((r) => r.comment ?? '').join(' | ');
+
+  // 브랜치: 재작업이면 기존 브랜치에서, 아니면 main 에서
+  const exists = (() => { try { git('rev-parse', '--verify', `refs/heads/${branch}`); return true; } catch { return false; } })();
+  git('checkout', '-q', exists ? branch : '-b', ...(exists ? [] : [branch, 'main']));
+  const leak = behavior === 'leak_secret_first' && attempt === 1;
+  writeFileSync(join(repoDir, 'feature.ts'),
+    `// 시도 ${attempt}\nexport const feature = ${attempt};\n` +
+    (leak ? `const key = '${'sk-' + 'proj-' + 'x'.repeat(30)}';\n` : '') +
+    (reviews ? `// 반영한 검수 의견: ${reviews.replace(/\n/g, ' ').slice(0, 120)}\n` : ''));
+  git('add', '.');
+  git('-c', 'user.email=claude@e2e', '-c', 'user.name=claude', 'commit', '-q', '-m', `devloop 시도 ${attempt}`);
+  await bridge('progress', { run_id: runId, progress: 60, note: '구현·테스트 완료' });
+  const tests = behavior === 'tests_fail' ? { check: 'fail', build: 'pass', db: 'not_needed' } : { check: 'pass', build: 'pass', db: 'not_needed' };
+  const sub = await bridge('submit', {
+    run_id: runId, summary: `시도 ${attempt}: feature.ts 갱신`, output: { files: ['feature.ts'] },
+    devloop: { branch, base_sha: git('merge-base', 'main', 'HEAD'), head_sha: git('rev-parse', 'HEAD'),
+               pr_url: `https://github.com/${REPO}/pull/7`, tests },
+  });
+  if (!sub.ok) {
+    await bridge('fail', { run_id: runId, error_code: 'TESTS_FAILED', error_message: String(sub.message), retryable: true });
+    sessions.push({ task: taskId, attempt, outcome: `fail:${sub.message}` });
+    git('checkout', '-q', 'main');
+    return;
+  }
+  if (behavior === 'push_after_submit') {
+    writeFileSync(join(repoDir, 'late.ts'), 'export const late = 1;\n');
+    git('add', '.');
+    git('-c', 'user.email=claude@e2e', '-c', 'user.name=claude', 'commit', '-q', '-m', 'late push');
+  }
+  git('checkout', '-q', 'main');
+  sessions.push({ task: taskId, attempt, outcome: 'submitted' });
+}
+
+// ---- 가짜 GPT(OpenAI Responses) — 실제 호출 모드 검수용 -----------------------------------------------------
+const openai = { calls: 0, verdicts: [] as Array<{ score: number; passed: boolean }>, prompts: [] as string[] };
+const openaiFetch: FetchLike = async (url, init) => {
+  expect(url).toBe('https://api.openai.com/v1/responses');
+  openai.calls++;
+  const body = JSON.parse(String(init.body)) as { input: string };
+  openai.prompts.push(body.input);
+  const v = openai.verdicts.shift() ?? { score: 95, passed: true };
+  return new Response(JSON.stringify({ status: 'completed',
+    output: [{ type: 'message', content: [{ type: 'output_text',
+      text: JSON.stringify({ ...v, comment: v.passed ? '지시 충족, 테스트 충분' : '경계 검사 테스트 추가 필요', criteria: { security: 90 } }) }] }],
+    usage: { input_tokens: 3000, output_tokens: 200 } }), { status: 200, headers: { 'x-request-id': `req_${openai.calls}` } });
+};
+const providerFor = (p: string): Provider | null => (p === 'openai' ? new OpenAIProvider('k', openaiFetch) : null);
+
+// ---- 가짜 플랫폼: /fire 와 백그라운드 검수 함수 -----------------------------------------------------------------
+let fireStatus = 200;
+let pending: Array<Promise<unknown>> = [];
+const reviewReports: ReviewReport[] = [];
+const replay: Array<{ body: string; sig: string }> = [];
+const platformFetch: FetchLike = async (url, init) => {
+  const h = init.headers as Record<string, string>;
+  if (url === FIRE_URL) {
+    expect(h.authorization).toBe(`Bearer ${FIRE_TOKEN}`);
+    expect(h['anthropic-beta']).toBe('experimental-cc-routine-2026-04-01');
+    if (fireStatus !== 200) return new Response('{"error":"x"}', { status: fireStatus });
+    const text = (JSON.parse(String(init.body)) as { text: string }).text;
+    pending.push(cloudSession(text));
+    return new Response(JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'session_e2e',
+      claude_code_session_url: 'https://claude.ai/code/session_e2e' }), { status: 200 });
+  }
+  if (url === `${SITE}${REVIEW_TRIGGER_PATH}`) {
+    const body = String(init.body);
+    replay.push({ body, sig: h[REVIEW_SIGNATURE_HEADER] });
+    const v = verifyReviewTrigger(SECRET, body, h[REVIEW_SIGNATURE_HEADER] ?? null, Date.now());
+    expect(v.ok).toBe(true);
+    if (v.ok) pending.push(runDevloopReview({ rpc: pgRpc, github, providerFor }, v.payload.task_id, v.payload.run_id).then((r) => reviewReports.push(r)));
+    return new Response(null, { status: 202 });
+  }
+  throw new Error(`unexpected url ${url}`);
+};
+
+let fireUrl: string | null = FIRE_URL;
+const tick = async (): Promise<DevloopSchedulerReport> => {
+  // 실제 실행 간격(5분)을 압축해 돌리므로 브리지의 분당 호출 제한 기록만 비운다(테스트 전용)
+  one(`delete from public.devloop_requests where created_at > now() - interval '1 hour'`);
+  const r = await runDevloopCheck({ rpc: pgRpc, fetchFn: platformFetch, fireUrl, fireToken: FIRE_TOKEN, triggerSecret: SECRET,
+                                    siteUrl: SITE, deploy: { id: 'dep-devloop-e2e', published: true } });
+  const p = pending;
+  pending = [];
+  await Promise.all(p);
+  return r;
+};
+const status = (id: string) => one(`select status from public.work_tasks where id = '${id}'`);
+const runUntil = async (id: string, done: (s: string) => boolean, max = 12) => {
+  for (let i = 0; i < max; i++) {
+    if (done(status(id))) return i;
+    await tick();
+  }
+  return -1;
+};
+const devloopCfg = (patch: string) => one(`update public.system_settings set value = value || '${patch}'::jsonb where key = 'automation.devloop'`);
+
+// GPT 가 기존 에이전트 게이트웨이로 개발 작업을 등록(관리자 개입 없음)
+let gptToken = '';
+let seq = 0;
+const gptCreatesDevTask = async (isTest: boolean, extra: Record<string, unknown> = {}) => {
+  const r = await pgRpc.call<{ ok: boolean; result: { task_id: string } }>('svc_agent_call', {
+    p_token: gptToken, p_action: 'create_task', p_args: {
+      title: `${PREFIX} ${++seq}`, task_type: 'development', assign_to: 'claude-main', priority: 1, is_test: isTest,
+      instruction: 'feature.ts 에 기능 상수를 추가하고 테스트하라', input: { devloop: true, instruction: 'feature.ts 에 기능 상수를 추가', ...extra },
+    } });
+  expect(r.ok).toBe(true);
+  return r.result.task_id;
+};
+const closeOpen = () => one(`update public.work_tasks set status = 'cancelled', lock_expires_at = null
+                               where title like '${PREFIX}%' and status not in ('done','cancelled','awaiting_approval')`);
+
+describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없는 개발 → 독립 검수 → 재작업 → 승인 대기)', () => {
+  beforeAll(() => {
+    repoDir = mkdtempSync(join(tmpdir(), 'w2-devloop-'));
+    execFileSync('git', ['init', '-q', '-b', 'main', repoDir]);
+    writeFileSync(join(repoDir, 'README.md'), '# e2e\n');
+    git('add', '.');
+    git('-c', 'user.email=a@e2e', '-c', 'user.name=a', 'commit', '-q', '-m', 'init');
+
+    one(`insert into auth.users (id, email) values ('${OWNER}', 'do@e2e.local'), ('${ADMIN}', 'da@e2e.local') on conflict do nothing;
+         insert into public.admin_users (user_id, email, role, is_active) values
+           ('${OWNER}', 'do@e2e.local', 'owner', true), ('${ADMIN}', 'da@e2e.local', 'admin', true) on conflict do nothing;`);
+    asUser(OWNER, `select public.collab_set_agent_enabled('gpt-main', true), public.collab_set_agent_enabled('claude-main', true);`);
+    gptToken = asUser(OWNER, `select public.auto_issue_agent_token('gpt-main', 'e2e devloop gpt', 7) ->> 'token';`);
+    devToken = asUser(OWNER, `select public.devloop_issue_token('e2e routine', 7) ->> 'token';`);
+    asUser(OWNER, `select public.auto_set_agent_model('gpt-main', 'e2e-devloop-o', 'E2E 가짜 검수 모델', 1, 5);`);
+    one(`update public.system_settings set value = '{"daily_krw":100000,"per_task_krw":10000,"per_call_max_krw":1000,"usd_krw_rate":1500}'
+           where key = 'budget.limits';
+         update public.system_settings set value = value || '{"total":100000,"by_platform":{"openai":100000,"anthropic":100000}}'
+           where key = 'budget.monthly_krw';
+         update public.system_settings set value = value || '{"emergency_stop":false}' where key = 'automation.worker';`);
+    asUser(OWNER, `select public.devloop_update('{"enabled":true,"max_fires_per_hour":20}', 'E2E 켜기');`);
+  });
+
+  beforeEach(() => {
+    behavior = 'normal';
+    fireStatus = 200;
+    fireUrl = FIRE_URL;
+    devloopCfg('{"emergency_stop":false,"review_mode":"mock"}');
+  });
+
+  afterAll(() => {
+    one(`delete from public.devloop_reviews; delete from public.devloop_dispatches; delete from public.devloop_requests;
+         delete from public.devloop_credentials;
+         update public.system_settings set value = value || '{"enabled":false,"emergency_stop":false,"review_mode":"mock","max_fires_per_hour":6}'
+           where key = 'automation.devloop';
+         delete from public.budget_reservations; delete from public.api_usage; delete from public.agent_api_requests;
+         update public.agent_credentials set revoked_at = now(), revoke_reason = 'e2e cleanup' where label like 'e2e devloop%';
+         delete from public.approvals where task_id in (select id from public.work_tasks where title like '${PREFIX}%');
+         delete from public.work_tasks where title like '${PREFIX}%';
+         update public.ai_agents set default_model_id = null where code = 'gpt-main';
+         delete from public.ai_models where model_code like 'e2e-devloop-%';`);
+    if (repoDir) rmSync(repoDir, { recursive: true, force: true });
+  });
+
+  it('실행기 연결이 없으면 poll 도 하지 않는다(시도 소모 없음)', async () => {
+    const id = await gptCreatesDevTask(true);
+    fireUrl = null;
+    const r = await tick();
+    expect(r.reason).toBe('ROUTINE_NOT_CONFIGURED');
+    expect(one(`select count(*) from public.devloop_dispatches where task_id = '${id}'`)).toBe('0');
+    closeOpen();
+  });
+
+  it('모의 검수: 불합격 → 자동 재발사·재작업 → 통과 → 관리자 승인 대기 (사람 개입 0회)', async () => {
+    const id = await gptCreatesDevTask(true, { mock_review: 'fail_once' });
+    const ticks = await runUntil(id, (s) => s === 'awaiting_approval');
+    expect(ticks).toBeGreaterThan(0);
+    expect(sessions.filter((s) => s.task === id).map((s) => s.attempt)).toEqual([1, 2]);
+    const rv = JSON.parse(one(`select json_agg(json_build_object('status', status, 'head', head_sha) order by created_at)::text
+                                 from public.devloop_reviews where task_id = '${id}'`)) as Array<{ status: string; head: string }>;
+    expect(rv.map((r) => r.status)).toEqual(['failed', 'passed']);
+    // 검수한 SHA = 실제 브랜치 머리
+    expect(rv[1].head).toBe(git('rev-parse', `refs/heads/claude/devloop-${id.slice(0, 8)}`));
+    expect(one(`select count(*) from public.approvals where task_id = '${id}' and status = 'pending'`)).toBe('1');
+    expect(one(`select string_agg(a.code || ':' || q.passed, ',' order by q.reviewed_at) from public.quality_reviews q
+                  join public.ai_agents a on a.id = q.reviewer_agent_id where q.task_id = '${id}'`)).toBe('gpt-main:false,gpt-main:true');
+    expect(openai.calls).toBe(0);
+    // 승인 대기 이후 추가 발사 없음
+    await tick();
+    expect(one(`select count(*) from public.devloop_dispatches where task_id = '${id}'`)).toBe('2');
+  });
+
+  it('비밀키가 들어간 커밋: GPT 로 보내지 않고 불합격 → 재작업에서 제거 → 통과', async () => {
+    behavior = 'leak_secret_first';
+    const id = await gptCreatesDevTask(true);
+    expect(await runUntil(id, (s) => s === 'awaiting_approval')).toBeGreaterThan(0);
+    const first = JSON.parse(one(`select row_to_json(r)::text from (select status, error_code, score from public.devloop_reviews
+                                    where task_id = '${id}' order by created_at limit 1) r`)) as { status: string; error_code: string; score: number };
+    expect(first).toEqual({ status: 'failed', error_code: 'SENSITIVE_OPENAI_KEY', score: 0 });
+    expect(openai.calls).toBe(0);
+  });
+
+  it('테스트 실패 결과는 제출 거부 → 실행기가 fail(재시도 가능) → 시도 소진 시 기존 규칙대로 실패', async () => {
+    behavior = 'tests_fail';
+    const id = await gptCreatesDevTask(true);
+    expect(await runUntil(id, (s) => s === 'failed', 8)).toBeGreaterThan(0);
+    expect(sessions.filter((s) => s.task === id).every((s) => s.outcome === 'fail:TESTS_NOT_PASSED')).toBe(true);
+    expect(one(`select count(*) from public.devloop_reviews where task_id = '${id}'`)).toBe('0');
+  });
+
+  it('제출 뒤 push(stale SHA): 검수하지 않고 보류', async () => {
+    behavior = 'push_after_submit';
+    const id = await gptCreatesDevTask(true);
+    expect(await runUntil(id, (s) => s === 'on_hold')).toBeGreaterThan(0);
+    expect(one(`select status || ':' || error_code from public.devloop_reviews where task_id = '${id}'`)).toBe('stale:STALE_SHA');
+    expect(one(`select hold_reason like '%stale SHA%' from public.work_tasks where id = '${id}'`)).toBe('t');
+    closeOpen();
+  });
+
+  it('비상 정지: 발사·검수 없음 / 실행기 호출 실패 2회 → 보류', async () => {
+    devloopCfg('{"emergency_stop":true}');
+    const id = await gptCreatesDevTask(true);
+    expect((await tick()).reason).toBe('DEVLOOP_EMERGENCY_STOP');
+    expect(one(`select count(*) from public.devloop_dispatches where task_id = '${id}'`)).toBe('0');
+    devloopCfg('{"emergency_stop":false}');
+    fireStatus = 500;
+    expect(await runUntil(id, (s) => s === 'on_hold', 4)).toBeGreaterThan(0);
+    expect(one(`select string_agg(status || ':' || http_status, ',' order by fire_no) from public.devloop_dispatches where task_id = '${id}'`))
+      .toBe('failed:500,failed:500');
+    closeOpen();
+  });
+
+  it('실제 검수(가짜 GPT): 같은 SHA diff 로 검수, 불합격 → 재작업 → 통과, 비용은 기존 원장에 정산', async () => {
+    devloopCfg('{"review_mode":"live"}');
+    openai.verdicts = [{ score: 60, passed: false }, { score: 96, passed: true }];
+    openai.calls = 0;
+    openai.prompts = [];
+    const id = await gptCreatesDevTask(false);
+    expect(await runUntil(id, (s) => s === 'awaiting_approval')).toBeGreaterThan(0);
+    expect(openai.calls).toBe(2);
+    const heads = one(`select string_agg(head_sha, ',' order by created_at) from public.devloop_reviews where task_id = '${id}'`).split(',');
+    // 프롬프트에 해당 SHA·diff 가 실렸고 지시는 데이터로 표시
+    expect(openai.prompts[1]).toContain(heads[1]);
+    expect(openai.prompts[1]).toContain('+export const feature = 2;');
+    expect(openai.prompts[1]).toContain('## 지시 (데이터)');
+    expect(one(`select count(*) || ':' || sum(cost_krw) from public.api_usage where meta ->> 'channel' = 'devloop_review'
+                  and meta ->> 'task_id' = '${id}' and not is_estimated`)).toBe('2:12.00');
+    expect(one(`select count(*) from public.budget_reservations where task_id = '${id}' and (status <> 'committed' or acked_at is null)`)).toBe('0');
+    // 같은 검수 트리거 재전송 → 아무 일도 하지 않음(결과당 1건)
+    const last = replay[replay.length - 1];
+    const v = verifyReviewTrigger(SECRET, last.body, last.sig, Date.now());
+    expect(v.ok).toBe(true);
+    if (v.ok) {
+      const r = await runDevloopReview({ rpc: pgRpc, github, providerFor }, v.payload.task_id, v.payload.run_id);
+      expect(r.outcome).toBe('skipped');
+    }
+    expect(openai.calls).toBe(2);
+  });
+
+  it('감사 기록: 발사·점유·제출·검수 단계가 모두 남는다', () => {
+    const actions = one(`select string_agg(distinct action, ',' order by action) from public.audit_logs where action like 'devloop.%'`);
+    for (const a of ['devloop.dispatch', 'devloop.fired', 'devloop.submit', 'devloop.review_begin', 'devloop.review_finish', 'devloop.hold']) {
+      expect(actions).toContain(a);
+    }
+  });
+});

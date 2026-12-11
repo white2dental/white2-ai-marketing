@@ -18,6 +18,9 @@ const SERVER_ENV_KEYS = [
   'AGENT_TOKEN_GPT_MAIN',
   'AGENT_TOKEN_CLAUDE_MAIN',
   'SCHEDULER_TRIGGER_SECRET',
+  'DEVLOOP_ROUTINE_FIRE_URL',
+  'DEVLOOP_ROUTINE_TOKEN',
+  'DEVLOOP_GITHUB_TOKEN',
 ] as const;
 
 const PUBLIC_BUILD_KEYS = ['VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY'] as const;
@@ -78,6 +81,8 @@ export default async (req: Request): Promise<Response> => {
     service_role: isSet('SUPABASE_SERVICE_ROLE_KEY'),
     // Phase 2-C: 정기 실행 트리거 서명 비밀(32자 이상일 때만 설정됨으로 본다 — 값은 반환하지 않음)
     scheduler_secret: (process.env.SCHEDULER_TRIGGER_SECRET ?? '').trim().length >= 32,
+    // 개발 협업 자동화: 실행기(예약 작업 API 트리거)·GitHub 읽기 토큰 연결 여부(값은 반환하지 않음)
+    devloop: { routine: isSet('DEVLOOP_ROUTINE_FIRE_URL') && isSet('DEVLOOP_ROUTINE_TOKEN'), github: isSet('DEVLOOP_GITHUB_TOKEN') },
   };
 
   return json(200, { ok: true, checked_at: new Date().toISOString(), server_env, connections });

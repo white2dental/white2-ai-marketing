@@ -15,6 +15,8 @@ export interface ServerConnections {
   service_role: boolean;
   /** 정기 실행 트리거 서명 비밀 설정 여부 (구버전 서버 함수는 없음) */
   scheduler_secret?: boolean;
+  /** 개발 협업 자동화 실행기·GitHub 읽기 연결 여부 (구버전 서버 함수는 없음) */
+  devloop?: { routine: boolean; github: boolean };
 }
 
 /**

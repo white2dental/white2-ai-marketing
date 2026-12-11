@@ -57,14 +57,45 @@ if (run) {
   check(keys === 'domain,ip', `rate limit 집계 기준 = ${keys} (기대 domain,ip)`);
 }
 
+// 개발 협업 자동화: 예약 점검 + 서명된 검수 백그라운드 + 실행기 브리지
+const devloopSrc = readFileSync(resolve('netlify/lib/devloop/dispatcher.ts'), 'utf8');
+const devCron = /export const DEVLOOP_CRON = '([^']+)'/.exec(devloopSrc)?.[1];
+const reviewPath = /export const REVIEW_TRIGGER_PATH = '([^']+)'/.exec(devloopSrc)?.[1];
+const dsch = fns['devloop-scheduler'];
+check(dsch, 'devloop-scheduler 가 manifest 에 없음');
+if (dsch) {
+  check(dsch.schedule === devCron, `devloop-scheduler.schedule = ${JSON.stringify(dsch.schedule)} (기대 ${JSON.stringify(devCron)})`);
+  check(!dsch.routes || dsch.routes.length === 0, 'devloop-scheduler 에 공개 경로(routes)가 있음');
+}
+const drv = fns['devloop-review-run'];
+check(drv, 'devloop-review-run 이 manifest 에 없음');
+if (drv) {
+  check(drv.invocationMode === 'background', `devloop-review-run.invocationMode = ${drv.invocationMode} (기대 background)`);
+  const routes = drv.routes ?? [];
+  check(routes.length === 1 && routes[0].literal === reviewPath && JSON.stringify(routes[0].methods) === '["POST"]',
+    `devloop-review-run 경로 = ${JSON.stringify(routes)} (기대 POST ${reviewPath})`);
+  check(drv.trafficRules?.action?.type === 'rate_limit', 'devloop-review-run rate limit 없음');
+}
+const dapi = fns['devloop-api'];
+check(dapi, 'devloop-api 가 manifest 에 없음');
+if (dapi) {
+  const routes = dapi.routes ?? [];
+  check(routes.length === 1 && routes[0].literal === '/api/devloop' && JSON.stringify(routes[0].methods) === '["POST"]',
+    `devloop-api 경로 = ${JSON.stringify(routes)} (기대 POST /api/devloop)`);
+  check(dapi.trafficRules?.action?.type === 'rate_limit', 'devloop-api rate limit 없음');
+}
+
 for (const [name, f] of Object.entries(fns)) {
-  if (name !== 'collab-scheduler') check(!f.schedule, `${name} 에 의도하지 않은 schedule(${f.schedule})`);
+  if (name !== 'collab-scheduler' && name !== 'devloop-scheduler') check(!f.schedule, `${name} 에 의도하지 않은 schedule(${f.schedule})`);
 }
 
 const summary = {
   manifest: manifestPath,
   'collab-scheduler': sch ? { schedule: sch.schedule ?? null, routes: sch.routes ?? null, invocationMode: sch.invocationMode } : null,
   'collab-worker-run': run ? { invocationMode: run.invocationMode, routes: run.routes, trafficRules: run.trafficRules } : null,
+  'devloop-scheduler': dsch ? { schedule: dsch.schedule ?? null, routes: dsch.routes ?? null } : null,
+  'devloop-review-run': drv ? { invocationMode: drv.invocationMode, routes: drv.routes } : null,
+  'devloop-api': dapi ? { routes: dapi.routes } : null,
 };
 console.log(JSON.stringify(summary, null, 2));
 if (errors.length) {

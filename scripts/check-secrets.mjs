@@ -14,12 +14,14 @@ const PATTERNS = [
   { name: 'Anthropic API key', re: /sk-ant-[A-Za-z0-9_-]{20,}/ },
   { name: 'Supabase secret key', re: /sb_secret_[A-Za-z0-9_-]{10,}/ },
   { name: 'JWT (service_role 가능성)', re: /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
-  { name: 'Agent token (w2a_)', re: /w2a_[0-9a-f]{64}/ },
+  { name: 'Agent token (w2a_/w2d_)', re: /w2[ad]_[0-9a-f]{64}/ },
+  { name: 'GitHub token', re: /(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}/ },
   { name: 'Private key block', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
   { name: 'Postgres URL with password', re: /postgres(?:ql)?:\/\/[^:\s]+:[^@\s]{6,}@/ },
 ];
 
-const SERVER_ONLY_NAMES = ['SUPABASE_SERVICE_ROLE_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AGENT_TOKEN_GPT_MAIN', 'AGENT_TOKEN_CLAUDE_MAIN'];
+const SERVER_ONLY_NAMES = ['SUPABASE_SERVICE_ROLE_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AGENT_TOKEN_GPT_MAIN', 'AGENT_TOKEN_CLAUDE_MAIN',
+  'DEVLOOP_ROUTINE_TOKEN', 'DEVLOOP_GITHUB_TOKEN'];
 
 let failed = false;
 const report = (msg) => {
