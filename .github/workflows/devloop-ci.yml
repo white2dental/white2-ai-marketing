@@ -27,6 +27,13 @@ jobs:
       - run: npm run check
       - run: npm run build
       - name: DB 테스트 (로컬 PostgreSQL)
+        # postgres 사용자는 러너 체크아웃(/home/runner/...)의 시험 파일을 읽을 수 없다(Permission denied).
+        # 체크아웃 권한은 넓히지 않고, 시험에 필요한 파일만 mktemp 격리 디렉터리(0700)에 복사해 postgres 소유로 넘긴다.
         run: |
           sudo systemctl start postgresql
-          sudo -u postgres ./scripts/test-db.sh
+          TESTROOT="$(mktemp -d)"
+          mkdir -p "$TESTROOT/scripts" "$TESTROOT/supabase"
+          cp scripts/test-db.sh "$TESTROOT/scripts/"
+          cp -R supabase/migrations supabase/tests "$TESTROOT/supabase/"
+          sudo chown -R postgres:postgres "$TESTROOT"
+          sudo -u postgres "$TESTROOT/scripts/test-db.sh"
