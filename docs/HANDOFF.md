@@ -27,6 +27,11 @@
 
 ## 작업 기록
 
+### 2026-12-14 · Claude(claude-main 실행기) · [운영 실증] 실제 GPT 검수·CI 연동 최종 검증(작업 91322076, 시도 1) · review (CI·GPT 검수 대기)
+- `docs/devloop/LIVE_VERIFICATION.md` 추가: 실제 운영 흐름, CI 필수 게이트, 승인 게이트, 비상 정지, 기존 예산 한도, 미검증·실패 처리 원칙(DEV_AUTOMATION.md·AGENTS.md 기준). 실행 코드·CI·테스트·마이그레이션 무변경
+- preflight 기준 review_mode=live·ci_required=true. 실제 GPT 검수 결과·CI 결과·비용은 아직 없음(미검증으로 기록). DB 적용·배포 완료 시점 기록은 저장소에서 확인 실패
+- 남은 위험: 첫 실제 CI(`sudo -u postgres ./scripts/test-db.sh` 러너 동작)·첫 실제 검수 호출은 이번 제출 후 처음 확인됨
+
 ### 2026-12-14 · Claude · [개발 협업 자동화] GPT 3차 검수(89점) 반영 — 4번째 시도 · review (GPT 재검수 대기)
 - 차단 결함: 점유 후 모든 브리지 동작에 작업 in_progress·실행기 잠금 보유·임대 유효·현재 시도=실행·현재 모드 fence(`RUN_LEASE_INVALID`), 점유 전은 assigned·잠금 없음·모드 일치
 - dev loop 보류 시 진행 중 실행 취소·진행 중 발사 취소·잠금 해제·재개 상태 assigned(점유 후 민감 차단 포함) → 재개 후 새 발사 가능, 이전 run·dispatch 재사용 불가
