@@ -82,6 +82,8 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 
 ## 6. 관리자 1회 연결 (운영 적용 승인 후, 한 번에 — 1~7 연결, 8 시험)
 
+> 진행 상황(2026-12-14): **1 완료**(운영 DB 적용, 확인 SQL 12/12 true, Claude 가 MCP 로 적용·지문 검증) · **2 진행 중**(main `773e832` 병합 완료, Netlify 수동 게시 대기) · 3~8 미연동(스위치 OFF·모의 검수 유지)
+
 1. **DB**: Supabase SQL Editor(https://supabase.com/dashboard/project/tcsmdynzmkzfqujxnhgr/sql/new)에서 `20261212000100_dev_loop.sql` 1회 실행 → `supabase/snippets/check_dev_loop.sql` 12행 모두 true.
 2. **배포**: 기존 절차(자동 게시 잠금 유지 → main 병합 → 수동 게시).
 3. **GitHub 읽기 토큰**: https://github.com/settings/personal-access-tokens/new → 저장소 `white2dental/white2-ai-marketing` 만, 권한 Contents: Read · Metadata: Read · Pull requests: Read · Actions: Read(CI 결과 확인) → Netlify 사이트 Site configuration → Environment variables 에 `DEVLOOP_GITHUB_TOKEN`(Functions 범위, 비밀).
@@ -91,14 +93,14 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 7. **예약 작업**: https://claude.ai/code/routines → 새 예약 작업 — 저장소 `white2dental/white2-ai-marketing`, 환경 `w2-devloop`, **커넥터 모두 제거**, 프롬프트 = `docs/devloop/ROUTINE_PROMPT.md` 의 본문, 트리거 API → Generate token → Fire URL·토큰을 Netlify 환경변수 `DEVLOOP_ROUTINE_FIRE_URL`·`DEVLOOP_ROUTINE_TOKEN` 에 저장(비밀). Team/Enterprise 면 조직 설정의 Scheduled tasks 토글 필요.
 8. **시험 → 운영**(CI 를 강제하려면 main 병합 후 PR 에서 `devloop-ci` 가 도는 것을 확인하고 `ci_required` 를 켠다 — GitHub Actions 실행 시간 사용): 관리자 화면에서 켜기(모의 검수) → GPT 가 테스트 개발 작업 1건 등록(`is_test`, `devloop:true`, `mock_review:"fail_once"`) → 자동 재작업 후 승인 대기까지 확인 → 실제 검수 전환(owner).
 
-## 7. 검증 (로컬, 2026-12-11 — 2차 검수 반영 후 재실행)
+## 7. 검증 (로컬, 2026-12-14 — 3차 검수 반영 후 재실행)
 
 | 범위 | 결과 |
 |---|---|
 | DB `supabase/tests/devloop_test.sql` | 통과 — 1·2차 항목 전부 + **최소 payload 키 목록·사용자 ID 미포함**, **dispatch 없는/모르는 dispatch·발사 전 preflight 거부(내용 없음)**, **정지 중 preflight 사유만**, **점유 전 message 거부·점유 후 message/get_task 허용**, **발사 뒤 추가된 피드백의 전화번호 → claim 전송 전 차단·값 미노출(응답·요청 기록·보류 사유)·보류·발사 취소·실행/시도 미소모**, **작업 지시 직접 수정 → 해시 재계산 superseded**, **지시 12,000자 초과 보류**, **live 는 CI 필수 또는 자기보고 명시 허용** |
 | 기존 DB 테스트 5종 | 통과 |
 | 단위(전체 211) | 통과 — CI 진행·실패·환경 종료(시간 초과) 보류·다른 이벤트/경로/SHA 성공 불인정·워크플로 변경 보류, 판정 직전 merge-base 변경 stale 등 |
-| E2E(전체 57, devloop 14) | 통과 — 실제 호출 계약(dispatch_id·run_id) 반영, **발사 뒤 민감 피드백 → 세션에 내용 미전송·보류·실행 0건**, **PR 이 CI 워크플로 변경 → 보류**, **CI 취소 → 시도 미소모 보류**, 기존 11개 |
+| E2E(전체 59, devloop 16) | 통과 — 실제 호출 계약(dispatch_id·run_id) 반영, **발사 뒤 민감 피드백 → 세션에 내용 미전송·보류·실행 0건**, **PR 이 CI 워크플로 변경 → 보류**, **CI 취소 → 시도 미소모 보류**, 기존 11개 |
 | Netlify 오프라인 빌드 manifest · `npm run check`/`build` | 통과 |
 | 롤백 | 적용→전체 테스트→롤백 후 적용 전 지문 8종 일치, 재적용 가능 |
 | CI 워크플로 | 문법만 확인. PR 이벤트 전용이라 이번 push 로 실행되지 않음 |

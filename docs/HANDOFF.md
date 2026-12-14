@@ -3,22 +3,19 @@
 > GPT·Claude 등 모든 개발 에이전트는 작업 시작 전 이 문서를 읽고, 종료 시 맨 위에 기록을 추가합니다.
 > 형식: 날짜 · 에이전트 · 작업 · 상태(queued/in_progress/review/awaiting_approval/on_hold/done/failed) · 결과 · 다음 작업
 
-## 현재 상태 (2026-12-11 10:40 KST 운영 DB 읽기 전용 조회 기준)
+## 현재 상태 (2026-12-14 11:50 KST 운영 DB 조회 기준)
 
-- main `cee86c6`. 운영 DB 마이그레이션: collab_engine(2-A) · collab_automation(2-B) · collab_scheduler(2-C) · content_studio(3-A)
-- Phase 1: 운영 적용 완료 (Supabase 테이블·RLS, 소유자 로그인, Netlify 배포)
-- Phase 2-A 공동 협업 엔진 / 2-B 자동 협업 엔진 / 2-C 정기 자동 실행: 모두 운영 적용. 워커 live·실제 호출 ON·비상 정지 OFF·15분, 정기 실행 ON(관리자 설정). 최근 정기 실행 정상 완료
-- **Phase 3-A Content Studio**: main 병합·운영 DB 적용 완료(작업 b14b9bd9). Netlify 자동 게시 잠금 상태(관리자 보고 기준). 운영 배포 근거 deploy_id `6b1a754f786dfdc83fb78410`(정기 실행 기록, commit 매핑은 Netlify API 미조회로 독립 확인 안 됨). AI 이미지 생성 미연동(모의만)
-- 시험 건 유지: content `0622a621-…`(stage brief), asset `5a16b7f4-…`(server_verified). 정리는 관리자 지시 시에만
-- 과금 불확실 35원(HTTP 401, 2026-12-08): 미대사, 변경 금지
-- **개발 협업 자동화(작업 893067f3)**: GPT 1~3차(72·84·89점) 지적 반영·로컬 재검증 완료(4번째 시도, 관리자 보류 해제로 1회 추가), **GPT 재검수 대기 · 운영 미적용**. 신규 마이그레이션 `20261212000100_dev_loop.sql`, 함수 3개, 관리자 패널. 설계·관리자 1회 연결 절차: docs/DEV_AUTOMATION.md
-- 상시 운영 원칙(시작 점검·최근 지시 우선·확인 실패 명시·에이전트 간 직접 협업): AGENTS.md 7절
+- main `773e832`(개발 협업 자동화 4차 검수본, GPT 94점·관리자 승인). 운영 DB 마이그레이션: collab_engine(2-A) · collab_automation(2-B) · collab_scheduler(2-C) · content_studio(3-A) · **dev_loop(20261214023928)**
+- Phase 1 / 2-A / 2-B / 2-C / 3-A: 운영 적용 유지. 워커 live·15분, 정기 실행 ON — 이번 작업에서 변경 없음
+- **개발 협업 자동화(작업 893067f3, done)**: 운영 DB 적용 완료(확인 SQL 12/12, 객체 지문 = 검수본 파일과 동일), 스위치 **OFF · 모의 검수 · CI 강제 OFF**, 토큰 0개, 발사·검수 기록 0건. 운영 배포는 Netlify 수동 게시 대기(게시 전 배포 `6b1a754f786dfdc83fb78410`). GitHub 토큰·실행기 토큰·클라우드 환경·예약 작업 **미연동**(DEV_AUTOMATION 6절 3~8)
+- 보안 점검: INFO 10(기존 6 + dev loop 테이블 4 — RLS 켜고 정책 없음 = service_role 전용, 의도된 설계), WARN 1(기존 Leaked Password Protection)
+- 시험 건 유지: content `0622a621-…`, asset `5a16b7f4-…`. 과금 불확실 35원(HTTP 401, 2026-12-08) 미대사·변경 금지
+- 상시 운영 원칙: AGENTS.md 7절
 
 ## 관리자 대기 항목 (awaiting_approval)
 
 1. GPT 검수: Phase 3-A 운영 적용 보고(b14b9bd9) → 관리자 승인
-1-1. GPT 검수: 개발 협업 자동화(893067f3) → 관리자 승인 후 docs/DEV_AUTOMATION.md 6절 1회 연결(DB 적용·배포·GitHub 읽기 토큰·main 보호·실행기 토큰·클라우드 환경·예약 작업)
-2. 브랜치 `claude/funny-fermi-952vxd` 의 확인 SQL·문서 보정(실행 코드 변경 없음) main 반영 — 자동 게시 잠금 유지 상태에서 병합 가능
+1-1. 개발 협업 자동화: Netlify 수동 게시(main `773e832`) → 이후 docs/DEV_AUTOMATION.md 6절 3~8(GitHub 읽기 토큰·main 보호·실행기 토큰·클라우드 환경·예약 작업·모의 리허설)
 3. 시험 건(0622a621) 취소·객체 정리 여부 결정(현재 유지 지시)
 4. (별도 승인) 이미지 비용 가드 → 공급사 선정·키 등록 → 실제 생성 → 제작·검수 자동 파이프라인
 5. (별도 승인) 발행 연동: Instagram → Facebook Pages → Threads 공식 API
@@ -26,6 +23,14 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+
+### 2026-12-14 · Claude · [개발 협업 자동화] 운영 적용 (GPT 4차 94점·관리자 승인 후) · done(배포 게시 대기)
+- 사전: 의존 함수 21개 운영 = main 기준 로컬(md5 동일), dev loop 객체 0, 설정 13, 보안 점검 기준선 기록, 롤백 SQL 로컬 검증(지문 8종 일치·재적용)
+- DB: `20261212000100_dev_loop.sql`(sha256 478a5203…) 1회 적용 → 함수 25·컬럼 58·제약 27·인덱스 12·트리거·설정 지문이 같은 파일을 적용한 로컬과 일치. 테이블 권한은 소유자·service_role 만(브라우저 접근 없음)
+- 확인 SQL 12/12 true. 설정 14, system_settings 트리거 2개(기존 + devloop 검증), 작업 13·예산 예약 5·사용량 5 그대로, `svc_devloop_poll` = DEVLOOP_DISABLED(쓰기 없음)
+- main: `cee86c6` → `773e832` 빠른 병합(새 커밋 없음, 검수 SHA 그대로)
+- 변경 안 함: 기존 운영 기능·칼럼 자동화·예산·키·기존 스케줄·자동 게시 잠금. 개발 자동화 OFF·토큰 미발급
+- 다음: 관리자 Netlify 수동 게시 → 배포 확인 → 6절 3~8
 
 ### 2026-12-14 · Claude · [개발 협업 자동화] GPT 3차 검수(89점) 반영 — 4번째 시도 · review (GPT 재검수 대기)
 - 차단 결함: 점유 후 모든 브리지 동작에 작업 in_progress·실행기 잠금 보유·임대 유효·현재 시도=실행·현재 모드 fence(`RUN_LEASE_INVALID`), 점유 전은 assigned·잠금 없음·모드 일치
