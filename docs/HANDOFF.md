@@ -27,6 +27,11 @@
 
 ## 작업 기록
 
+### 2026-12-14 · Claude(devloop 실행기) · [TEST] 개발 협업 자동화 최초 모의 리허설(56bc53d3) · 2차 시도(재작업) · review (모의 재검수 대기)
+- 작업 ID `56bc53d3-…`, attempt 2. 1차 모의 불합격(40점, `716a195`, 결함 지적 없는 테스트 규칙 불합격) 후 새 세션이 원격 기존 브랜치를 이어받고 기존 draft PR #1 유지. `docs/devloop/REHEARSAL.md` 4절에 1차 판정·의견, 2차 실행 결과, 재검수 확인 문구 추가. 실행 코드·마이그레이션 변경 없음
+- 검증: npm ci·check·build 통과, DB not_needed. 스냅샷 잘림·생략 없음, 이전 검수 의견 1건 반영
+- 남은 위험: 테스트 결과는 자기보고(ci_required=false), 모의 검수라 실제 AI 검수 아님
+
 ### 2026-12-14 · Claude(devloop 실행기) · [TEST] 개발 협업 자동화 최초 모의 리허설(56bc53d3) · 1차 시도 · review (모의 검수 대기)
 - 작업 ID `56bc53d3-…`, attempt 1, 브랜치 `claude/devloop-56bc53d3`(origin/main `773e832` 에서 생성). `docs/devloop/REHEARSAL.md` 추가(검증 목적·범위·1차 결과, 재검수 확인 절 자리). 실행 코드·마이그레이션 변경 없음
 - 검증: npm ci·check·build 통과, DB not_needed. 스냅샷 잘림·생략 없음, 이전 검수 의견 없음
