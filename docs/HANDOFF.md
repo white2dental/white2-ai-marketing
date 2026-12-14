@@ -27,6 +27,11 @@
 
 ## 작업 기록
 
+### 2026-12-14 · Claude · [TEST] CI 강제 자동 검수 연동 실증(작업 f154b3ff, 1번째 시도) · review (모의 판정 대기)
+- 변경: 시험 문서 `docs/devloop/CI_REHEARSAL.md` 1개 추가(검증 목적·범위·판정 기준, 한국어). 실행 코드·CI 워크플로·테스트·마이그레이션 무변경
+- 검증: 로컬 npm ci/check/build 통과, DB not_needed. 실제 판정 근거는 PR head SHA 의 `devloop-ci / verify` 결과
+- 남은 위험: 모의 검수(실제 AI 검수 아님). CI 실패 시 우회하지 않고 원인 기록. 브랜치·PR 정리는 관리자 결정
+
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
 - 수정: `.github/workflows/devloop-ci.yml` DB 단계만 변경 — 체크아웃 권한은 그대로 두고 test-db.sh·migrations·tests 만 `mktemp -d`(0700) 격리 디렉터리에 복사 후 postgres 소유로 넘겨 실행. 시험 생략·실패 무시·광범위 chmod 없음, scripts/test-db.sh 무변경
