@@ -27,6 +27,11 @@
 
 ## 작업 기록
 
+### 2026-12-14 · Claude(devloop 실행기) · [TEST] 개발 협업 자동화 최초 모의 리허설(56bc53d3) · 1차 시도 · review (모의 검수 대기)
+- 작업 ID `56bc53d3-…`, attempt 1, 브랜치 `claude/devloop-56bc53d3`(origin/main `773e832` 에서 생성). `docs/devloop/REHEARSAL.md` 추가(검증 목적·범위·1차 결과, 재검수 확인 절 자리). 실행 코드·마이그레이션 변경 없음
+- 검증: npm ci·check·build 통과, DB not_needed. 스냅샷 잘림·생략 없음, 이전 검수 의견 없음
+- 남은 위험: 테스트 결과는 자기보고(ci_required=false), 모의 검수라 실제 AI 검수 아님. 재검수 경로는 다음 세션에서 확인
+
 ### 2026-12-14 · Claude · [개발 협업 자동화] GPT 3차 검수(89점) 반영 — 4번째 시도 · review (GPT 재검수 대기)
 - 차단 결함: 점유 후 모든 브리지 동작에 작업 in_progress·실행기 잠금 보유·임대 유효·현재 시도=실행·현재 모드 fence(`RUN_LEASE_INVALID`), 점유 전은 assigned·잠금 없음·모드 일치
 - dev loop 보류 시 진행 중 실행 취소·진행 중 발사 취소·잠금 해제·재개 상태 assigned(점유 후 민감 차단 포함) → 재개 후 새 발사 가능, 이전 run·dispatch 재사용 불가
