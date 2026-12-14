@@ -102,11 +102,12 @@ describe('검수 실행기', () => {
     compareDiff: async () => ({ diff: '--- a/a\n+++ b/a\n+x\n', bytes: 20 }),
     ciRuns: async () => [],
     fileBlobSha: async () => 'f'.repeat(40),
+    ciJobs: async () => [{ name: 'verify', status: 'completed', conclusion: 'success', headSha: H }],
     ...over,
   });
   const live = { ...begin, pr_url: 'https://github.com/o/r/pull/3', base_branch: 'main' };
   const run = (status: string, conclusion: string | null) =>
-    ({ id: 1, name: 'devloop-ci', path: '.github/workflows/devloop-ci.yml', event: 'pull_request', status, conclusion, headSha: H });
+    ({ id: 1, name: 'devloop-ci', path: '.github/workflows/devloop-ci.yml', event: 'pull_request', status, conclusion, headSha: H, prNumbers: [3] });
   it('판정 직전 PR·merge-base 가 바뀌면 stale', async () => {
     let n = 0;
     const x = fakeRpc({ svc_devloop_review_begin: { ...live, mode: 'mock' } });
@@ -156,6 +157,19 @@ describe('검수 실행기', () => {
       { ...run('completed', 'success'), path: '.github/workflows/other.yml' }, { ...run('completed', 'success'), headSha: 'e'.repeat(40) }] }),
       providerFor: () => null }, T, R);
     expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'deferred' });
+    // 다른 PR 의 성공은 인정하지 않음, 같은 PR 은 최신 실행만(과거 성공 + 최신 실패 → 실패)
+    x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [{ ...run('completed', 'success'), prNumbers: [99] }] }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'deferred' });
+    x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [{ ...run('completed', 'success'), id: 5 }, { ...run('completed', 'failure'), id: 6 }] }),
+                             providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'failed', p_error_code: 'CI_FAILED' });
+    // 실행은 성공이지만 verify job 이 실제로 돌지 않음(조건으로 건너뜀) → 보류
+    x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
+    await runDevloopReview({ rpc: x.rpc, github: okGh({ ciRuns: async () => [run('completed', 'success')],
+      ciJobs: async () => [{ name: 'verify', status: 'completed', conclusion: 'skipped', headSha: H }] }), providerFor: () => null }, T, R);
+    expect(x.calls.at(-1)![1]).toMatchObject({ p_outcome: 'blocked', p_error_code: 'CI_VERIFY_JOB_NOT_RUN' });
     // 워크플로 정의가 기준 브랜치와 다르면 보류
     x = fakeRpc({ svc_devloop_review_begin: { ...live, ci_required: true } });
     await runDevloopReview({ rpc: x.rpc, github: okGh({ fileBlobSha: async (_r, _p, ref) => (ref === 'main' ? 'a'.repeat(40) : 'b'.repeat(40)),

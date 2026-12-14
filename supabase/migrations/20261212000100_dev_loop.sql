@@ -266,8 +266,18 @@ security definer
 set search_path = ''
 as $$
 begin
+  -- 보류는 일관되게 종료: 진행 중 실행 취소(관리자 보류 collab_set_hold 와 같은 방식) + 진행 중 발사 취소 + 점유 해제.
+  --   in_progress 였으면 재개 시 assigned 로 돌아가 새 발사가 가능하다(이전 세션의 run·dispatch 는 다시 쓰일 수 없음)
+  update public.task_runs
+     set status = 'cancelled', finished_at = now(),
+         duration_ms = (extract(epoch from (now() - started_at)) * 1000)::int,
+         error_code = 'DEVLOOP_HOLD', error_message = '개발 자동화가 보류하여 실행을 중단함'
+   where task_id = p_task_id and status = 'running';
+  update public.devloop_dispatches set status = 'cancelled', finished_at = now(), error = coalesce(error, 'TASK_HELD')
+   where task_id = p_task_id and status in ('pending', 'fired', 'claimed');
   update public.work_tasks
-     set status = 'on_hold', hold_reason = left(p_reason, 500), status_before_hold = p_before,
+     set status = 'on_hold', hold_reason = left(p_reason, 500),
+         status_before_hold = case when status = 'in_progress' or p_before = 'in_progress' then 'assigned'::public.task_status else p_before end,
          locked_by_agent_id = null, locked_at = null, lock_expires_at = null
    where id = p_task_id and status not in ('done', 'cancelled', 'failed', 'on_hold');
   perform private.collab_add_message(p_task_id, 'system', null, null, null, 'system',
@@ -345,8 +355,10 @@ as $$
   select jsonb_build_object(
     'instruction', left((select v from ins), 12000),
     'instruction_truncated', length((select v from ins)) > 12000,
+    'instruction_md5', md5((select v from ins)),
     'messages', coalesce((select jsonb_agg(jsonb_build_object('at', created_at, 'from', from_, 'type', message_type,
-                                                              'body', left(body, 3000), 'truncated', length(body) > 3000)
+                                                              'body', left(body, 3000), 'truncated', length(body) > 3000,
+                                                              'body_md5', md5(body))
                                            order by created_at desc, id desc) from top), '[]'::jsonb),
     'omitted_older_messages', greatest((select count(*) from msgs) - 8, 0),
     'at', (select max(created_at) from msgs));
@@ -453,13 +465,28 @@ begin
     if v_disp.status = 'claimed' and p_action <> 'claim' then
       select * into v_run from public.task_runs where id = case when coalesce(a ->> 'run_id', '') ~ v_uuid then (a ->> 'run_id')::uuid end;
       if not found or v_run.id <> v_disp.run_id or v_run.agent_id <> v_agent.id or v_run.channel is distinct from 'devloop'
-         or v_run.status <> 'running' then
+         or v_run.status <> 'running' or v_run.task_id <> v_disp.task_id then
         raise exception 'RUN_NOT_BOUND_TO_DISPATCH' using errcode = '42501';
+      end if;
+      -- 작업 상태·임대·소유권 fence: 진행 중 + 이 에이전트가 잠금 보유 + 임대 유효 + 현재 시도 = 이 실행 + 모드 일치
+      --   (보류·취소·임대 만료 뒤에는 poll 이 정리하기 전이라도 이전 세션의 조회·메시지·제출이 모두 거부됨)
+      select * into v_task from public.work_tasks where id = v_disp.task_id for update;
+      if not found or v_task.status <> 'in_progress' or v_task.locked_by_agent_id is distinct from v_agent.id
+         or v_task.lock_expires_at is null or v_task.lock_expires_at <= now()
+         or v_run.attempt_no <> v_task.attempt_count or v_disp.attempt_no <> v_task.attempt_count
+         or v_task.is_test is distinct from ((v_cfg ->> 'review_mode') = 'mock') then
+        raise exception 'RUN_LEASE_INVALID' using errcode = '42501';
       end if;
     elsif v_disp.status = 'fired' and p_action in ('preflight', 'get_task', 'claim') then
       if v_disp.fired_at < now() - make_interval(mins => coalesce((v_cfg ->> 'claim_timeout_minutes')::int, 20)) then
         v_after := 'expire'; v_after_disp := v_disp.id; v_after_reason := 'CLAIM_TOO_LATE';
         raise exception 'STALE_DISPATCH' using errcode = '55000';
+      end if;
+      -- 점유 전 fence: 작업이 배정 상태·잠금 없음·모드 일치
+      select * into v_task from public.work_tasks where id = v_disp.task_id for update;
+      if not found or v_task.status <> 'assigned' or v_task.locked_by_agent_id is not null
+         or v_task.is_test is distinct from ((v_cfg ->> 'review_mode') = 'mock') then
+        raise exception 'TASK_NOT_CLAIMABLE' using errcode = '42501';
       end if;
     elsif p_action in ('progress', 'submit', 'fail', 'message') then
       raise exception 'RUN_NOT_BOUND_TO_DISPATCH' using errcode = '42501';
@@ -470,8 +497,7 @@ begin
       raise exception 'TASK_DISPATCH_MISMATCH' using errcode = '42501';
     end if;
     v_task_id := v_disp.task_id;
-    select * into v_task from public.work_tasks where id = v_task_id;
-    if not found or not private.devloop_eligible(v_task) then
+    if not private.devloop_eligible(v_task) then
       raise exception 'NOT_DEVLOOP_TASK' using errcode = '42501';
     end if;
     if v_disp.status = 'fired' and v_disp.attempt_no <> v_task.attempt_count + 1 then
@@ -574,8 +600,9 @@ begin
       update public.devloop_dispatches set status = 'expired', finished_at = now(), error = v_after_reason
        where id = v_after_disp and status = 'fired';
     elsif v_after = 'sensitive' then
+      -- 점유 전(fired)·점유 후(claimed) 모두: 발사·실행 취소 + 작업 보류(devloop_hold 가 run·dispatch·잠금을 함께 정리)
       update public.devloop_dispatches set status = 'cancelled', finished_at = now(), error = 'SENSITIVE_PAYLOAD'
-       where id = v_after_disp and status = 'fired';
+       where id = v_after_disp and status in ('fired', 'claimed');
       perform private.devloop_hold((select task_id from public.devloop_dispatches where id = v_after_disp),
         '실행기로 보낼 내용(지시·최근 지시·검수 의견 등)에 민감 정보 형식(' || v_after_reason || ') — 보내지 않음. 해당 메시지·입력을 정리한 뒤 재개',
         (select status from public.work_tasks where id = (select task_id from public.devloop_dispatches where id = v_after_disp)));
@@ -634,16 +661,18 @@ begin
                                    'assigned');
     end if;
   end loop;
-  -- 점유된 발사인데 작업이 더 이상 그 실행으로 진행 중이 아니면 종료 표시
-  update public.devloop_dispatches dd set status = 'done', finished_at = now()
-   where dd.status = 'claimed'
-     and not exists (select 1 from public.task_runs tr where tr.id = dd.run_id and tr.status = 'running');
   -- 점유 임대 만료(세션 중단) → 기존 규칙대로 timeout 처리 후 재배정
   for t in select w.* from public.work_tasks w where w.status = 'in_progress' and w.lock_expires_at <= now() loop
     if private.devloop_eligible(t) then
       perform private.collab_expire_lease(t.id);
     end if;
   end loop;
+  -- 점유된 발사인데 그 실행이 끝났거나 작업이 더 이상 그 실행으로 진행 중이 아니면 종료 표시(새 발사를 막지 않도록)
+  update public.devloop_dispatches dd set status = 'done', finished_at = now()
+   where dd.status = 'claimed'
+     and (not exists (select 1 from public.task_runs tr where tr.id = dd.run_id and tr.status = 'running')
+          or not exists (select 1 from public.work_tasks w where w.id = dd.task_id and w.status = 'in_progress'
+                           and w.lock_expires_at > now()));
   -- 시작 후 30분 넘게 끝나지 않은 검수 → 실패 시 닫힘(호출했다면 예산 만료 규칙이 과금 불확실로 남김)
   for r in select * from public.devloop_reviews where status in ('started', 'reserved', 'dispatched')
              and created_at < now() - interval '30 minutes' for update skip locked loop

@@ -11,7 +11,7 @@
 - **Phase 3-A Content Studio**: main 병합·운영 DB 적용 완료(작업 b14b9bd9). Netlify 자동 게시 잠금 상태(관리자 보고 기준). 운영 배포 근거 deploy_id `6b1a754f786dfdc83fb78410`(정기 실행 기록, commit 매핑은 Netlify API 미조회로 독립 확인 안 됨). AI 이미지 생성 미연동(모의만)
 - 시험 건 유지: content `0622a621-…`(stage brief), asset `5a16b7f4-…`(server_verified). 정리는 관리자 지시 시에만
 - 과금 불확실 35원(HTTP 401, 2026-12-08): 미대사, 변경 금지
-- **개발 협업 자동화(작업 893067f3)**: GPT 1차(72점)·2차(84점) 지적 반영·로컬 재검증 완료(3번째 시도), **GPT 재검수 대기 · 운영 미적용**. 신규 마이그레이션 `20261212000100_dev_loop.sql`, 함수 3개, 관리자 패널. 설계·관리자 1회 연결 절차: docs/DEV_AUTOMATION.md
+- **개발 협업 자동화(작업 893067f3)**: GPT 1~3차(72·84·89점) 지적 반영·로컬 재검증 완료(4번째 시도, 관리자 보류 해제로 1회 추가), **GPT 재검수 대기 · 운영 미적용**. 신규 마이그레이션 `20261212000100_dev_loop.sql`, 함수 3개, 관리자 패널. 설계·관리자 1회 연결 절차: docs/DEV_AUTOMATION.md
 - 상시 운영 원칙(시작 점검·최근 지시 우선·확인 실패 명시·에이전트 간 직접 협업): AGENTS.md 7절
 
 ## 관리자 대기 항목 (awaiting_approval)
@@ -26,6 +26,13 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+
+### 2026-12-14 · Claude · [개발 협업 자동화] GPT 3차 검수(89점) 반영 — 4번째 시도 · review (GPT 재검수 대기)
+- 차단 결함: 점유 후 모든 브리지 동작에 작업 in_progress·실행기 잠금 보유·임대 유효·현재 시도=실행·현재 모드 fence(`RUN_LEASE_INVALID`), 점유 전은 assigned·잠금 없음·모드 일치
+- dev loop 보류 시 진행 중 실행 취소·진행 중 발사 취소·잠금 해제·재개 상태 assigned(점유 후 민감 차단 포함) → 재개 후 새 발사 가능, 이전 run·dispatch 재사용 불가
+- poll: 임대 만료 처리 후 claimed 발사 정리(실행 종료·작업 비진행·임대 만료 모두)
+- 리허설 개선(비차단): 세션 preflight 의 NO_FIRED_DISPATCH 제한적 재시도(프롬프트·E2E 경쟁 조건 시험), CI 는 같은 PR 의 최신 실행 + verify job 성공만 인정, 스냅샷 해시에 원문 md5 포함
+- 검증: DB 6종, 단위 211, E2E 59(devloop 16), build, Netlify manifest, 롤백 지문 일치·재적용
 
 ### 2026-12-11 · Claude · [개발 협업 자동화] GPT 2차 검수(84점) 반영 — 3번째 시도 · review (GPT 재검수 대기)
 - A: 실행기로 나가는 내용을 전용 최소 payload(지시·최근 지시·dev loop 검수 의견·브랜치 정보)로 교체, preflight/get_task/claim 응답 전체를 전송 직전 검사 → 민감 형식이면 미전송·보류·발사 취소·값 미기록·점유/시도 미소모. 발사 전 검사도 같은 payload 기준. 기존 collab RPC 무변경

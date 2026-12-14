@@ -32,6 +32,14 @@ export interface CiRun {
   status: string;
   conclusion: string | null;
   headSha: string;
+  /** 이 실행과 연결된 PR 번호들(같은 SHA 의 다른 PR 실행 구분) */
+  prNumbers: number[];
+}
+export interface CiJob {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  headSha: string;
 }
 
 export interface GitHubReader {
@@ -47,6 +55,8 @@ export interface GitHubReader {
   ciRuns(repo: string, headSha: string): Promise<CiRun[]>;
   /** 파일의 blob SHA(ref 기준). 없으면 null — CI 워크플로가 승인된 기준 브랜치 정의와 같은지 확인 */
   fileBlobSha(repo: string, path: string, ref: string): Promise<string | null>;
+  /** 실행의 job 목록(실제 verify job 이 돌았는지 — 조건으로 건너뛴 job 은 성공으로 보지 않음) */
+  ciJobs(repo: string, runId: number): Promise<CiJob[]>;
 }
 
 export class GitHubError extends Error {
@@ -127,11 +137,21 @@ export class GitHubRestReader implements GitHubReader {
   async ciRuns(repo: string, headSha: string): Promise<CiRun[]> {
     if (!REPO.test(repo) || !SHA.test(headSha)) throw new GitHubError('INVALID_REF', 0);
     const j = await this.getJson<{ workflow_runs?: Array<{ id?: number; name?: string; path?: string; event?: string; status?: string;
-                                                           conclusion?: string | null; head_sha?: string }> }>(
+                                                           conclusion?: string | null; head_sha?: string;
+                                                           pull_requests?: Array<{ number?: number }> }> }>(
       `/repos/${repo}/actions/runs?head_sha=${headSha}&per_page=20`);
     return (j?.workflow_runs ?? []).map((r) => ({ id: Number(r.id ?? 0), name: String(r.name ?? ''), path: String(r.path ?? ''),
                                                    event: String(r.event ?? ''), status: String(r.status ?? ''),
-                                                   conclusion: r.conclusion ?? null, headSha: String(r.head_sha ?? '') }));
+                                                   conclusion: r.conclusion ?? null, headSha: String(r.head_sha ?? ''),
+                                                   prNumbers: (r.pull_requests ?? []).map((p) => Number(p.number)).filter((n) => n > 0) }));
+  }
+
+  async ciJobs(repo: string, runId: number): Promise<CiJob[]> {
+    if (!REPO.test(repo) || !Number.isInteger(runId) || runId <= 0) throw new GitHubError('INVALID_REF', 0);
+    const j = await this.getJson<{ jobs?: Array<{ name?: string; status?: string; conclusion?: string | null; head_sha?: string }> }>(
+      `/repos/${repo}/actions/runs/${runId}/jobs?per_page=50`);
+    return (j?.jobs ?? []).map((x) => ({ name: String(x.name ?? ''), status: String(x.status ?? ''), conclusion: x.conclusion ?? null,
+                                          headSha: String(x.head_sha ?? '') }));
   }
 
   async fileBlobSha(repo: string, path: string, ref: string): Promise<string | null> {

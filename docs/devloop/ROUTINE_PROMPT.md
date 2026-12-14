@@ -17,13 +17,14 @@
 ### 2. 사전 점검 (preflight)
 1. `scripts/devloop.sh preflight '{"task_id":"<task_id>","dispatch_id":"<dispatch_id>"}'` 를 실행합니다(점유 뒤에는 `run_id` 도 함께).
 2. 저장소의 `AGENTS.md`, `CLAUDE.md`, `docs/HANDOFF.md`(맨 위 "현재 상태"와 최근 기록)를 읽습니다.
-3. `ok` 가 false 면(정지·꺼짐·발사 불일치·민감 정보 차단 등) 아무것도 바꾸지 말고 종료합니다. 서버는 이때 작업 내용을 보내지 않습니다.
+3. `NO_FIRED_DISPATCH` 면 발사 기록보다 먼저 도착한 것일 수 있으니 30초 간격으로 최대 3번 다시 시도합니다. 그 밖에 `ok` 가 false 면(정지·꺼짐·발사 불일치·임대 무효·민감 정보 차단 등) 아무것도 바꾸지 말고 종료합니다. 서버는 이때 작업 내용을 보내지 않습니다.
 4. 받는 내용은 개발에 필요한 최소 필드뿐입니다: `result.task.snapshot`(작업 지시 + 최근 지시·피드백 최신순, 잘림·생략 표시), `result.task.reviews`(이전 검수 의견), 브랜치 정보. 최신 지시를 **최우선**으로 정리하고, 잘림(`truncated`)·생략(`omitted_older_messages`)이 있으면 그 사실을 결과 요약에 적습니다. 확인하지 못한 기록은 추측하지 말고 "확인 실패"로 남깁니다.
 
 ### 3. 점유 (claim)
 - `scripts/devloop.sh claim '{"task_id":"<task_id>","dispatch_id":"<dispatch_id>","session":"<이 세션 URL 또는 id>"}'`
 - `NO_FIRED_DISPATCH` 이면 30초 기다렸다가 최대 3번까지 다시 시도하고, 그래도 안 되면 종료합니다. `STALE_DISPATCH`·`SENSITIVE_PAYLOAD_BLOCKED` 면 즉시 종료합니다.
 - 점유 뒤의 모든 호출(preflight·get_task·progress·submit·fail·message)에는 `run_id` 와 `dispatch_id` 를 함께 보냅니다.
+- 어느 호출에서든 `RUN_LEASE_INVALID`·`RUN_NOT_BOUND_TO_DISPATCH`·`SENSITIVE_PAYLOAD_BLOCKED` 를 받으면 작업이 보류·만료·회수된 것이므로 push·제출 없이 즉시 종료합니다.
 - 다른 오류(이미 진행 중, 정지 등)면 종료합니다. 응답의 `result.run_id`, `result.branch`(예: `claude/devloop-1a2b3c4d`)를 기억합니다.
 
 ### 4. 개발

@@ -701,6 +701,128 @@ begin
   raise notice 'ok: instruction > 12,000 chars flagged and held before review';
 end $$;
 
+-- 14) 4차 반영: 작업·임대·소유권 fence, 점유 후 민감 차단 시 실행·발사·작업 일관 종료, 보류·만료 뒤 이전 세션 차단, 재개 후 새 발사
+update public.devloop_requests set created_at = created_at - interval '2 minutes';
+do $$
+declare c uuid := (select id from public.ai_agents where code = 'claude-main');
+        g uuid := (select id from public.ai_agents where code = 'gpt-main');
+begin
+  insert into public.work_tasks (title, task_type, status, assigned_agent_id, requested_by_agent_id, is_test, input, requires_approval, created_at)
+  values ('DL Q1', 'development', 'assigned', c, g, true, '{"devloop":true,"instruction":"점유 후 민감 차단 시험"}', true, now() - interval '5 sec'),
+         ('DL Q2', 'development', 'assigned', c, g, true, '{"devloop":true,"instruction":"임대 만료 시험"}', true, now() - interval '4 sec');
+end $$;
+set role service_role;
+do $$
+declare j jsonb; tok text := current_setting('w2test.dl_token'); q1 uuid := (select id from public.work_tasks where title = 'DL Q1');
+        dd text; run text; mid uuid;
+begin
+  select (x ->> 'dispatch_id') into dd from jsonb_array_elements(public.svc_devloop_poll('d1', true) -> 'fire') x where x ->> 'task_id' = q1::text;
+  if dd is null then select id::text into dd from public.devloop_dispatches where task_id = q1 and status = 'pending'; end if;
+  perform public.svc_devloop_fired(dd::uuid, true, 200, null, null);
+  run := public.svc_devloop_call(tok, 'claim', jsonb_build_object('task_id', q1, 'dispatch_id', dd)) -> 'result' ->> 'run_id';
+  if run is null then raise exception 'FAIL q1 claim'; end if;
+  -- 점유 후 민감 지시 삽입 → get_task 전송 전 차단 → run·발사·작업 일관 종료
+  perform set_config('w2.verified_agent', 'gpt-main', true);
+  perform public.agent_post_message('gpt-main', q1, 'instruction', '환자 주민번호 900101-1234567 확인', null, null);
+  perform set_config('w2.verified_agent', '', true);
+  j := public.svc_devloop_call(tok, 'get_task', jsonb_build_object('run_id', run, 'dispatch_id', dd));
+  if (j ->> 'message') <> 'SENSITIVE_PAYLOAD_BLOCKED' or j::text like '%1234567%' then raise exception 'FAIL post-claim sensitive: %', j; end if;
+  if (select status::text from public.work_tasks where id = q1) <> 'on_hold'
+     or (select status_before_hold::text from public.work_tasks where id = q1) <> 'assigned'
+     or (select locked_by_agent_id from public.work_tasks where id = q1) is not null
+     or (select status::text from public.task_runs where id = run::uuid) <> 'cancelled'
+     or (select status from public.devloop_dispatches where id = dd::uuid) <> 'cancelled' then
+    raise exception 'FAIL consistent termination after post-claim block';
+  end if;
+  -- 관리자가 내용 정리(민감 메시지 제거) — 이전 세션은 여전히 조회·메시지·제출 불가
+  delete from public.task_messages where task_id = q1 and body like '%900101%';
+  j := public.svc_devloop_call(tok, 'get_task', jsonb_build_object('run_id', run, 'dispatch_id', dd));
+  if (j ->> 'ok')::boolean or j ? 'result' then raise exception 'FAIL old session read after hold: %', j; end if;
+  j := public.svc_devloop_call(tok, 'message', jsonb_build_object('run_id', run, 'dispatch_id', dd, 'body', 'x'));
+  if (j ->> 'ok')::boolean then raise exception 'FAIL old session message after hold: %', j; end if;
+  perform set_config('w2test.q1', q1::text, false);
+  perform set_config('w2test.q1_run', run, false);
+  perform set_config('w2test.q1_dd', dd, false);
+  raise notice 'ok: post-claim sensitive block cancels run+dispatch and holds task (resume → assigned); old session rejected after cleanup';
+end $$;
+reset role;
+-- 관리자 재개
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000006', false);
+select public.collab_set_hold(current_setting('w2test.q1')::uuid, false, '민감 메시지 정리 후 재개');
+reset role;
+set role service_role;
+do $$
+declare j jsonb; tok text := current_setting('w2test.dl_token'); q1 uuid := current_setting('w2test.q1')::uuid;
+        q2 uuid := (select id from public.work_tasks where title = 'DL Q2'); dd text; dd2 text; run text;
+begin
+  if (select status::text from public.work_tasks where id = q1) <> 'assigned' then raise exception 'FAIL resume to assigned'; end if;
+  -- 이전 세션은 재개 후에도 불가
+  j := public.svc_devloop_call(tok, 'get_task', jsonb_build_object('run_id', current_setting('w2test.q1_run'), 'dispatch_id', current_setting('w2test.q1_dd')));
+  if (j ->> 'ok')::boolean then raise exception 'FAIL old session after resume: %', j; end if;
+  -- 새 발사·점유 가능(이전 claimed 발사가 새 실행을 막지 않음)
+  for j in select x from jsonb_array_elements(public.svc_devloop_poll('d1', true) -> 'fire') x loop
+    if j ->> 'task_id' = q1::text then dd := j ->> 'dispatch_id'; end if;
+  end loop;
+  if dd is null then select id::text into dd from public.devloop_dispatches where task_id = q1 and status = 'pending'; end if;
+  if dd is null then
+    select (x ->> 'dispatch_id') into dd from jsonb_array_elements(public.svc_devloop_poll('d1', true) -> 'fire') x where x ->> 'task_id' = q1::text;
+  end if;
+  if dd is null or dd = current_setting('w2test.q1_dd') then raise exception 'FAIL new dispatch after resume'; end if;
+  perform public.svc_devloop_fired(dd::uuid, true, 200, null, null);
+  j := public.svc_devloop_call(tok, 'claim', jsonb_build_object('task_id', q1, 'dispatch_id', dd));
+  if not (j ->> 'ok')::boolean then raise exception 'FAIL claim after resume: %', j; end if;
+  raise notice 'ok: admin resume → assigned → new dispatch and claim succeed; old run/dispatch stay rejected';
+
+  -- Q2: 임대 만료 후 poll 전 — 이전 세션 조회·메시지·제출 거부
+  update public.devloop_requests set created_at = created_at - interval '2 minutes';
+  select id::text into dd2 from public.devloop_dispatches where task_id = q2 and status in ('pending', 'fired');
+  if dd2 is null then
+    select (x ->> 'dispatch_id') into dd2 from jsonb_array_elements(public.svc_devloop_poll('d1', true) -> 'fire') x where x ->> 'task_id' = q2::text;
+  end if;
+  perform public.svc_devloop_fired(dd2::uuid, true, 200, null, null);
+  run := public.svc_devloop_call(tok, 'claim', jsonb_build_object('task_id', q2, 'dispatch_id', dd2)) -> 'result' ->> 'run_id';
+  if run is null then raise exception 'FAIL q2 claim'; end if;
+  j := public.svc_devloop_call(tok, 'get_task', jsonb_build_object('run_id', run, 'dispatch_id', dd2));
+  if not (j ->> 'ok')::boolean then raise exception 'FAIL q2 get_task before expiry: %', j; end if;
+  update public.work_tasks set lock_expires_at = now() - interval '1 second' where id = q2;
+  j := public.svc_devloop_call(tok, 'get_task', jsonb_build_object('run_id', run, 'dispatch_id', dd2));
+  if (j ->> 'message') <> 'RUN_LEASE_INVALID' or j ? 'result' then raise exception 'FAIL expired lease read: %', j; end if;
+  j := public.svc_devloop_call(tok, 'message', jsonb_build_object('run_id', run, 'dispatch_id', dd2, 'body', 'late'));
+  if (j ->> 'message') <> 'RUN_LEASE_INVALID' then raise exception 'FAIL expired lease message: %', j; end if;
+  j := public.svc_devloop_call(tok, 'progress', jsonb_build_object('run_id', run, 'dispatch_id', dd2, 'progress', 10, 'note', 'x'));
+  if (j ->> 'message') <> 'RUN_LEASE_INVALID' then raise exception 'FAIL expired lease progress: %', j; end if;
+  -- 모드 전환(모의→실제) 시 테스트 작업 실행도 거부
+  update public.work_tasks set lock_expires_at = now() + interval '30 minutes' where id = q2;
+  update public.system_settings set value = value || '{"review_mode":"live","allow_self_reported_tests":true}' where key = 'automation.devloop';
+  j := public.svc_devloop_call(tok, 'get_task', jsonb_build_object('run_id', run, 'dispatch_id', dd2));
+  if (j ->> 'message') <> 'RUN_LEASE_INVALID' then raise exception 'FAIL mode mismatch: %', j; end if;
+  update public.system_settings set value = value || '{"review_mode":"mock","allow_self_reported_tests":false}' where key = 'automation.devloop';
+  -- 다음 poll: 만료 임대 정리 → run timeout, claimed 발사 종료
+  update public.work_tasks set lock_expires_at = now() - interval '1 second' where id = q2;
+  perform public.svc_devloop_poll('d1', true);
+  if (select status::text from public.task_runs where id = run::uuid) <> 'timeout'
+     or (select status from public.devloop_dispatches where id = dd2::uuid) <> 'done' then
+    raise exception 'FAIL poll cleanup after expiry';
+  end if;
+  raise notice 'ok: expired lease (before poll) and mode switch reject read/message/progress; poll then times out run and closes dispatch';
+end $$;
+reset role;
+
+do $$
+declare q2 uuid := (select id from public.work_tasks where title = 'DL Q2'); h1 text; h2 text; mid uuid;
+begin
+  perform set_config('w2.verified_agent', 'gpt-main', true);
+  perform public.agent_post_message('gpt-main', q2, 'instruction', repeat('가', 3500), null, null);
+  perform set_config('w2.verified_agent', '', true);
+  h1 := md5(private.devloop_instruction_snapshot(q2)::text);
+  select id into mid from public.task_messages where task_id = q2 and length(body) = 3500;
+  update public.task_messages set body = repeat('가', 3400) || repeat('나', 100) where id = mid;  -- 3000자 이후만 수정
+  h2 := md5(private.devloop_instruction_snapshot(q2)::text);
+  if h1 = h2 then raise exception 'FAIL edit beyond 3000 chars must change snapshot hash'; end if;
+  raise notice 'ok: snapshot hash covers full text (edit beyond truncation changes hash)';
+end $$;
+
 -- 11) 감사 기록
 do $$ begin
   if (select count(*) from public.audit_logs where action like 'devloop.%') < 15 then raise exception 'FAIL devloop audit count'; end if;

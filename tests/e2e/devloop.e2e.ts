@@ -45,6 +45,7 @@ const prs = new Map<number, string>();
 let prSeq = 100;
 const ci = new Map<string, 'pending' | 'success' | 'failure' | 'cancelled' | 'none'>();
 let ciDefault: 'pending' | 'success' | 'failure' | 'cancelled' | 'none' = 'success';
+let currentCiHead = '';
 const git = (...args: string[]) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 const githubCalls: string[] = [];
 const github: GitHubReader = {
@@ -71,9 +72,16 @@ const github: GitHubReader = {
     return { state: 'open', headSha: git('rev-parse', `refs/heads/${branch}`), headRef: branch, headRepo: repo, baseRef: 'main', baseRepo: repo };
   },
   async ciRuns(_repo, headSha) {
+    currentCiHead = headSha;
     const st = ci.get(headSha) ?? ciDefault;
     return st === 'none' ? [] : [{ id: 9001, name: 'devloop-ci', path: '.github/workflows/devloop-ci.yml', event: 'pull_request',
-                                    status: st === 'pending' ? 'in_progress' : 'completed', conclusion: st === 'pending' ? null : st, headSha }];
+                                    status: st === 'pending' ? 'in_progress' : 'completed', conclusion: st === 'pending' ? null : st, headSha,
+                                    prNumbers: [...prs.entries()].filter(([, b]) => { try { return git('rev-parse', `refs/heads/${b}`) === headSha; } catch { return false; } }).map(([n]) => n) }];
+  },
+  async ciJobs() {
+    const st = ciDefault;
+    return [{ name: 'verify', status: 'completed', conclusion: st === 'success' ? 'success' : 'failure', headSha: '' }]
+      .map((j) => ({ ...j, headSha: currentCiHead }));
   },
   async fileBlobSha(_repo, path, ref) {
     try {
@@ -95,7 +103,7 @@ const github: GitHubReader = {
 let devToken = '';
 let lastBlocked = '';
 type Behavior = 'normal' | 'leak_secret_first' | 'push_after_submit' | 'tests_fail' | 'forge_base' | 'remove_main_secret'
-  | 'sensitive_feedback_after_fire' | 'change_workflow';
+  | 'sensitive_feedback_after_fire' | 'change_workflow' | 'sensitive_after_claim';
 let behavior: Behavior = 'normal';
 const sessions: Array<{ task: string; attempt: number; outcome: string }> = [];
 const bridge = async (action: string, args: Record<string, unknown>) =>
@@ -112,7 +120,13 @@ async function cloudSession(text: string): Promise<void> {
     await pgRpc.call('svc_agent_call', { p_token: gptToken, p_action: 'post_message',
       p_args: { task_id: taskId, type: 'feedback', body: '참고 연락처 010-2468-1357' } });
   }
-  const pre = await bridge('preflight', { task_id: taskId, dispatch_id: dispatchId });
+  let pre = await bridge('preflight', { task_id: taskId, dispatch_id: dispatchId });
+  for (let i = 0; i < 3 && !pre.ok && pre.message === 'NO_FIRED_DISPATCH'; i++) {
+    // 예약 작업 프롬프트: 발사 기록 전에 도착하면 잠시 기다렸다 제한적으로 재시도
+    await new Promise((r) => setTimeout(r, 30));
+    preflightRetries++;
+    pre = await bridge('preflight', { task_id: taskId, dispatch_id: dispatchId });
+  }
   if (!pre.ok) {
     sessions.push({ task: taskId, attempt: 0, outcome: `preflight:${pre.message}` });
     lastBlocked = JSON.stringify(pre);
@@ -125,6 +139,17 @@ async function cloudSession(text: string): Promise<void> {
     return;
   }
   const runId = claim.result!.run_id as string;
+  if (behavior === 'sensitive_after_claim') {
+    await pgRpc.call('svc_agent_call', { p_token: gptToken, p_action: 'post_message',
+      p_args: { task_id: taskId, type: 'instruction', body: '환자 주민번호 900101-1234567 확인 바람' } });
+    const t = await bridge('get_task', { run_id: runId, dispatch_id: dispatchId });
+    lastBlocked = JSON.stringify(t);
+    sessions.push({ task: taskId, attempt: 0, outcome: `get_task:${t.message ?? 'ok'}` });
+    // 차단 뒤 이 세션이 계속 쓰려 해도 거부되어야 한다
+    const late = await bridge('message', { run_id: runId, dispatch_id: dispatchId, body: '계속 진행' });
+    sessions.push({ task: taskId, attempt: 0, outcome: `late_message:${late.message ?? 'ok'}` });
+    return;
+  }
   const attempt = claim.result!.attempt_no as number;
   const branch = claim.result!.branch as string;
   const reviews = payload.reviews.map((r) => r.comment ?? '').join(' | ');
@@ -197,6 +222,8 @@ const providerFor = (p: string): Provider | null => (p === 'openai' ? new OpenAI
 let fireStatus = 200;
 let pending: Array<Promise<unknown>> = [];
 let queued: string[] = [];
+let raceStart = false;
+let preflightRetries = 0;
 const reviewReports: ReviewReport[] = [];
 const replay: Array<{ body: string; sig: string }> = [];
 const platformFetch: FetchLike = async (url, init) => {
@@ -206,7 +233,14 @@ const platformFetch: FetchLike = async (url, init) => {
     expect(h['anthropic-beta']).toBe('experimental-cc-routine-2026-04-01');
     if (fireStatus !== 200) return new Response('{"error":"x"}', { status: fireStatus });
     const text = (JSON.parse(String(init.body)) as { text: string }).text;
-    // 실제 클라우드 세션은 /fire 응답 뒤에 시작된다 → 점검(발사 기록) 이 끝난 뒤 실행
+    // 실제 클라우드 세션은 /fire 응답 뒤에 시작된다 → 점검(발사 기록) 이 끝난 뒤 실행.
+    // raceStart 면 발사 기록 전에 바로 시작(경쟁 조건: 세션은 제한적 재시도로 기다려야 함)
+    if (raceStart) {
+      // 발사 기록 전 도착: 첫 사전 점검은 거부되어야 하고, 세션은 재시도 후 진행
+      const m2 = /dispatch_id=([0-9a-f-]{36})$/.exec(text)!;
+      const early = await bridge('preflight', { dispatch_id: m2[1] });
+      if (!early.ok && early.message === 'NO_FIRED_DISPATCH') preflightRetries++;
+    }
     queued.push(text);
     return new Response(JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'session_e2e',
       claude_code_session_url: 'https://claude.ai/code/session_e2e' }), { status: 200 });
@@ -225,7 +259,9 @@ const platformFetch: FetchLike = async (url, init) => {
 let fireUrl: string | null = FIRE_URL;
 const tick = async (): Promise<DevloopSchedulerReport> => {
   // 실제 실행 간격(5분)을 압축해 돌리므로 브리지의 분당 호출 제한 기록만 비운다(테스트 전용)
-  one(`delete from public.devloop_requests where created_at > now() - interval '1 hour'`);
+  one(`delete from public.devloop_requests where created_at > now() - interval '1 hour';
+       update public.devloop_dispatches set created_at = created_at - interval '2 hours'
+        where status in ('done', 'expired', 'failed', 'cancelled') and created_at > now() - interval '1 hour'`);
   const r = await runDevloopCheck({ rpc: pgRpc, fetchFn: platformFetch, fireUrl, fireToken: FIRE_TOKEN, triggerSecret: SECRET,
                                     siteUrl: SITE, deploy: { id: 'dep-devloop-e2e', published: true } });
   const p = pending;
@@ -289,6 +325,7 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
 
   beforeEach(() => {
     behavior = 'normal';
+    raceStart = false;
     ciDefault = 'success';
     fireStatus = 200;
     fireUrl = FIRE_URL;
@@ -477,6 +514,30 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
     expect(one(`select status || ':' || error_code from public.devloop_reviews where task_id = '${id}'`)).toBe('blocked:CI_INFRA_CANCELLED');
     expect(one(`select attempt_count from public.work_tasks where id = '${id}'`)).toBe('1');
     closeOpen();
+  });
+
+  it('경쟁 조건: 세션이 발사 기록보다 먼저 도착해도 제한적 재시도로 정상 진행', async () => {
+    raceStart = true;
+    preflightRetries = 0;
+    const id = await gptCreatesDevTask(true);
+    expect(await runUntil(id, (s) => s === 'awaiting_approval')).toBeGreaterThan(0);
+    expect(preflightRetries).toBeGreaterThan(0);
+  });
+
+  it('점유 후 민감 지시 → 전송 차단·실행 종료·보류 → 이전 세션 거부 → 관리자 정리·재개 → 새 실행으로 완료', async () => {
+    behavior = 'sensitive_after_claim';
+    const id = await gptCreatesDevTask(true);
+    expect(await runUntil(id, (s) => s === 'on_hold', 4)).toBeGreaterThan(0);
+    expect(sessions.filter((x) => x.task === id).map((x) => x.outcome))
+      .toEqual(['get_task:SENSITIVE_PAYLOAD_BLOCKED', 'late_message:RUN_NOT_BOUND_TO_DISPATCH']);
+    expect(lastBlocked).not.toContain('1234567');
+    expect(one(`select string_agg(status::text, ',') from public.task_runs where task_id = '${id}'`)).toBe('cancelled');
+    // 관리자: 민감 메시지 정리 후 재개(사람 개입은 이 1회)
+    one(`delete from public.task_messages where task_id = '${id}' and body like '%900101%'`);
+    asUser(ADMIN, `select public.collab_set_hold('${id}', false, '정리 후 재개');`);
+    behavior = 'normal';
+    expect(await runUntil(id, (s) => s === 'awaiting_approval')).toBeGreaterThan(0);
+    expect(one(`select string_agg(status, ',' order by created_at) from public.devloop_dispatches where task_id = '${id}'`)).toBe('cancelled,done');
   });
 
   it('감사 기록: 발사·점유·제출·검수 단계가 모두 남는다', () => {

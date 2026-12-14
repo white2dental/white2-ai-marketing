@@ -22,6 +22,7 @@ import { detectSensitive, detectSensitiveInDiff } from './sensitive.ts';
 
 export const CI_WORKFLOW_NAME = 'devloop-ci';
 export const CI_WORKFLOW_PATH = '.github/workflows/devloop-ci.yml';
+export const CI_VERIFY_JOB = 'verify';
 /** 실행 코드 문제가 아닌 CI 환경 결론 → 재작업(시도 소모)이 아니라 보류 */
 const CI_INFRA_CONCLUSIONS = new Set(['cancelled', 'timed_out', 'startup_failure', 'action_required', 'stale', 'neutral', 'skipped']);
 export const REVIEW_CALL_TIMEOUT_MS = 90_000;
@@ -251,24 +252,35 @@ export async function runDevloopReview(deps: ReviewDeps, taskId: string, runId: 
         return await finish({ outcome: 'blocked', billing: 'none', errorCode: wfBase ? 'CI_WORKFLOW_CHANGED' : 'CI_WORKFLOW_MISSING', ...meta,
           comment: 'CI 워크플로 정의가 기준 브랜치와 다르거나 없습니다. 워크플로 변경은 관리자가 별도로 검토·병합한 뒤 재개하십시오.' });
       }
+      // 이 PR 에 연결된 같은 SHA 의 실행 중 가장 최근 것 하나만 본다(다른 PR·과거 성공을 섞지 않음)
       const runs = (await gh.ciRuns(repo, head))
-        .filter((r) => r.name === CI_WORKFLOW_NAME && r.path === CI_WORKFLOW_PATH && r.event === 'pull_request' && r.headSha === head);
-      const done = runs.filter((r) => r.status === 'completed');
-      const ok = done.find((r) => r.conclusion === 'success');
-      const failed = done.find((r) => r.conclusion === 'failure');
-      const infra = done.find((r) => CI_INFRA_CONCLUSIONS.has(String(r.conclusion)));
-      if (ok) {
+        .filter((r) => r.name === CI_WORKFLOW_NAME && r.path === CI_WORKFLOW_PATH && r.event === 'pull_request' && r.headSha === head
+                       && r.prNumbers.includes(num!))
+        .sort((x, y) => y.id - x.id);
+      const latest = runs[0];
+      let verify: { conclusion: string | null; status: string } | null = null;
+      if (latest && latest.status === 'completed' && latest.conclusion === 'success') {
+        const jobs = await gh.ciJobs(repo, latest.id);
+        const v = jobs.find((j) => j.name === CI_VERIFY_JOB && j.headSha === head);
+        verify = v ? { conclusion: v.conclusion, status: v.status } : null;
+      }
+      if (latest && verify && verify.status === 'completed' && verify.conclusion === 'success') {
         evidence.tests = 'ci_passed';
-        evidence.ci = { run_id: ok.id, head_sha: ok.headSha, event: ok.event, path: ok.path, note: 'pull_request 실행(merge ref), head_sha = PR head' };
-      } else if (failed) {
+        evidence.ci = { run_id: latest.id, pr: num, job: CI_VERIFY_JOB, head_sha: latest.headSha, event: latest.event, path: latest.path,
+                        note: 'pull_request 실행(merge ref), head_sha = PR head, 이 PR 의 최신 실행' };
+      } else if (latest && latest.status === 'completed' && latest.conclusion === 'failure') {
         evidence.tests = 'ci_failed';
-        evidence.ci = { run_id: failed.id, conclusion: failed.conclusion };
-        return await rework('CI_FAILED', `커밋 ${head.slice(0, 12)} 의 ${CI_WORKFLOW_NAME}(실행 ${failed.id})가 실패했습니다. GitHub Actions 로그를 확인해 고치십시오.`, meta);
-      } else if (infra) {
+        evidence.ci = { run_id: latest.id, conclusion: latest.conclusion };
+        return await rework('CI_FAILED', `커밋 ${head.slice(0, 12)} 의 ${CI_WORKFLOW_NAME}(실행 ${latest.id})가 실패했습니다. GitHub Actions 로그를 확인해 고치십시오.`, meta);
+      } else if (latest && latest.status === 'completed'
+                 && (CI_INFRA_CONCLUSIONS.has(String(latest.conclusion)) || (latest.conclusion === 'success' && !verify)
+                     || (verify !== null && verify.conclusion !== 'success'))) {
+        // 실행 환경 사유, 또는 성공이지만 verify job 이 실제로 돌지 않음(건너뜀·누락)
         evidence.tests = 'ci_infra';
-        evidence.ci = { run_id: infra.id, conclusion: infra.conclusion };
-        return await finish({ outcome: 'blocked', billing: 'none', errorCode: `CI_INFRA_${String(infra.conclusion).toUpperCase()}`, ...meta,
-          comment: 'CI 가 코드 결과가 아닌 환경 사유로 끝났습니다(취소·시간 초과·시작 실패 등). 재작업 시도를 쓰지 않고 보류합니다.' });
+        evidence.ci = { run_id: latest.id, conclusion: latest.conclusion, verify: verify?.conclusion ?? 'missing' };
+        return await finish({ outcome: 'blocked', billing: 'none',
+          errorCode: latest.conclusion === 'success' ? 'CI_VERIFY_JOB_NOT_RUN' : `CI_INFRA_${String(latest.conclusion).toUpperCase()}`, ...meta,
+          comment: 'CI 가 코드 결과가 아닌 사유로 끝났거나 verify job 이 실제로 실행되지 않았습니다. 재작업 시도를 쓰지 않고 보류합니다.' });
       } else {
         evidence.tests = 'ci_pending';
         return await finish({ outcome: 'deferred', billing: 'none', errorCode: 'CI_PENDING', ...meta });
