@@ -1,6 +1,6 @@
 # LIVE_VERIFICATION — 개발 협업 자동화 실제 운영 실증 기준
 
-> 작성 2026-12-14 · Claude(실행기 claude-main) · 작업 91322076 · 시도 1
+> 작성 2026-12-14 · Claude(실행기 claude-main) · 작업 91322076 · 시도 1, 시도 2에서 최신 main 반영·정정
 > 근거: docs/DEV_AUTOMATION.md(설계·구현), AGENTS.md(공통 규칙), docs/devloop/ROUTINE_PROMPT.md(실행기 절차), docs/AUTOMATION.md(예산 원장).
 > 이 문서는 **원칙과 판정 기준**만 정리한다. 실행 코드·CI 정의·테스트·마이그레이션은 바꾸지 않았다. 두 문서가 다르면 DEV_AUTOMATION.md·AGENTS.md 가 우선한다.
 
@@ -11,9 +11,11 @@
 | 검수 모드 | `live` (실제 GPT 검수) | 이 작업의 `/api/devloop` preflight 응답 `system.review_mode` |
 | CI 필수 | `ci_required=true` | 같은 응답 `system.ci_required` |
 | 개발 자동화 정지 사유 | 없음(`devloop_block_reason=null`) | 같은 응답 |
-| main | `773e832`(dev loop 3차 반영까지 병합됨) | `git log origin/main` |
+| main | `a094960`(dev loop 3차 반영 + devloop-ci DB 단계 PostgreSQL 권한 수정 PR #2 병합) | `git ls-remote origin refs/heads/main` 와 명시 refspec fetch 후 `git rev-parse origin/main` 일치 확인 |
+| CI 워크플로 | 작업 브랜치 HEAD 의 `.github/workflows/devloop-ci.yml` blob = main blob (이 작업은 CI 정의 무변경) | `git rev-parse origin/main:<경로>` / `HEAD:<경로>` |
+| 시도 1 결과 | 오래된 main 기준이라 CI blob 불일치 → `CI_WORKFLOW_CHANGED` 사전 게이트 차단(점수 없음, 실제 API 호출·비용·판정 없음) | 작업 검수 기록 |
 | 실제 GPT 검수 결과 | **아직 없음 — 미검증** | 이 문서 제출 후 시스템이 수행 |
-| 이번 작업의 GitHub Actions `devloop-ci` 결과 | **아직 없음 — 미검증** | PR 생성 후 시스템이 확인 |
+| 이번 시도의 GitHub Actions `devloop-ci` 결과 | **아직 없음 — 미검증** (CI DB 단계 권한 수정은 작업 40f6d59f 로 이미 병합됨; 이 작업의 같은 SHA 결과는 제출 후 시스템이 확인) | PR 갱신 후 시스템이 확인 |
 | 이번 검수 비용 | **미발생 — 기록하지 않음** | 정산 후 예산 원장에만 기록 |
 
 - HANDOFF.md "현재 상태"의 "운영 미적용" 표기는 2026-12-11 기준이다. DB 적용·배포·연결 완료 시점의 기록은 저장소에서 **확인 실패**(preflight 응답이 실제 모드로 동작한다는 사실만 확인).
