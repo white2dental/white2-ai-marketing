@@ -109,3 +109,40 @@ export const issueDevloopToken = (label: string, expiresDays: number) =>
   });
 export const revokeDevloopToken = (tokenId: string, reason: string) =>
   rpc<{ revoked: boolean }>('devloop_revoke_token', { p_token_id: tokenId, p_reason: reason });
+
+/** 이미지 생성 비용 가드(Phase 3-A 후속 1). 조회 admin 이상, 비상 정지 켜기 admin · 해제 owner (서버 재검사) */
+export interface ImageCostSettings {
+  enabled: boolean;
+  emergency_stop: boolean;
+  usd_krw_rate: number;
+  per_call_max_krw: number;
+  per_job_krw: number;
+  daily_krw: number;
+  monthly_krw: number;
+  by_provider_monthly_krw: Record<string, number>;
+  max_images_per_call: number;
+  max_calls_per_job: number;
+  reservation_ttl_seconds: number;
+  call_timeout_seconds: number;
+}
+export interface ImageCostStatus {
+  settings: ImageCostSettings;
+  block_reason: string | null;
+  provider_connected: boolean;
+  prices: Array<{
+    id: string; provider: string; model_code: string; size: string; quality: string; billing_unit: string; currency: string;
+    price: Record<string, number>; price_version: string; source_url: string; source_checked_on: string; retired_at: string | null;
+  }>;
+  reservations: Array<{
+    id: string; content_id: string | null; provider: string; model_code: string; size: string; quality: string; image_count: number;
+    billing_unit: string; price_version: string; status: string; max_krw: number; actual_krw: number | null; over_estimate: boolean;
+    error_code: string | null; reserved_at: string; settled_at: string | null; reconciled_at: string | null;
+  }>;
+  spend: { today_krw: number; month_krw: number; month_by_provider: Record<string, number> };
+  unresolved_uncertain: number;
+  in_flight: number;
+  recent_denials: Array<{ at: string; action: string; reason: string | null; provider: string | null }>;
+}
+export const getImageCostStatus = () => rpc<ImageCostStatus>('image_cost_get_status', {});
+export const setImageCostEmergencyStop = (stop: boolean, reason: string) =>
+  rpc<{ emergency_stop: boolean; changed: boolean; released?: number }>('image_cost_set_emergency_stop', { p_stop: stop, p_reason: reason });

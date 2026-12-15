@@ -171,12 +171,12 @@ describe('이미지 공급사 adapter', () => {
     const r = await mockImageProvider.generate({ purpose: 'background', prompt: '진료실', ratio: '1:1', width: 1080, height: 1080 });
     expect(r).toMatchObject({ provider: 'mock', isMock: true, storagePath: null });
   });
-  it('실제 공급사는 모두 비용 가드 미구현으로 차단되며 네트워크를 쓰지 않는다', async () => {
+  it('실제 공급사는 모두 미연동으로 차단되며 네트워크를 쓰지 않는다', async () => {
     const spy = vi.spyOn(globalThis, 'fetch');
     expect(LIVE_PROVIDERS.length).toBeGreaterThan(0);
     for (const p of LIVE_PROVIDERS) {
       await expect(p.generate({ purpose: 'background', prompt: 'x', ratio: '1:1', width: 1024, height: 1024 })).rejects.toMatchObject({
-        code: 'IMAGE_COST_GUARD_NOT_IMPLEMENTED',
+        code: 'PROVIDER_NOT_CONNECTED',
       });
       expect(p.estimate({ purpose: 'background', prompt: 'x', ratio: '1:1', width: 1024, height: 1024 }).verified).toBe(false);
     }
@@ -185,7 +185,7 @@ describe('이미지 공급사 adapter', () => {
     expect(providerById('mock')).toBe(mockImageProvider);
     expect(providerById('unknown')).toBeNull();
   });
-  it('서버 adapter 는 키 환경변수를 읽지 않는다(Phase 3-A)', () => {
+  it('서버 adapter 는 키 환경변수를 읽지 않는다(공급사 미연동)', () => {
     const src = readFileSync('netlify/lib/studio/imageProviders.ts', 'utf8');
     expect(src).not.toMatch(/process\.env/);
   });
