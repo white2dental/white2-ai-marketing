@@ -3,8 +3,8 @@
  *
  * Phase 3-A 구현 범위
  *   - 인터페이스 + 외부 전송 차단 규칙 + 배경 프롬프트 규칙 + 모의(mock) 공급사
- *   - 실제 공급사(서버 전용 netlify/lib/studio/imageProviders.ts)는 "이미지 단가 기반 비용 가드" 가 없으므로
- *     네트워크 호출 전에 항상 IMAGE_COST_GUARD_NOT_IMPLEMENTED 로 거부한다(키를 읽지도 않음).
+ *   - 실제 공급사(서버 전용 netlify/lib/studio/imageProviders.ts)는 아직 연결되지 않아 네트워크 호출 전에
+ *     PROVIDER_NOT_CONNECTED 로 거부한다(키를 읽지도 않음). 연결 시에는 이미지 비용 가드(imageCostGuard.ts) 순서를 거친다.
  * 원칙
  *   - AI 는 글자 없는 배경·분위기 이미지만. 한글 문구·가격·조건은 레이아웃 엔진이 텍스트로 합성한다.
  *   - 원본 로고·의료진 얼굴·임상 사진·최종 artwork·환자 식별 가능 자산은 외부 공급사로 보내지 않는다.

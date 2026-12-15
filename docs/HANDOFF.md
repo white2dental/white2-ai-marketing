@@ -20,12 +20,19 @@
 1-1. GPT 검수: 개발 협업 자동화(893067f3) → 관리자 승인 후 docs/DEV_AUTOMATION.md 6절 1회 연결(DB 적용·배포·GitHub 읽기 토큰·main 보호·실행기 토큰·클라우드 환경·예약 작업)
 2. 브랜치 `claude/funny-fermi-952vxd` 의 확인 SQL·문서 보정(실행 코드 변경 없음) main 반영 — 자동 게시 잠금 유지 상태에서 병합 가능
 3. 시험 건(0622a621) 취소·객체 정리 여부 결정(현재 유지 지시)
-4. (별도 승인) 이미지 비용 가드 → 공급사 선정·키 등록 → 실제 생성 → 제작·검수 자동 파이프라인
+4. 이미지 비용 가드(작업 5dfd4760) GPT 검수·관리자 승인 → (별도 승인) 공급사 1곳 연동(제안 OpenAI 이미지, 공식 문서 확인 조건)·키 등록 → 실제 생성 → 제작·검수 자동 파이프라인
 5. (별도 승인) 발행 연동: Instagram → Facebook Pages → Threads 공식 API
 6. 과금 불확실 35원 대사 — Anthropic 콘솔 사용량과 비교 후 owner 가 화면에서 확정
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+
+### 2026-12-15 · Claude · [Phase 3-A 후속 1] 이미지 전용 비용 가드·공급사 연동 준비(작업 5dfd4760, 1번째 시도) · review (GPT 검수 대기)
+- 기준: 원격 main `a094960`(ls-remote·명시 fetch 일치)에서 `claude/devloop-5dfd4760` 생성, CI 워크플로 무변경. 미병합 PR #4 미포함
+- 구현: 신규 마이그레이션 `20261215000100_image_cost_guard.sql`(설정 `image.cost_guard` 기본 OFF·한도 0, 불변 단가표·가격 미등록, 텍스트 원장과 분리된 예약 원장, `svc_image_reserve/dispatch/settle`, 관리자 함수 4개, 표 직접 권한 전부 회수, 감사 `image_cost.*`), 서버 실행 순서 `imageCostGuard.ts`, 실제 공급사 `PROVIDER_NOT_CONNECTED`, 관리자 패널. 상세: CONTENT_STUDIO 7절
+- 검증(로컬): npm ci/check(단위 224)/build, DB 7종(신규 image_cost_test), E2E 62(신규 imagecost: 동시 세션 경합), 확인 SQL 8행 true, 롤백 지문 일치·재적용 일치·기록 있으면 롤백 거부
+- 공급사 비교: 공식 문서 호스트가 세션 네트워크 정책에서 차단(403) → 전 항목 **미확인**, 단가 미설정. 다음 1곳 제안 OpenAI 이미지(공식 문서 확인 조건)
+- 남은 위험: 실제 응답 사용량 형식 미확인, 단가·한도 입력 화면 없음, 운영 미적용. 운영 DB·main·배포·키·가격·예산·유료 호출·이미지 생성·SNS 게시 없음
 
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
