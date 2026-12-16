@@ -50,7 +50,7 @@ end $$;
 -- 4) viewer: 조회 가능, 쓰기/설정 변경 불가, 감사로그 조회 불가
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000002', false);
 do $$ begin
-  -- 설정 15개 (Phase 2-C: automation.schedule, 개발 자동화: automation.devloop, image.cost_guard 추가)
+  -- 설정 14개 (Phase 2-C: automation.schedule, 개발 자동화: automation.devloop 추가)
   if (select count(*) from public.system_settings) <> 15 then raise exception 'FAIL viewer settings count'; end if;
   perform public.get_dashboard_overview(now() - interval '30 days', now(), 'week');
   if (select count(*) from public.audit_logs) <> 0 then raise exception 'FAIL viewer sees audit'; end if;
