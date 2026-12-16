@@ -100,7 +100,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
         ))}
       </div>
 
-      {tab === 'brief' && <BriefTab d={d} canEdit={canEdit} onChanged={reload} />}
+      {tab === 'brief' && <BriefTab key={d.content.id} d={d} canEdit={canEdit} onChanged={reload} />}
       {tab === 'production' && (
         <>
           {canEdit && (b.stage === 'production' || b.stage === 'revision') ? (

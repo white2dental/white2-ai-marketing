@@ -1,23 +1,11 @@
-/**
- * A/B 콘셉트 프리셋(관리자 확정 2026-12-16) — 피드 4:5·숏폼 9:16 수동 제작 지시문. 서버 저장 없음(임시 초안: conceptDraft.ts).
- * 기준 시안은 개인 Library 링크만(실물 접근 미확인). 유료 생성·자동 게시 없음.
- */
+/** A/B 콘셉트 프리셋(관리자 확정 2026-12-16): 피드 4:5·숏폼 9:16 수동 제작 지시문. 기준 시안은 개인 Library 링크만(실물 미확인) */
 export type ConceptId = 'A' | 'B';
 export type OutputKind = 'feed' | 'shorts';
 
-export interface ConceptPreset {
-  id: ConceptId;
-  name: string;
-  summary: string;
-  rules: string[];
-  avoid: string[];
-  /** 승인 방향 기준 이미지(개인 Library 링크 — 접근 가능 여부 미확인) */
-  referenceUrl: string;
-}
+type ConceptPreset = { name: string; summary: string; rules: string[]; avoid: string[]; referenceUrl: string };
 
 export const CONCEPT_PRESETS: Record<ConceptId, ConceptPreset> = {
   A: {
-    id: 'A',
     name: 'A 오브젝트형',
     summary: '주제와 관련된 오브젝트 1개를 프리미엄 제품 사진처럼 보여 주는 방식',
     rules: [
@@ -27,11 +15,9 @@ export const CONCEPT_PRESETS: Record<ConceptId, ConceptPreset> = {
       '여백에 간결한 전문 고딕체 제목과 짧은 설명만 둔다',
     ],
     avoid: ['인물 실사', '불필요한 로고·치과명', '오브젝트 여러 개 나열', '과한 장식 효과'],
-    referenceUrl:
-      'https://chatgpt.com/library?file_id=libfile_fde3_f-4293766cfe8881918e03bea110ddf508_d2a290191d5881918bcda5bf69fbd3ce&account_id=personal',
+    referenceUrl: 'https://chatgpt.com/library?file_id=libfile_fde3_f-4293766cfe8881918e03bea110ddf508_d2a290191d5881918bcda5bf69fbd3ce&account_id=personal',
   },
   B: {
-    id: 'B',
     name: 'B 캐릭터형',
     summary: '밝고 편안한 비실사 입체 캐릭터·배경·소품으로 일상 상황을 보여 주는 방식',
     rules: [
@@ -41,8 +27,7 @@ export const CONCEPT_PRESETS: Record<ConceptId, ConceptPreset> = {
       '캠페인형(큰 제목+장면) 또는 좌우 분할 정보 전달형(장면|정보) 중 하나로 변주한다',
     ],
     avoid: ['실사 느낌', '과장된 디즈니풍 표현', '유아용 둥근 글꼴', '실제 인물을 닮게 만든 캐릭터'],
-    referenceUrl:
-      'https://chatgpt.com/library?file_id=libfile_fde3_f-b97c0ae4ab188191b890137b87d198f9_d2a290191d5881918bcda5bf69fbd3ce&account_id=personal',
+    referenceUrl: 'https://chatgpt.com/library?file_id=libfile_fde3_f-b97c0ae4ab188191b890137b87d198f9_d2a290191d5881918bcda5bf69fbd3ce&account_id=personal',
   },
 };
 
@@ -56,16 +41,9 @@ export const COMMON_RULES = [
 ];
 
 export interface DirectiveInput {
-  concept: ConceptId;
-  output: OutputKind;
-  topic: string;
-  purpose: string;
-  keyMessage?: string;
-  audience?: string | null;
-  /** 카드 장수(피드). 1이면 단장 */
-  pageCount: number;
-  /** 숏폼 길이(초). 주제에 따라 15~20초 안에서 조절(기본 18초) */
-  seconds?: number;
+  concept: ConceptId; output: OutputKind; topic: string; purpose: string; keyMessage?: string; audience?: string | null;
+  /** 카드 장수(1이면 단장) / 숏폼 길이(15~20초, 기본 18) */
+  pageCount: number; seconds?: number;
 }
 
 export const SHORTS_MIN_SECONDS = 15;
@@ -122,22 +100,4 @@ export function buildDirective(input: DirectiveInput): string {
   lines.push('[공통 원칙]', ...COMMON_RULES.map((r) => `- ${r}`));
   lines.push(`[기준 시안 링크] ${p.referenceUrl} (개인 Library — 접근·실물 연동 미확인, 방향 참고용)`);
   return lines.join('\n');
-}
-
-export interface SavedPreset {
-  concept: ConceptId;
-  output: OutputKind;
-  seconds?: number;
-  /** 반영 시점에 고정된 지시문 */
-  directive: string;
-  applied_at: string;
-}
-
-/** 형식이 맞지 않으면 null */
-export function parseSavedPreset(v: unknown): SavedPreset | null {
-  if (!v || typeof v !== 'object') return null;
-  const x = v as Partial<SavedPreset>;
-  if ((x.concept !== 'A' && x.concept !== 'B') || (x.output !== 'feed' && x.output !== 'shorts')) return null;
-  if (typeof x.directive !== 'string' || typeof x.applied_at !== 'string') return null;
-  return { concept: x.concept, output: x.output, seconds: typeof x.seconds === 'number' ? clampSeconds(x.seconds) : undefined, directive: x.directive, applied_at: x.applied_at };
 }

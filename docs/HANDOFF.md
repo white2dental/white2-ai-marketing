@@ -27,11 +27,11 @@
 
 ## 작업 기록
 
-### 2026-12-16 · Claude · [실전투입] Content Studio A/B 콘텐츠 콘셉트 선택·제작 프리셋(작업 d8035bbb, 2번째 시도 — 1차 84점 반영) · review (GPT 재검수 대기)
-- 구현: `conceptPresets.ts`(A/B 규칙·제외·기준 시안 링크, 피드 4:5 질문→핵심→관리법, 숏폼 9:16 15~20초 Hook→원인→실천→정리), 의뢰·기획 탭 `ConceptPresetPanel`(선택→지시문 확인·복사→고정). 기준 시안은 개인 Library 링크만(접근·실물 미확인, 썸네일 없음)
-- 2차 수정: 기존 `studio_update_plan` 이 concept 통째 교체·버전 검증 없음 → 패널의 서버 쓰기 제거, 콘텐츠별 **임시 초안**(브라우저 localStorage, `conceptDraft.ts`)으로만 고정, BriefTab 은 main 과 동일. 반영본(고정)·복사용 임시 지시문 분리(반영본 복사 기본), 식별정보 확인 안내, 제작 단계 이후 고정 거부
-- 검증: npm ci/check(단위 222)/build. 단위: 패널 RPC 미사용, 저장 순서 바꿔도 사용자 문구·반영본 보존, 제작 단계 거부, 재진입 반영본 동일. Playwright(Supabase 모의): 40초→20초 보정, 고정 후 선택 변경에도 반영본 유지·복사 일치, production 재진입 시 고정 불가, 서버 쓰기 0건. DB 변경 없음
-- 남은 위험: 임시 초안은 브라우저별(비공유·소실 가능), 서버 보존은 부분 갱신 RPC 별도 승인 필요. 실제 환경 화면 미확인
+### 2026-12-16 · Claude · [실전투입] Content Studio A/B 콘셉트 선택·제작 프리셋(작업 d8035bbb, 3번째 시도 — 2차 86점 반영) · review (GPT 재검수 대기)
+- 구현: `conceptPresets.ts`(A/B 규칙·제외·기준 시안 링크, 피드 4:5 질문→핵심→관리법, 숏폼 9:16 15~20초 Hook→원인→실천→정리), 의뢰·기획 탭 `ConceptPresetPanel`(선택→지시문 확인·복사→임시 초안 고정). 서버 쓰기 없음(기존 `studio_update_plan` 은 concept 통째 교체·충돌 검증 없음), 기획 반영은 사용자가 입력란에 붙여넣고 기존 저장으로만
+- 3차 수정: 임시 초안을 계정·콘텐츠별 키로 분리하고 **선택값만** 저장(지시문 전문·제목 등 미저장, 이전 v1 공용 키 삭제). 패널은 계정·콘텐츠 key 로 재마운트, BriefTab 도 콘텐츠 key(재마운트 없는 전환에서 이전 입력값이 다른 콘텐츠로 저장되던 기존 위험 제거). 고정·복사 전 식별정보 확인 체크 필수
+- 검증: npm ci/check(단위 216)/build. 브라우저 실증 `node scripts/browser-concept-preset.mjs`(Supabase 모의): 확인 전 거부 → 고정 → 반영본 복사 → 시각 콘셉트 입력란 붙여넣기 → 저장(카피·시각 보존+지시문 추가) → 재진입 → 클라이언트 라우팅 전환 초기화 → 계정 전환 → 제작 단계 고정 불가. key 제거 시 실패 확인. DB 변경 없음
+- 남은 위험: 임시 초안은 브라우저별(소실 가능), 반영본 지시문은 고정 선택 + 현재 서버 기획으로 재생성. 서버 보존은 부분 갱신 RPC 별도 승인 필요. 실제 환경 화면 미확인. 브라우저 실증 추가로 main 대비 diff 약 2.8만 자(추가 줄 약 2.5만 자) — 22,000자 제한 초과
 
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)

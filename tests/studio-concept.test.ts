@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CONCEPT_PRESETS, buildDirective, cardFlow, clampSeconds, parseSavedPreset, shortsFlow, type SavedPreset,
+  CONCEPT_PRESETS, buildDirective, cardFlow, clampSeconds, shortsFlow,
 } from '../src/lib/studio/conceptPresets';
 import { readFileSync } from 'node:fs';
-import { draftKey, isDraftEditable, loadDraft, saveDraft } from '../src/lib/studio/conceptDraft';
+import { draftKey, isDraftEditable, loadDraft, parseDraft, saveDraft, type ConceptDraft } from '../src/lib/studio/conceptDraft';
 
 const memoryDraftStorage = () => {
   const m = new Map<string, string>();
@@ -32,70 +32,40 @@ describe('A/B 콘셉트 지시문', () => {
   });
 });
 
-describe('임시 초안(서버 미저장)', () => {
-  const preset = (directive: string): SavedPreset => ({ concept: 'B', output: 'shorts', seconds: 18, directive, applied_at: '2026-12-16T00:00:00Z' });
+describe('임시 초안(서버 미저장·계정별·선택값만)', () => {
+  const sel: ConceptDraft = { concept: 'B', output: 'shorts', seconds: 18, applied_at: '2026-12-16T00:00:00Z' };
+  const ok = { editable: true, confirmed: true };
 
   it('패널은 서버 기획 저장 RPC 를 호출하지 않는다', () => {
     const src = readFileSync(new URL('../src/modules/studio/ConceptPresetPanel.tsx', import.meta.url), 'utf8');
     expect(src).not.toMatch(/updatePlan|studioService|\.rpc\(/);
   });
 
-  it('기획 저장과 초안 반영의 완료 순서를 바꿔도 사용자 문구와 반영본이 모두 보존된다', () => {
-    const userConcept = { copy: ['사용자 최신 카피'], visual: '사용자 최신 시각' };
-    for (const order of [['plan', 'draft'], ['draft', 'plan']] as const) {
-      const storage = memoryDraftStorage();
-      let server: Record<string, unknown> = { copy: ['예전 카피'], visual: '예전 시각' };
-      const ops = {
-        plan: () => { server = userConcept; },
-        draft: () => expect(saveDraft(storage, 'c1', true, preset('고정본')).ok).toBe(true),
-      };
-      order.forEach((k) => ops[k]());
-      expect(server).toEqual(userConcept);
-      expect(server).not.toHaveProperty('preset');
-      expect(loadDraft(storage, 'c1')?.directive).toBe('고정본');
-    }
+  it('선택값만 계정별로 저장, 이전 공용 형식은 삭제', () => {
+    const storage = memoryDraftStorage();
+    storage.setItem('w2.studio.conceptDraft.v1:c1', '{"directive":"옛 전문"}');
+    expect(saveDraft(storage, 'u1', 'c1', ok, { ...sel, directive: '가상 주제' } as ConceptDraft).ok).toBe(true);
+    expect(JSON.parse(storage.getItem(draftKey('u1', 'c1'))!)).toEqual(sel);
+    expect(loadDraft(storage, 'u2', 'c1')).toBeNull();
+    expect(loadDraft(storage, null, 'c1')).toBeNull();
+    expect(loadDraft(storage, 'u1', 'c2')).toBeNull();
+    expect(loadDraft(storage, 'u1', 'c1')).toEqual(sel);
+    expect(storage.keys()).toEqual([draftKey('u1', 'c1')]);
   });
 
-  it('제작 단계 이후·권한 없음이면 반영이 거부되고 기존 반영본은 그대로', () => {
+  it('식별정보 확인 전·제작 단계 이후·권한 없음·저장소 없음은 거부, 기존 반영본 유지', () => {
     const storage = memoryDraftStorage();
-    expect(saveDraft(storage, 'c1', true, preset('처음')).ok).toBe(true);
-    for (const stage of ['production', 'review', 'approved', 'published']) {
-      const editable = isDraftEditable(stage, true);
-      expect(editable).toBe(false);
-      expect(saveDraft(storage, 'c1', editable, preset('바뀜'))).toEqual({ ok: false, reason: 'locked' });
+    expect(saveDraft(storage, 'u1', 'c1', { editable: true, confirmed: false }, sel)).toEqual({ ok: false, reason: 'unconfirmed' });
+    saveDraft(storage, 'u1', 'c1', ok, sel);
+    for (const stage of ['production', 'review', 'approved']) {
+      expect(saveDraft(storage, 'u1', 'c1', { editable: isDraftEditable(stage, true), confirmed: true }, { ...sel, concept: 'A' }).ok).toBe(false);
     }
     expect(isDraftEditable('plan', false)).toBe(false);
-    expect(loadDraft(storage, 'c1')?.directive).toBe('처음');
-  });
-
-  it('재진입 시 반영본 그대로, 콘텐츠별 분리', () => {
-    const storage = memoryDraftStorage();
-    const fixed = buildDirective({ concept: 'A', output: 'feed', topic: '첫 주제', purpose: 'p', pageCount: 3 });
-    saveDraft(storage, 'c1', true, { concept: 'A', output: 'feed', directive: fixed, applied_at: '2026-12-16T01:00:00Z' });
-    const later = buildDirective({ concept: 'A', output: 'feed', topic: '바뀐 주제', purpose: 'p', pageCount: 3 });
-    expect(later).not.toBe(fixed);
-    expect(loadDraft(storage, 'c1')?.directive).toBe(fixed);
-    expect(loadDraft(storage, 'c2')).toBeNull();
-    expect(storage.keys()).toEqual([draftKey('c1')]);
-  });
-
-  it('저장소 없음·손상 값은 안전하게 처리', () => {
-    expect(saveDraft(null, 'c1', true, preset('x'))).toEqual({ ok: false, reason: 'storage_unavailable' });
-    expect(loadDraft(null, 'c1')).toBeNull();
-    const storage = memoryDraftStorage();
-    storage.setItem(draftKey('c1'), '{깨진');
-    expect(loadDraft(storage, 'c1')).toBeNull();
-  });
-});
-
-describe('저장 형식 검사', () => {
-  it('형식이 맞으면 읽고, 길이는 15~20초로 보정', () => {
-    const v = { concept: 'B', output: 'shorts', seconds: 45, directive: 'x', applied_at: '2026-12-16T00:00:00Z' };
-    expect(parseSavedPreset(v)).toEqual({ ...v, seconds: 20 });
-  });
-  it('형식이 맞지 않으면 null', () => {
-    expect(parseSavedPreset(null)).toBeNull();
-    expect(parseSavedPreset({ concept: 'C', output: 'feed', directive: 'x', applied_at: 'y' })).toBeNull();
-    expect(parseSavedPreset('A')).toBeNull();
+    expect(loadDraft(storage, 'u1', 'c1')?.concept).toBe('B');
+    expect(saveDraft(null, 'u1', 'c1', ok, sel)).toEqual({ ok: false, reason: 'storage_unavailable' });
+    storage.setItem(draftKey('u1', 'c1'), '{깨진');
+    expect(loadDraft(storage, 'u1', 'c1')).toBeNull();
+    expect(parseDraft({ ...sel, seconds: 45 })?.seconds).toBe(20);
+    expect(parseDraft({ ...sel, concept: 'C' })).toBeNull();
   });
 });
