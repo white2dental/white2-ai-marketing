@@ -27,6 +27,12 @@
 
 ## 작업 기록
 
+### 2026-12-16 · Claude · [실전투입] Content Studio A/B 콘텐츠 콘셉트 선택·제작 프리셋(작업 d8035bbb, 1번째 시도) · review (GPT 검수 대기)
+- 구현: `src/lib/studio/conceptPresets.ts`(A 오브젝트형·B 캐릭터형 규칙·제외·기준 시안 링크, 피드 4:5 카드 단장/다장 질문→핵심→관리법, 숏폼 9:16 Hook→의미·원인→실천→정리 시간 배분, 공통 의료·개인정보 원칙), `ConceptPresetPanel`(의뢰·기획 탭: A/B·산출물 선택 → 지시문 확인·복사 → "기획에 반영"). 새 스키마·엔진·유료 호출 없음 — 기존 `studio_update_plan` 으로 `concept.preset` 키만 저장(p_plan=null 로 기획 유지), 제작 단계 이후는 서버가 저장 차단(복사만). 기존 기획 저장이 plan·concept 를 통째로 교체해 다른 키를 지우던 동작을 기존 키 보존(spread)으로 보정
+- 기준 시안: 관리자 개인 Library 링크만 표시(접근·실물 연동 미확인, 썸네일·대체 시안 없음)
+- 검증: npm ci/check(단위 217, 신규 6)/build 통과, Playwright 브라우저 실증(Supabase 가로채기 모의): 선택→복사(클립보드 일치)→반영(사용자 copy·visual 보존, p_plan null)→기존 저장 후에도 preset 유지, 페이지 오류 0. DB 변경 없음(not_needed)
+- 충돌: 열린 PR #7 과 `StudioDetailPage.tsx` 를 함께 바꾸지만 다른 위치(import 1줄·BriefTab) — 병합 시 확인 필요. 남은 위험: 실제 Supabase 환경 화면 확인 미실시, 칼럼 세계관 원본 미연동
+
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
 - 수정: `.github/workflows/devloop-ci.yml` DB 단계만 변경 — 체크아웃 권한은 그대로 두고 test-db.sh·migrations·tests 만 `mktemp -d`(0700) 격리 디렉터리에 복사 후 postgres 소유로 넘겨 실행. 시험 생략·실패 무시·광범위 chmod 없음, scripts/test-db.sh 무변경
