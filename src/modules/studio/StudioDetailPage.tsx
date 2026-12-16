@@ -197,10 +197,9 @@ function BriefTab({ d, canEdit, onChanged }: { d: StudioDetail; canEdit: boolean
     setBusy(true);
     setError(null);
     try {
-      // 서버는 plan·concept 를 통째로 교체하므로 이 화면이 다루지 않는 키(A/B 프리셋 등)는 그대로 보존한다
       await updatePlan(d.content.id,
-        { ...(b.plan ?? {}), summary, key_message: message, structure: structure.split('\n').map((s) => s.trim()).filter(Boolean) },
-        { ...(b.concept ?? {}), copy: copy.split('\n').map((s) => s.trim()).filter(Boolean), visual });
+        { summary, key_message: message, structure: structure.split('\n').map((s) => s.trim()).filter(Boolean) },
+        { copy: copy.split('\n').map((s) => s.trim()).filter(Boolean), visual });
       onChanged();
     } catch (e) {
       setError(e instanceof DataError ? e : toDataError(e));
@@ -234,7 +233,7 @@ function BriefTab({ d, canEdit, onChanged }: { d: StudioDetail; canEdit: boolean
         </div>
         {editable && <div className="row-gap"><button className="btn btn-primary" disabled={busy} onClick={save}>저장</button></div>}
       </Panel>
-      <div style={{ gridColumn: '1 / -1' }}><ConceptPresetPanel contentId={d.content.id} title={d.content.title} brief={b} editable={editable} onChanged={onChanged} /></div>
+      <div style={{ gridColumn: '1 / -1' }}><ConceptPresetPanel contentId={d.content.id} title={d.content.title} brief={b} editable={editable} /></div>
     </div>
   );
 }

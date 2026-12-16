@@ -1,8 +1,6 @@
 /**
- * A/B 콘텐츠 콘셉트 프리셋(관리자 확정 2026-12-16) — 카드뉴스(피드 4:5)·숏폼(9:16) 수동 제작 지시문.
- * 새 스키마·제작 엔진 없이 기존 studio_briefs.concept JSON 의 `preset` 키에만 저장한다(사용자 작성 copy·visual 은 건드리지 않음).
- * 기준 시안은 관리자 개인 Library 링크이며 실물 접근·첨부 연동은 확인하지 않았다(링크만 표시, 썸네일 없음).
- * 유료 생성·자동 게시 없음: 생성된 지시문은 사람이 복사해 외부 도구에 수동으로 사용한다.
+ * A/B 콘셉트 프리셋(관리자 확정 2026-12-16) — 피드 4:5·숏폼 9:16 수동 제작 지시문. 서버 저장 없음(임시 초안: conceptDraft.ts).
+ * 기준 시안은 개인 Library 링크만(실물 접근 미확인). 유료 생성·자동 게시 없음.
  */
 export type ConceptId = 'A' | 'B';
 export type OutputKind = 'feed' | 'shorts';
@@ -66,11 +64,14 @@ export interface DirectiveInput {
   audience?: string | null;
   /** 카드 장수(피드). 1이면 단장 */
   pageCount: number;
-  /** 숏폼 길이(초). 주제에 따라 조절, 기본 15~20초 범위로 보정 */
+  /** 숏폼 길이(초). 주제에 따라 15~20초 안에서 조절(기본 18초) */
   seconds?: number;
 }
 
-export const clampSeconds = (s: number | undefined) => Math.min(60, Math.max(10, Math.round(Number.isFinite(s) ? (s as number) : 18)));
+export const SHORTS_MIN_SECONDS = 15;
+export const SHORTS_MAX_SECONDS = 20;
+export const clampSeconds = (s: number | undefined) =>
+  Math.min(SHORTS_MAX_SECONDS, Math.max(SHORTS_MIN_SECONDS, Math.round(typeof s === 'number' && Number.isFinite(s) ? s : 18)));
 
 /** 카드 다장 구성: 질문 → 핵심 정보(…) → 관리법. 단장이면 질문+핵심을 한 장에 */
 export function cardFlow(pageCount: number): string[] {
@@ -127,18 +128,16 @@ export interface SavedPreset {
   concept: ConceptId;
   output: OutputKind;
   seconds?: number;
+  /** 반영 시점에 고정된 지시문 */
   directive: string;
   applied_at: string;
 }
 
-/** concept JSON 에서 저장된 프리셋을 안전하게 읽는다(형식이 맞지 않으면 null) */
-export function readSavedPreset(concept: Record<string, unknown> | null): SavedPreset | null {
-  const v = concept?.preset as Partial<SavedPreset> | undefined;
+/** 형식이 맞지 않으면 null */
+export function parseSavedPreset(v: unknown): SavedPreset | null {
   if (!v || typeof v !== 'object') return null;
-  if ((v.concept !== 'A' && v.concept !== 'B') || (v.output !== 'feed' && v.output !== 'shorts')) return null;
-  if (typeof v.directive !== 'string' || typeof v.applied_at !== 'string') return null;
-  return { concept: v.concept, output: v.output, seconds: typeof v.seconds === 'number' ? v.seconds : undefined, directive: v.directive, applied_at: v.applied_at };
+  const x = v as Partial<SavedPreset>;
+  if ((x.concept !== 'A' && x.concept !== 'B') || (x.output !== 'feed' && x.output !== 'shorts')) return null;
+  if (typeof x.directive !== 'string' || typeof x.applied_at !== 'string') return null;
+  return { concept: x.concept, output: x.output, seconds: typeof x.seconds === 'number' ? clampSeconds(x.seconds) : undefined, directive: x.directive, applied_at: x.applied_at };
 }
-
-/** 기존 concept 의 다른 키(copy·visual 등 사용자 작성분)는 그대로 두고 preset 만 교체한다 */
-export const mergePreset = (concept: Record<string, unknown> | null, preset: SavedPreset): Record<string, unknown> => ({ ...(concept ?? {}), preset });
