@@ -27,6 +27,12 @@
 
 ## 작업 기록
 
+### 2026-12-16 · Claude · [제작 플랫폼 연동] Runway 이미지·영상 API 최소 어댑터(작업 8a07a4f0, 2번째 시도) · review (GPT 검수 대기)
+- 신규 `netlify/lib/production/runway.ts`(서버 전용, 기존 비용 가드·Content Studio·worker 파일 무변경): text_to_image(gpt_image_2_6_flare)·image_to_video(gen4_turbo, 비율 후보 6종·5/10초) 요청 본문 검증, Bearer + X-Runway-Version 2024-11-06, 제출 → task id 기록 → `GET /v1/tasks/{id}` 1회 조회(대기 루프 없음), 상태 in_progress/succeeded/failed/cancelled/unknown 분리, 출력 https 검증·24시간 저장 시한. 요청 키 원장(메모리)으로 중복 POST·동시 POST 차단, 시간 초과·본문 정지·연결 끊김·HTTP 오류·잘못된 응답은 과금 불명으로 잠가 재제출 차단, 절대 deadline abort. `RUNWAY_LIVE_ENABLED=false` 로 운영 경로는 키·네트워크 없이 거부(미연동). `RUNWAYML_API_SECRET` 을 민감 정보 검사의 서버 전용 이름에 추가
+- 크레딧 추정은 참고값(verified=false): 1K high 4:5=8·9:16=5·1:1=11, 참조 +1, 판정 불가 비율은 auto high 19(보수적), gen4_turbo 5/초. 후속 비용 가드는 비율별 단가 필수(9:16 값 공통 적용 금지)
+- 검증: 신규 시험 26(fetch 대역만), npm ci/check(단위 237)/build 통과. DB·키·환경설정·배포·유료 호출 없음
+- 남은 위험: gpt_image_2_6_flare 의 실제 ratio 문자열·gen4_turbo 비율 목록·가격·오류 응답 과금 여부는 이 세션에서 공식 문서·계정으로 직접 재확인하지 못함(확인 필요). 원장은 메모리 구현이라 운영 전 DB 원장(새 마이그레이션) 필요, 출력 저장·MIME·SHA 검증은 후속 작업. 1차 시도 기록은 확인 실패(검수 의견 없음, 원격 브랜치 없음)
+
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
 - 수정: `.github/workflows/devloop-ci.yml` DB 단계만 변경 — 체크아웃 권한은 그대로 두고 test-db.sh·migrations·tests 만 `mktemp -d`(0700) 격리 디렉터리에 복사 후 postgres 소유로 넘겨 실행. 시험 생략·실패 무시·광범위 chmod 없음, scripts/test-db.sh 무변경
