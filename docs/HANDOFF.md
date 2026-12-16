@@ -27,10 +27,8 @@
 
 ## 작업 기록
 
-### 2026-12-16 · Claude · [실전투입 MVP] 게시용 패키지(작업 3b3821f3, 2번째 시도) · review (GPT 재검수 대기)
-- 1차(76점) 반영: 발행 준비 스냅샷(매니페스트·버전·해시·문구·순서)이 현 승인본과 일치해야 최종본(조회 불가·이전 승인본·불일치 → 내부 초안), 잘못된 순서는 내보내기 차단, 원본 브라우저 디코딩 확인, ZIP 1개(의존성 없음) + 파일별 버튼. DB·의존성 무변경
-- 검증: check(217)·build·studio E2E 7. 로컬 Chromium 하네스(미커밋, 가상 일반 안내 3장)로 최종본 ZIP `unzip -t` 정상·01_p2→02_p1→03_p3·TXT, 이전 스냅샷 `_draft`, 잘못된 순서 버튼 없음, 로드 실패 내부 초안
-- 미실증: 업로드 → 서버 SHA-256(Supabase 저장소 필요, 운영 미접속) — 운영 화면 확인 필요. 절차: CONTENT_STUDIO.md 8-1
+### 2026-12-16 · Claude · 게시용 패키지(3b3821f3 3차) · review
+- 검수·승인 탭: 스냅샷 값만 최종본, PNG+TXT ZIP, 원본 내장·반영 확인. 절차: 업로드→편집→검수→승인→발행 준비→ZIP→채널 앱 게시. 재현 `tests/e2e/studio-package.e2e.ts`. 운영 저장소 업로드 미실행
 
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)

@@ -1,7 +1,6 @@
 import { requireSupabase } from '../lib/supabase';
 import type { LayoutDoc, PublishCheck, ReviewCriterion, StudioDetail, StudioListRow } from '../lib/studio/types';
 import { gateReasonLabel } from '../lib/studio/lint';
-import type { PlanLink } from '../lib/studio/postPackage';
 import { DataError, toDataError } from './errors';
 
 /**
@@ -129,11 +128,10 @@ export async function verifyAssetOnServer(assetId: string): Promise<{ sha256_sou
   return { sha256_source: body.sha256_source ?? 'unknown' };
 }
 
-/** 발행 준비 매니페스트 연결(읽기, admin RLS). 실패·미조회 → 최종본 차단 */
-export async function fetchPlanLinks(contentId: string): Promise<Record<string, PlanLink> | null> {
-  const { data, error } = await requireSupabase().from('studio_publish_plans').select('id, manifest_id, snapshot').eq('content_id', contentId);
-  if (error || !data) return null;
-  return Object.fromEntries(data.map((r) => [r.id, r as PlanLink]));
+/** 발행 준비 스냅샷(admin RLS). 실패 → 최종본 차단 */
+export async function fetchPlanLinks(contentId: string) {
+  const { data } = await requireSupabase().from('studio_publish_plans').select('id, manifest_id, snapshot').eq('content_id', contentId);
+  return data ? (Object.fromEntries(data.map((r) => [r.id, r])) as Record<string, import('../lib/studio/postPackage').PlanLink>) : null;
 }
 
 export const addMockBackground = (contentId: string, prompt: string, seed: number) =>
