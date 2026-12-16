@@ -1,4 +1,4 @@
--- 롤백: 20261216000100_image_cost_base.sql 객체만 삭제. 잠금 후 단가·예약 데이터가 있으면 중단.
+-- 롤백: 이 마이그레이션 객체만 삭제(데이터 있으면 중단)
 begin;
 do $$ begin perform private.imgcost_rollback_guard(); end $$;
 drop trigger if exists system_settings_imgcost_validate on public.system_settings;
