@@ -128,10 +128,10 @@ export async function verifyAssetOnServer(assetId: string): Promise<{ sha256_sou
   return { sha256_source: body.sha256_source ?? 'unknown' };
 }
 
-/** 발행 준비 스냅샷(admin RLS). 실패 → 최종본 차단 */
+/** 발행 준비 스냅샷(admin RLS) */
 export async function fetchPlanLinks(contentId: string) {
   const { data } = await requireSupabase().from('studio_publish_plans').select('id, manifest_id, snapshot').eq('content_id', contentId);
-  return data ? (Object.fromEntries(data.map((r) => [r.id, r])) as Record<string, import('../lib/studio/postPackage').PlanLink>) : null;
+  return data && Object.fromEntries(data.map((r) => [r.id, r]));
 }
 
 export const addMockBackground = (contentId: string, prompt: string, seed: number) =>

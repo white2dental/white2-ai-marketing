@@ -27,8 +27,9 @@
 
 ## 작업 기록
 
-### 2026-12-16 · Claude · 게시용 패키지(3b3821f3 3차) · review
-- 검수·승인 탭: 스냅샷 값만 최종본, PNG+TXT ZIP, 원본 내장·반영 확인. 절차: 업로드→편집→검수→승인→발행 준비→ZIP→채널 앱 게시. 재현 `tests/e2e/studio-package.e2e.ts`. 운영 저장소 업로드 미실행
+### 2026-12-16 · Claude · 게시용 패키지(3b3821f3, 4번째 시도) · review
+- 원본 디코딩·PNG 반영 확인 후에만 최종본·ZIP·복사(전엔 "검증 중", 실패·변경 시 해제). 운영: /content-studio/<id> 업로드→편집→승인→발행 준비→ZIP→수동 게시
+- 재현 `./scripts/test-worker-e2e.sh tests/e2e/studio-package.e2e.ts`. 위험: 운영 미실증, 검수·승인은 RPC
 
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
