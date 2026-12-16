@@ -94,7 +94,7 @@ end $$;
 
 -- 3) 롤백 → 이 마이그레이션 객체만 제거(지문) → 재적용 후 지문 일치
 create temp table t_fp as select pg_temp.fp(true) as excl, pg_temp.fp(false) as fullv;
-\ir ../rollback/20261216000100_image_cost_base_rollback.sql
+\ir rollback/20261216000100_image_cost_base_rollback.sql
 do $$ begin
   if pg_temp.fp(false) <> (select excl from t_fp) then raise exception 'FAIL rollback must remove exactly the added objects'; end if;
   raise notice 'ok: rollback removed only image cost objects';

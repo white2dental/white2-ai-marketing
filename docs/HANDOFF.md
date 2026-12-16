@@ -27,6 +27,9 @@
 
 ## 작업 기록
 
+### 2026-12-16 · Claude · [이미지 자동화 분할 1] CI 실패 수정(d18c6571, 2차) · review
+- 원인: devloop-ci(run 49701828224)는 migrations·tests 만 격리 복사 → image_cost_test 의 `\ir ../rollback/...` 파일 없음(exit 3). CI 무변경 유지, 롤백 SQL 을 `supabase/tests/rollback/` 로 이동·경로 수정. CI 방식 격리 실행으로 DB 시험·check·build 통과. 남은 위험: 이 분할 롤백만 기존 `supabase/rollback/` 관례와 위치 다름
+
 ### 2026-12-16 · Claude · [이미지 자동화 분할 1] 비용 가드 최소 DB 기초(d18c6571, 1차) · review
 - PR #5 무변경 참조. 신규 마이그레이션: 설정 image.cost_guard(기본 OFF·한도 0)·검증, 불변 단가표(미등록), 예약 원장 핵심 구조·보호, RLS·권한 회수, 롤백·확인 SQL, DB 시험(롤백·재적용 지문)
 - 다음 분할: 정산·대사 열, 단가 등록·조회 RPC, svc_image_* 예약/정산, 서버 실행기·UI. **늦은 정산 성공 응답 경합(실제 committed 확인)은 서버 실행기 단계에서 수정·회귀 시험 필수**
