@@ -27,6 +27,12 @@
 
 ## 작업 기록
 
+### 2026-12-16 · Claude · [실전투입 MVP] 게시용 패키지(작업 3b3821f3, 1번째 시도) · review (GPT 검수 대기)
+- 점검: main 의 /content-studio 는 업로드(서버 SHA-256)→편집·미리보기→버전별 PNG/JPG/SVG/JSON 내려받기→승인→발행 준비 저장까지 있으나, 발행 준비(채널·문구·해시태그·순서)와 이미지를 함께 꺼내는 화면이 없었음
+- 구현: 검수·승인 탭 "게시용 패키지"(승인 단계만) — 발행 준비 순서대로 PNG + 게시 정보 TXT 내려받기, 게시 텍스트 복사. 최종본 판정(`src/lib/studio/postPackage.ts` packageGate, 실패 시 닫힘) 미충족이면 "내부 초안 — 외부 게시 금지"·초안 표시·`_draft`. 기존 렌더러·판정·매니페스트·스냅샷 재사용, DB·의존성·서버 함수 무변경
+- 검증: 단위 6건(가상 일반 구강 관리 안내 3장 샘플로 순서·텍스트·초안 표시 실증), check(217)·build 통과. 미검증: 실제 브라우저 다중 내려받기·클립보드(브라우저 권한 의존), 운영 계정 화면 확인
+- 운영 절차·바로가기: docs/CONTENT_STUDIO.md 8-1
+
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
 - 수정: `.github/workflows/devloop-ci.yml` DB 단계만 변경 — 체크아웃 권한은 그대로 두고 test-db.sh·migrations·tests 만 `mktemp -d`(0700) 격리 디렉터리에 복사 후 postgres 소유로 넘겨 실행. 시험 생략·실패 무시·광범위 chmod 없음, scripts/test-db.sh 무변경

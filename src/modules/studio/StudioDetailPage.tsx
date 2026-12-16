@@ -17,6 +17,7 @@ import { AssetsPanel } from './AssetsPanel';
 import { Editor } from './Editor';
 import { PagePreview } from './Preview';
 import { useAssetUrls } from './useAssetUrls';
+import { PostPackagePanel } from './PostPackagePanel';
 import { PublishPanel } from './PublishPanel';
 import { ReviewPanel } from './ReviewPanel';
 import { diffDocs, stageTone } from './studioLogic';
@@ -120,6 +121,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
         <>
           <ReviewPanel d={d} canReview={canEdit} canDecide={canAdmin} onChanged={reload} />
           {(b.stage === 'approved' || b.stage === 'withdrawn') && <PublishPanel d={d} canEdit={canEdit} canAdmin={canAdmin} onChanged={reload} />}
+          {b.stage === 'approved' && <PostPackagePanel d={d} assets={renderAssets} />}
         </>
       )}
       {tab === 'history' && <HistoryTab d={d} />}
