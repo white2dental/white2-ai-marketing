@@ -27,10 +27,10 @@
 
 ## 작업 기록
 
-### 2026-12-16 · Claude · [제작 플랫폼 연동] Runway 최소 어댑터(작업 8a07a4f0, 2번째 시도) · review (GPT 검수 대기)
-- 신규 `netlify/lib/production/runway.ts`(기존 비용 가드·Studio·worker 무변경): text_to_image(gpt_image_2_6_flare)·image_to_video(gen4_turbo) 본문 검증, 제출 → task id → `GET /v1/tasks/{id}` 1회, 상태 5종 분리, 요청 키 원장으로 중복·동시 POST 차단, 불명 결과 잠금, deadline abort. `RUNWAY_LIVE_ENABLED=false`(미연동). 크레딧 추정 참고값(4:5=8·9:16=5·1:1=11·참조+1·불명 19·영상 5/초)
-- 검증: 신규 시험 10(fetch 대역), npm ci/check/build 통과. DB·키·배포·유료 호출 없음
-- 남은 위험: 모델별 ratio·가격·오류 과금 여부 계정 재확인 필요, 원장은 메모리(운영 전 DB 원장), 출력 저장·검증은 후속. 1차 시도 기록 확인 실패
+### 2026-12-16 · Claude · [제작 플랫폼 연동] Runway 최소 어댑터(작업 8a07a4f0, 3번째 시도) · review (GPT 검수 대기)
+- 2차(8d403de) 검수 INPUT_TOO_LARGE → 범위를 첫 실증용 이미지(text_to_image, gpt_image_2_6_flare) 요청·상태 판정으로 축소, 영상(gen4_turbo)은 승인·병합 후 별도 후속. 비율은 1K 정확 규격 1536:1920(8크레딧)·1088:1920(5크레딧)만 허용·그 밖 거부, 선예약 19. 요청 키 원장 중복·동시 POST 차단, 불명 잠금, deadline abort, 상태 GET 1회·5종 분리. `RUNWAY_LIVE_ENABLED=false`(미연동)
+- 검증: npm ci/check/build 통과(신규 시험 8). DB·키·배포·유료 호출 없음
+- 남은 위험: 공식 문서 호스트 이 세션 접근 불가로 요청 필드·비율·가격은 GPT 전달값 기준(계정 재확인 필요), 원장은 메모리(운영 전 지속 원장), 출력 안전 저장은 후속
 
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
