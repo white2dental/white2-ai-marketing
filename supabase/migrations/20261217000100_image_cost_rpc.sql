@@ -55,19 +55,22 @@ begin
      p_quality, p_count) > 0 or p_count not between 1 and 4 then
     raise exception 'invalid args' using errcode = '22023';
   end if;
-  c := private.auto_setting('image.cost_guard');
+  select * into r from public.image_cost_reservations where request_key = p_key;
+  if found then -- 기존 키: 저장 예약·참조 단가의 불변 필드로 비교
+    if (r.content_id, r.image_count) = (p_content, p_count) and exists (select from public.image_price_book
+        where id = r.price_id and (provider, model_code, size, quality) = (p_provider, p_model, p_size, p_quality)) then
+      perform private.imgcost_expire(clock_timestamp());
+      select * into r from public.image_cost_reservations where id = r.id;
+      return private.imgcost_state(r, r.status = 'reserved', case when r.status <> 'reserved' then 'REQUEST_KEY_USED' end) || '{"reused":true}';
+    end if;
+    v_deny := 'REQUEST_KEY_CONFLICT';
+  end if;
+  -- 활성 단가 잠금 뒤 시각·설정
   select * into b from public.image_price_book where (provider, model_code, size, quality)
     = (p_provider, p_model, p_size, p_quality) and retired_at is null for share;
   v_now := clock_timestamp();
+  c := private.auto_setting('image.cost_guard');
   perform private.imgcost_expire(v_now);
-  select * into r from public.image_cost_reservations where request_key = p_key;
-  if found then
-    if (r.content_id, r.image_count, r.price_id) is distinct from (p_content, p_count, b.id) then
-      v_deny := 'REQUEST_KEY_CONFLICT';
-    else
-      return private.imgcost_state(r, r.status = 'reserved', case when r.status <> 'reserved' then 'REQUEST_KEY_USED' end) || '{"reused":true}';
-    end if;
-  end if;
   v_max := private.imgcost_quote(c, b, p_count);
   v_deny := coalesce(v_deny, private.imgcost_deny(c, coalesce(v_max, 0), v_now, null),
     (select case when bool_or(status in ('reserved', 'dispatched')) then 'CALL_IN_PROGRESS'
@@ -102,7 +105,7 @@ begin
   select * into r from public.image_cost_reservations where id = r.id;
   if r.status <> 'reserved' then return private.imgcost_state(r, false, coalesce(v_deny, 'NOT_RESERVED')); end if;
   c := private.auto_setting('image.cost_guard');
-  v_deny := coalesce(private.imgcost_deny(c, r.max_krw, v_now, r.id), case when b.retired_at is not null
+  v_deny := coalesce(v_deny, private.imgcost_deny(c, r.max_krw, v_now, r.id), case when b.retired_at is not null
     or private.imgcost_quote(c, b, r.image_count) is distinct from r.max_krw then 'PRICING_CHANGED' end);
   update public.image_cost_reservations set status = case when v_deny is null then 'dispatched' else 'released' end,
     dispatched_at = case when v_deny is null then v_now end, settled_at = case when v_deny is not null then v_now end

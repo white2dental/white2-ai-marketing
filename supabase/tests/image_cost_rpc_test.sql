@@ -4,9 +4,9 @@ create function t.fails(q text, st text) returns void language plpgsql as $$ beg
 exception when others then if sqlstate <> st then raise; end if; end $$;
 create function t.cfg(x text) returns void language sql as $$
   update system_settings set value = value || x::jsonb where key = 'image.cost_guard'; $$;
-create function t.price() returns uuid language sql as $$
+create function t.price(v text default '0.5') returns uuid language sql as $$
   insert into image_price_book (provider, model_code, size, quality, currency, price, price_version, source_url,
-    source_checked_on, registered_by) values ('fake_img', 'm', '1024x1024', 'high', 'USD', '{"per_image":0.5}', 'v1',
+    source_checked_on, registered_by) values ('fake_img', 'm', '1024x1024', 'high', 'USD', jsonb_build_object('per_image', v::numeric), v,
     'https://x.invalid/p', current_date, gen_random_uuid()) returning id; $$;
 create function t.rs(k text, c uuid, n integer, q text default 'high') returns jsonb language sql as $$
   select svc_image_reserve(k, c, 'fake_img', 'm', '1024x1024', q, n); $$;
@@ -48,8 +48,6 @@ begin
     perform fails(format('select rs(%L, %s)', split_part(x, '|', 1), split_part(x, '|', 2)), '22023');
   end loop;
   r1 := id(eq(rs('key-0001', c1, 2), 'state,max_krw', '1400.00'));
-  perform eq(eq(rs('key-0001', c1, 2), 'reused', 'true'), 'state,reservation_id', r1::text);
-  perform eq(rs('key-0001', c1, 1), 'error', 'REQUEST_KEY_CONFLICT');
   perform eq(rs('key-0002', c1, 1), 'error', 'CALL_IN_PROGRESS');
   perform st(se(id(rs('key-0003', c2, 2)), 'released'), 'released');
   r3 := id(eq(rs('key-0004', c2, 2), 'ok', 'true')); -- released = 0원
@@ -58,7 +56,6 @@ begin
   perform eq(se(r1, 'committed', 1), 'error', 'INVALID_TRANSITION');
   perform st(dp(r1), 'dispatched');
   perform eq(dp(r1), 'error', 'NOT_RESERVED');
-  perform eq(rs('key-0001', c1, 2), 'error', 'REQUEST_KEY_USED');
   perform eq(se(r1, 'released'), 'error', 'INVALID_TRANSITION');
   foreach x in array array['''committed'', -1', '''committed'', null', '''paid'', 1', '''released'', 1', 'null, null'] loop
     perform fails(format('select svc_image_settle(%L, ''key-0001'', %s)', r1, x), '22023');
@@ -82,6 +79,15 @@ begin
   perform st(eq(dp(r3), 'error', 'DAILY_LIMIT'), 'released');
   perform cfg('{"monthly_krw":3000}');
   perform st(eq(dp(r4), 'error', 'MONTHLY_LIMIT'), 'released');
+  -- 단가 폐기·교체 전후: 동일 인자 = 기존 상태, 인자 변경 = 충돌
+  perform cfg('{"daily_krw":9000,"monthly_krw":9000}');
+  r3 := id(rs('key-0011', c2, 1));
+  foreach x in array array['', 'r', '0.6'] loop
+    if x = 'r' then update image_price_book set retired_at = now(), retired_by = r3; elsif x > '' then perform price(x); end if;
+    perform eq(rs('key-0011', c2, 1), 'state,reservation_id', r3::text), eq(rs('key-0001', c1, 2), 'error', 'REQUEST_KEY_USED'),
+      eq(rs('key-0011', c2, 2), 'error', 'REQUEST_KEY_CONFLICT'), eq(rs('key-0011', c2, 1, 'low'), 'error', 'REQUEST_KEY_CONFLICT');
+  end loop;
+  perform eq(rs('key-0012', c(), 1), 'state,max_krw', '840.00');
 end $$;
 rollback;
 
@@ -125,13 +131,15 @@ select bg(format('select dp(%L)', :'rg'));
 select pg_sleep(2.1);
 commit;
 select st(eq(res(), 'error', 'RESERVATION_EXPIRED'), 'released');
+-- 단가 잠금 대기 중 긴급정지 커밋 → 예약 거부·행 0건
 begin;
 select from image_price_book for update;
 select bg(format('select rs(''key-rc-h'', %L, 1)', :'cd'));
-select clock_timestamp() t0 \gset
+select cfg('{"emergency_stop":true}');
 commit;
-select id(eq(res(), 'ok', 'true')) rh \gset
-select eq(jsonb_build_object('ok', reserved_at > :'t0'), 'ok', 'true') from image_cost_reservations where id = :'rh';
+select eq(res(), 'error', 'EMERGENCY_STOP');
+select eq(jsonb_build_object('n', count(*)), 'n', '0') from image_cost_reservations where request_key = 'key-rc-h';
+select cfg('{"emergency_stop":false}');
 
 -- 2e) 격리 수준
 begin isolation level repeatable read;
