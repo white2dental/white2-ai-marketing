@@ -28,8 +28,7 @@
 ## 작업 기록
 
 ### 2026-12-17 · Claude · 게시용 패키지(3b3821f3, 5번째 시도) · review
-- 4차 차단 2건: 저장소 바이트를 매번 새로 받아 승인 매니페스트의 서버 검증 SHA-256 과 대조, 그 바이트(data:)로만 PNG·ZIP 생성(내보내기 직전 재검증). 재조회 시작 즉시 최종본·복사·ZIP 해제, 최신 요청 응답만 적용, "다시 확인" 버튼
-- 재현 `./scripts/test-worker-e2e.sh tests/e2e/studio-package.e2e.ts`(같은 경로 정상 PNG 대체·오래된 응답 역전·깨진 PNG 차단 포함). 운영: /content-studio/<id> 업로드→편집→승인→발행 준비→ZIP→수동 게시. 위험: 운영 미실증
+- 원본을 매번 받아 승인 매니페스트 SHA-256 대조 후 그 바이트로만 PNG·ZIP(직전 재검증), 재조회 즉시 해제·최신 응답만. 재현 `./scripts/test-worker-e2e.sh tests/e2e/studio-package.e2e.ts`. 운영 미실증
 
 ### 2026-12-16 · Claude · 이미지 비용 가드 분할 1 DB 기초(d18c6571, 4차) · review
 - 설정 OFF·한도 0, 불변 단가표, 예약 불변식(NaN 거부), 단가 FOR SHARE 잠금(2세션 시험), RLS·권한 회수, 롤백

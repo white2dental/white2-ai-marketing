@@ -121,7 +121,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
         <>
           <ReviewPanel d={d} canReview={canEdit} canDecide={canAdmin} onChanged={reload} />
           {(b.stage === 'approved' || b.stage === 'withdrawn') && <PublishPanel d={d} canEdit={canEdit} canAdmin={canAdmin} onChanged={reload} />}
-          {b.stage === 'approved' && <PostPackagePanel d={d} assets={renderAssets} />}
+          {b.stage === 'approved' && <PostPackagePanel d={d} />}
         </>
       )}
       {tab === 'history' && <HistoryTab d={d} />}

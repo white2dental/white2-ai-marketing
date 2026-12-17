@@ -1,9 +1,9 @@
 /** 게시용 패키지: 발행 준비 스냅샷 값만 사용, 실패 시 닫힘 */
 import { rasterize, sha256Hex } from './export';
-import { renderPage, withDraftMark, type RenderAssets } from './render';
+import { renderPage, type RenderAssets } from './render';
 import type { LayoutDoc, PublishPlan, StudioDetail } from './types';
 
-type Fp = { asset_id: string; storage_path: string | null; sha256: string | null; sha256_source: string | null; mime_type: string | null };
+type Fp = Record<'asset_id' | 'storage_path' | 'sha256' | 'sha256_source' | 'mime_type', string | null>;
 export type PlanLink = { manifest_id: string; snapshot: Record<string, unknown> | null; assets?: Fp[] | null };
 const KEYS = ['channel', 'account_ref', 'caption', 'hashtags', 'link_url', 'cta', 'page_order', 'scheduled_at'] as const;
 export type PostData = Pick<PublishPlan, (typeof KEYS)[number]>;
@@ -34,11 +34,8 @@ export const requiredAssetIds = (doc: LayoutDoc) =>
 export const postText = (p: PostData) =>
   [p.caption, [p.cta, p.link_url].filter(Boolean).join('\n'), (p.hashtags ?? []).map((t) => (t[0] === '#' ? t : `#${t}`)).join(' ')].filter(Boolean).join('\n\n');
 
-export const packageFileName = (base: string, pos: number, page: number, final: boolean) =>
-  `${base}_${String(pos + 1).padStart(2, '0')}_p${page + 1}${final ? '' : '_draft'}.png`;
-
-export function packageNote(d: StudioDetail, p: PostData, g: { final: boolean; reasons: string[] }, files: string[]) {
-  return [g.final ? '[최종본] 승인된 현 버전 — 수동 게시용' : `[내부 초안 — 외부 게시 금지] ${g.reasons.join(', ')}`,
+export function packageNote(d: StudioDetail, p: PostData, files: string[]) {
+  return ['[최종본] 승인된 현 버전 — 수동 게시용',
     `${d.content.title} · 채널 ${p.channel} · 계정(표시용) ${p.account_ref ?? '-'} · 예정 ${p.scheduled_at ?? '-'}`,
     '이미지 업로드 순서:', ...files.map((f, i) => `${i + 1}. ${f}`), '--- 게시 텍스트 ---', postText(p)].join('\n');
 }
@@ -67,25 +64,23 @@ export function zipStore(files: { name: string; data: Uint8Array }[]): Blob {
   return new Blob([...loc, ...dir, le([[4, 0x06054b50], [4, 0], [2, files.length], [2, files.length], [4, ds], [4, off], [2, 0]])] as BlobPart[], { type: 'application/zip' });
 }
 
-/** 저장소 바이트를 새로 받아 승인 매니페스트의 서버 검증 SHA-256 과 대조·디코딩 → 그 바이트의 data: URL 만 렌더에 사용 */
-export async function verifiedAssets(doc: LayoutDoc, fps: Fp[] | null | undefined, download: (path: string) => Promise<Blob>, isMock: (id: string) => boolean): Promise<RenderAssets> {
+/** 저장소 바이트를 새로 받아 승인 매니페스트의 서버 검증 SHA-256 과 대조 → 그 바이트(data:)만 렌더에 사용 */
+export async function verifiedAssets(doc: LayoutDoc, fps: Fp[] | null | undefined, get: (path: string) => Promise<Blob>): Promise<RenderAssets> {
   const urls: Record<string, string> = {};
-  for (const id of requiredAssetIds(doc).filter((x) => !isMock(x))) {
+  for (const id of requiredAssetIds(doc)) {
     const f = fps?.find((x) => x.asset_id === id);
     if (!f?.storage_path || !f.sha256 || f.sha256_source !== 'server_verified') throw new Error('승인 지문 없음');
-    const buf = await (await download(f.storage_path)).arrayBuffer();
+    const buf = await (await get(f.storage_path)).arrayBuffer();
     if ((await sha256Hex(buf)) !== f.sha256) throw new Error('원본이 승인본과 다름(SHA-256 불일치)');
-    const b = new Blob([buf], { type: f.mime_type ?? 'image/png' });
-    (await createImageBitmap(b).catch(() => Promise.reject(new Error('원본 디코딩 실패')))).close();
-    urls[id] = await new Promise<string>((ok, no) => Object.assign(new FileReader(), { onload: (e: ProgressEvent<FileReader>) => ok(String(e.target!.result)), onerror: no }).readAsDataURL(b));
+    urls[id] = `data:${f.mime_type};base64,${btoa(Array.from(new Uint8Array(buf), (c) => String.fromCharCode(c)).join(''))}`;
   }
-  return { url: (id) => urls[id] ?? null, isMock };
+  return { url: (id) => urls[id] ?? null, isMock: () => false };
 }
 
-/** 검증된 바이트(data: URL)로 rasterize, PNG 가 원본 뺀 PNG 와 달라야 통과 */
-export async function buildPackageZip(doc: LayoutDoc, order: number[], names: string[], note: { name: string; text: string }, assets: RenderAssets, draft: boolean) {
+/** 검증된 data: 원본으로 rasterize, 원본 뺀 PNG 와 달라야 통과 */
+export async function buildPackageZip(doc: LayoutDoc, order: number[], names: string[], note: { name: string; text: string }, assets: RenderAssets) {
   const { width: W, height: H } = doc.format;
-  const png = async (s: string) => new Uint8Array(await (await rasterize(draft ? withDraftMark(s, W, H) : s, W, H, 'image/png')).arrayBuffer());
+  const png = async (s: string) => new Uint8Array(await (await rasterize(s, W, H, 'image/png')).arrayBuffer());
   const files = [];
   for (const [k, p] of order.entries()) {
     const svg = renderPage(doc, p, assets).svg;

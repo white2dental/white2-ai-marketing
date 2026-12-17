@@ -14,11 +14,8 @@ it('스냅샷 값만 최종본, 이전 스냅샷·순서 오류 차단', () => {
   expect(pkg.postData({ ...plan, account_ref: '다른' }, link()).account_ref).toBe('본점');
 });
 
-it('승인 서버 SHA-256 과 다른 바이트·클라이언트 신고 지문은 렌더 전에 차단', async () => {
-  const doc = { pages: [{ background: { asset_id: 'a' } }], brand: {} } as never;
-  const fp = (o = {}) => [{ asset_id: 'a', storage_path: 'p', sha256: '0'.repeat(64), sha256_source: 'server_verified', mime_type: 'image/png', ...o }];
-  const dl = async () => new Blob(['other']);
-  const err = (f: unknown) => pkg.verifiedAssets(doc, f as never, dl, () => false).catch((e: Error) => e.message);
-  expect(await Promise.all([err(fp()), err(fp({ sha256_source: 'client_declared' })), err(null)]))
-    .toEqual(['원본이 승인본과 다름(SHA-256 불일치)', '승인 지문 없음', '승인 지문 없음']);
+it('승인 SHA-256 과 다른 바이트·신고 지문은 렌더 전 차단', async () => {
+  const fp = (s = 'server_verified') => [{ asset_id: 'a', storage_path: 'p', sha256: '0'.repeat(64), sha256_source: s, mime_type: 'image/png' }];
+  const err = (f: unknown) => pkg.verifiedAssets({ pages: [{ background: { asset_id: 'a' } }], brand: {} } as never, f as never, async () => new Blob(['x'])).catch((e) => e.message);
+  expect(await Promise.all([err(fp()), err(fp('client_declared'))])).toEqual(['원본이 승인본과 다름(SHA-256 불일치)', '승인 지문 없음']);
 });

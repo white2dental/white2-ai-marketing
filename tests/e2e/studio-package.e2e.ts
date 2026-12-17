@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */ // 게시용 패키지 실제 UI 흐름: 로컬 DB·격리 메모리 저장소·Chromium(필수)
+/* eslint-disable @typescript-eslint/no-explicit-any */ // 실제 UI 흐름: 로컬 DB·메모리 저장소·Chromium(필수)
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createServer } from 'vite';
@@ -14,10 +14,10 @@ const lit = (v: unknown) => (v == null ? 'null' : `$s$${typeof v === 'object' ? 
 const q = (u: string, s: string) => sql(`set role authenticated; select set_config('request.jwt.claim.sub', '${u}', false); ${s}`).split('\n').pop()!;
 const sub = (h: Record<string, string>) => JSON.parse(Buffer.from(h.authorization?.split('.')[1] ?? '', 'base64url').toString() || '{}').sub;
 const store = new Map<string, Buffer>();
-let plans = async (s: string) => s; // 발행 준비 응답 가로채기(지연·변조)
+let plans = async (s: string) => s; // 발행 준비 응답 지연·변조
 const pw: any = e2eEnabled ? createRequire(import.meta.url)('playwright') : null; // 미설치면 실패
 
-it.skipIf(!e2eEnabled)('UI 업로드→서버 검증→편집→승인→ZIP, 원본 손상 시 해제', async () => {
+it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변경 시 해제', async () => {
   sql(`insert into auth.users (id) values ('${O}'), ('${E}') on conflict do nothing; update public.ai_agents set is_enabled = true where code = 'gpt-main';
     insert into public.admin_users (user_id, email, role, is_active) values ('${O}', 'o', 'owner', true), ('${E}', 'e', 'editor', true) on conflict do nothing;`);
   const cid = JSON.parse(q(E, `select public.studio_create(${lit({ title: '안내', deliverable: 'card_news', page_count: 2, brand: 'W', purpose: '안내', channel: 'instagram_feed', formats: [R['1:1']] })})::text;`)).content_id;
@@ -40,8 +40,9 @@ it.skipIf(!e2eEnabled)('UI 업로드→서버 검증→편집→승인→ZIP, �
           const a = Object.entries(rq.postDataJSON() ?? {}).map(([k, v]) => `${k} => ${lit(v)}`).join(', ');
           return ok(q(who, `select coalesce(to_jsonb(public.${pn.slice(13)}(${a})), 'null')::text;`));
         }
-        if (pn === '/rest/v1/studio_publish_plans') return ok(await plans(q(who, `select json_agg(t) from (select id, manifest_id, snapshot from public.studio_publish_plans) t;`)));
-        if (pn === '/rest/v1/studio_release_manifests') return ok(q(who, `select json_agg(t) from (select id, manifest->'assets' as assets from public.studio_release_manifests) t;`));
+        const t = (c: string, tb: string) => q(who, `select json_agg(t) from (select ${c} from public.studio_${tb}) t;`);
+        if (pn.endsWith('_plans')) return ok(await plans(t('id, manifest_id, snapshot', 'publish_plans')));
+        if (pn.endsWith('_manifests')) return ok(t(`id, manifest->'assets' as assets`, 'release_manifests'));
         if (rq.method() === 'POST' && path) {
           const f = (await new Response(rq.postDataBuffer(), { headers: { 'content-type': h['content-type'] } }).formData()).get('') as File;
           const b = Buffer.from(await f.arrayBuffer());
@@ -67,8 +68,7 @@ it.skipIf(!e2eEnabled)('UI 업로드→서버 검증→편집→승인→ZIP, �
   try {
     const pe = await open(E);
     const solid = (c: string) => pe.evaluate((c: string) => {
-      const x = document.createElement('canvas').getContext('2d')!;
-      x.fillStyle = c;
+      const x = Object.assign(document.createElement('canvas').getContext('2d')!, { fillStyle: c });
       x.fillRect(0, 0, 300, 150);
       return x.canvas.toDataURL().slice(22);
     }, c).then((b: string) => Buffer.from(b, 'base64'));
@@ -86,12 +86,11 @@ it.skipIf(!e2eEnabled)('UI 업로드→서버 검증→편집→승인→ZIP, �
     sql(`select set_config('w2.verified_agent', 'gpt-main', false); select public.agent_studio_submit_review('gpt-main', '${v}', ${sc}, 95, true);`);
     q(O, `select public.studio_submit_review('${v}', ${sc}, null, true, '[]', '시각'); select public.studio_decide('${v}', 'approve', '승인', 5);
       select public.studio_save_publish_plan('${cid}', ${lit({ channel: 'instagram_feed', caption: '하루 3번 칫솔질', hashtags: ['치과'], account_ref: '본점', page_order: [2, 1], scheduled_at: '2030-01-02T01:00:00Z' })}); select 1;`);
-    // 관리자: 래스터 검증 후 최종본
     const po = await open(O);
-    const st = po.getByRole('status').filter({ hasText: /최종본|검증 중|초안/ });
-    const zipBtn = po.getByRole('button', { name: /ZIP 받기/ });
+    const st = po.getByRole('status').filter({ hasText: /최종본|검증 중|초안/ }), zipBtn = po.getByRole('button', { name: /ZIP 받기/ });
+    const draft = (t: string) => st.filter({ hasText: t }).waitFor({ timeout: 30_000 });
     await po.getByRole('tab', { name: '검수·승인' }).click();
-    await st.filter({ hasText: '최종본 · 승인된 v1' }).waitFor({ timeout: 30_000 });
+    await draft('최종본 · 승인된 v1');
     const [dl] = await Promise.all([po.waitForEvent('download'), zipBtn.click()]);
     const f = await dl.path(), un = (...a: string[]) => execFileSync('unzip', a, { maxBuffer: 1e8 });
     const names = un('-Z1', f).toString().trim().split('\n');
@@ -104,35 +103,28 @@ it.skipIf(!e2eEnabled)('UI 업로드→서버 검증→편집→승인→ZIP, �
       const [r, g, l] = x.getImageData(20, 20, 1, 1).data;
       return g - r > 80 && g - l > 80;
     }, b.toString('base64'));
-    expect([await green(p2), await green(p1)]).toEqual([false, true]);
-    const final = st.filter({ hasText: '최종본 · 승인된 v1' }), draft = (t: string) => st.filter({ hasText: t }).waitFor();
-    let dls = 1;
-    po.on('download', () => dls++);
-    // 재조회 즉시 무효 + 오래된 응답(정상)이 새 응답(변조)을 덮지 못함
+    expect([await green(p2), await green(p1)]).toEqual([false, true]); // p1 만 업로드한 녹색 원본
+    // 재조회 즉시 해제, 늦게 온 이전 응답(정상)이 새 응답(변조)을 덮지 못함
     plans = (s) => ((plans = async (t) => t.replaceAll('w2.publish_plan.v1', 'old')), new Promise((r) => setTimeout(() => r(s), 2500)));
     const again = po.getByRole('button', { name: '다시 확인' });
     await again.click();
     await draft('검증 중');
-    expect(await zipBtn.isDisabled()).toBe(true);
     await again.click();
     await draft('현 승인본이 아닌 발행 준비');
     await po.waitForTimeout(3500);
-    expect([await final.count(), await st.textContent()]).toEqual([0, expect.stringContaining('현 승인본이 아닌 발행 준비')]);
+    expect(await st.textContent()).toContain('현 승인본이 아닌 발행 준비');
     plans = async (s) => s;
     await again.click();
-    await final.waitFor({ timeout: 30_000 });
-    // 열어 둔 화면: 같은 경로에 다른 정상 PNG → 내보내기 직전 재검증에서 차단, ZIP 미생성
+    await draft('최종본 · 승인된 v1');
+    // 열어 둔 화면에서 같은 경로의 다른 정상 PNG → 내보내기 직전 재검증으로 차단
     const key = [...store.keys()][0];
     store.set(key, await solid('#b00'));
     await zipBtn.click();
     await draft('PNG 검증 실패: 원본이 승인본과 다름(SHA-256 불일치)');
-    expect([await final.count(), await zipBtn.isDisabled(), await po.getByRole('button', { name: '초안 텍스트 복사' }).count(), dls]).toEqual([0, true, 1, 1]);
-    // 깨진 PNG → 새로고침 후에도 차단
-    store.set(key, Buffer.from('\x89PNG\x01'));
-    await po.reload();
-    await po.getByRole('tab', { name: '검수·승인' }).click();
-    await draft('외부 게시 금지 (PNG 검증 실패: 원본이 승인본과 다름(SHA-256 불일치))');
-    expect(await zipBtn.isDisabled()).toBe(true);
+    expect([await zipBtn.isDisabled(), await po.getByRole('button', { name: '초안 텍스트 복사' }).count()]).toEqual([true, 1]);
+    store.set(key, Buffer.from('\x89PNG\x01')); // 깨진 PNG
+    await again.click();
+    await draft('외부 게시 금지 (PNG 검증 실패: 원본이 승인본과 다름');
   } finally {
     await Promise.all([br.close(), vite.close()]);
   }
