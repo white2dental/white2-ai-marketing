@@ -128,15 +128,14 @@ export async function verifyAssetOnServer(assetId: string): Promise<{ sha256_sou
   return { sha256_source: body.sha256_source ?? 'unknown' };
 }
 
-/** 발행 준비 스냅샷 + 승인 매니페스트 자산 지문(admin RLS) */
 export async function fetchPlanLinks(contentId: string) {
   const sb = requireSupabase();
   const [p, m] = await Promise.all([
     sb.from('studio_publish_plans').select('id, manifest_id, snapshot').eq('content_id', contentId),
-    sb.from('studio_release_manifests').select('id, assets:manifest->assets').eq('content_id', contentId),
+    sb.from('studio_release_manifests').select('id, manifest').eq('content_id', contentId),
   ]);
   if (!p.data || !m.data) throw new DataError('forbidden', '발행 준비 조회 실패');
-  return Object.fromEntries(p.data.map((r) => [r.id, { ...r, assets: m.data.find((x) => x.id === r.manifest_id)?.assets }]));
+  return Object.fromEntries(p.data.map((r) => [r.id, { ...r, assets: m.data.find((x) => x.id === r.manifest_id)?.manifest?.assets }]));
 }
 
 export async function downloadAsset(path: string) {
