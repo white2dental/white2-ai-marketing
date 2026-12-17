@@ -1,21 +1,24 @@
 /**
  * Runway 서버 전용 최소 어댑터 — 첫 실증용 text_to_image 요청·상태 판정만(영상은 후속).
- * 근거: GPT 2026-12-16 공식 문서 확인 전달값. 이 세션은 문서 호스트 접근 불가로 직접 재확인 못함.
- * RUNWAY_LIVE_ENABLED=false: 운영 경로 차단. 시험은 fetch 대역만. 메모리 원장으로 운영 활성화 금지.
+ * 근거: GPT 2026-12-16 공식 문서 확인 전달값(guides/pricing, api-details/api_changelog 11/5 GPT Image 2.6 Flare).
+ * 이 세션은 문서 호스트 접근 불가로 직접 재확인 못함.
+ * 전송 차단: 모든 POST·GET 은 send() 를 거치고, send() 는 RUNWAY_LIVE_ENABLED=false 면 fetch 를 부르지 않는다.
+ * 전송 함수 주입 경로 없음(공개 생성자 포함). 메모리 원장으로 운영 활성화 금지.
  */
+import { RUNWAY_LIVE_ENABLED } from './runway-gate';
 
-export const RUNWAY_LIVE_ENABLED = false as const;
+export { RUNWAY_LIVE_ENABLED };
 export const RUNWAY_API_BASE = 'https://api.dev.runwayml.com';
 export const RUNWAY_API_VERSION = '2024-11-06';
 export const RUNWAY_KEY_ENV = 'RUNWAYML_API_SECRET';
 export const RUNWAY_IMAGE_MODEL = 'gpt_image_2_6_flare';
 
-/** 1K high 정확 픽셀 규격 → 크레딧(공식 가격 전달값). 그 밖의 비율은 거부(임의 비율 단가 산정 금지) */
+/** 요청에 명시하는 품질·장수(공식: quality low|medium|high 기본 high, outputCount 기본 1). 참조 이미지 없음 */
+export const IMAGE_QUALITY = 'high';
+export const IMAGE_OUTPUT_COUNT = 1;
+/** 위 조건(1K·high·1장·참조 없음)의 정확 픽셀 규격 → 크레딧. 그 밖의 비율은 거부(임의 비율 단가 산정 금지) */
 export const IMAGE_RATIO_CREDITS: Readonly<Record<string, number>> = { '1536:1920': 8, '1088:1920': 5 };
-/** 품질 필드 미확인 → auto high 선예약 상한 */
-export const IMAGE_RESERVE_CREDITS = 19;
 
-export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 export type Billing = 'not_sent' | 'uncertain' | 'accepted';
 export interface RunwayFailure { ok: false; code: string; billing: Billing; message: string }
 export interface RunwaySubmitted { ok: true; taskId: string; billing: 'accepted' }
@@ -27,15 +30,17 @@ const TASK_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const KEY_RE = /^[A-Za-z0-9:_-]{8,128}$/;
 const fail = (code: string, billing: Billing, message: string): RunwayFailure => ({ ok: false, code, billing, message });
 
-export function estimateImageCredits(ratio: string): { credits: number; reserveCredits: number } | null {
-  return Object.hasOwn(IMAGE_RATIO_CREDITS, ratio) ? { credits: IMAGE_RATIO_CREDITS[ratio], reserveCredits: IMAGE_RESERVE_CREDITS } : null;
+/** buildImageBody 가 만드는 요청(quality high·outputCount 1·참조 없음) 1건의 크레딧. 허용 밖 비율은 null */
+export function estimateImageCredits(ratio: string): { credits: number } | null {
+  return Object.hasOwn(IMAGE_RATIO_CREDITS, ratio) ? { credits: IMAGE_RATIO_CREDITS[ratio] } : null;
 }
 
-export function buildImageBody(input: ImageInput): { ok: true; body: Record<string, string> } | RunwayFailure {
+export type ImageBody = { model: string; promptText: string; ratio: string; quality: typeof IMAGE_QUALITY; outputCount: number };
+export function buildImageBody(input: ImageInput): { ok: true; body: ImageBody } | RunwayFailure {
   const p = input.promptText;
   if (typeof p !== 'string' || !p.trim() || p.length > 1000) return fail('INVALID_REQUEST', 'not_sent', '프롬프트는 1~1000자');
   if (!Object.hasOwn(IMAGE_RATIO_CREDITS, input.ratio)) return fail('INVALID_REQUEST', 'not_sent', `허용 비율 아님: ${String(input.ratio)}`);
-  return { ok: true, body: { model: RUNWAY_IMAGE_MODEL, promptText: p, ratio: input.ratio } };
+  return { ok: true, body: { model: RUNWAY_IMAGE_MODEL, promptText: p, ratio: input.ratio, quality: IMAGE_QUALITY, outputCount: IMAGE_OUTPUT_COUNT } };
 }
 
 /** 중복 제출 원장. acquire 는 비었을 때만 잡고 true(원자적). 운영 전 DB 원장으로 대체 */
@@ -53,8 +58,11 @@ export function memoryLedger(): SubmitLedger {
   };
 }
 
-/** HTTP 1회. 응답 본문까지 하나의 deadline, 만료 시 abort. 결과 불명은 모두 uncertain */
-async function send(fetchFn: FetchLike, url: string, init: RequestInit, ms: number): Promise<{ body: unknown } | RunwayFailure> {
+const blocked = () => fail('RUNWAY_LIVE_BLOCKED', 'not_sent', 'Runway 실제 호출은 연결·비용 가드 승인 전까지 차단(미연동)');
+
+/** 유일한 전송 지점. 차단 중이면 fetch 호출 0회. HTTP 1회, 응답 본문까지 하나의 deadline·abort. 결과 불명은 uncertain */
+async function send(url: string, init: RequestInit, ms: number): Promise<{ body: unknown } | RunwayFailure> {
+  if (!RUNWAY_LIVE_ENABLED) return blocked();
   const ctrl = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, rej) => {
@@ -63,7 +71,7 @@ async function send(fetchFn: FetchLike, url: string, init: RequestInit, ms: numb
   try {
     const text = await Promise.race([
       (async () => {
-        const res = await fetchFn(url, { ...init, signal: ctrl.signal });
+        const res = await globalThis.fetch(url, { ...init, signal: ctrl.signal });
         const t = await res.text();
         return res.ok ? t : Promise.reject(new Error(`HTTP ${res.status}`));
       })(),
@@ -85,7 +93,7 @@ async function send(fetchFn: FetchLike, url: string, init: RequestInit, ms: numb
 
 export class RunwayAdapter {
   private readonly ms: number;
-  constructor(private readonly o: { apiKey: string; fetchFn: FetchLike; ledger: SubmitLedger; timeoutMs?: number }) {
+  constructor(private readonly o: { apiKey: string; ledger: SubmitLedger; timeoutMs?: number }) {
     this.ms = Math.min(Math.max(o.timeoutMs ?? 15_000, 1), 25_000);
   }
 
@@ -99,13 +107,14 @@ export class RunwayAdapter {
     if (!built.ok) return built;
     const key = input.requestKey;
     if (typeof key !== 'string' || !KEY_RE.test(key)) return fail('INVALID_REQUEST', 'not_sent', '요청 키 형식 오류');
+    if (!RUNWAY_LIVE_ENABLED) return blocked(); // 원장도 잡지 않음
     const { ledger } = this.o;
     if (!ledger.acquire(key)) {
       const locked = ledger.get(key)?.state === 'uncertain';
       return fail(locked ? 'SUBMIT_UNCERTAIN_LOCKED' : 'DUPLICATE_SUBMIT', 'not_sent', locked ? '이전 결과 불명 — 관리자 확인 전 재제출 금지' : '이미 제출된 요청');
     }
     const init = { method: 'POST', headers: { ...this.headers(), 'content-type': 'application/json' }, body: JSON.stringify(built.body) };
-    const r = await send(this.o.fetchFn, `${RUNWAY_API_BASE}/v1/text_to_image`, init, this.ms);
+    const r = await send(`${RUNWAY_API_BASE}/v1/text_to_image`, init, this.ms);
     const id = 'ok' in r ? null : (r.body as { id?: unknown } | null)?.id;
     if (typeof id !== 'string' || !TASK_ID_RE.test(id)) {
       ledger.set(key, 'uncertain');
@@ -118,7 +127,7 @@ export class RunwayAdapter {
   /** 상태 1회 조회(대기 루프 없음) */
   async getTask(taskId: string): Promise<RunwayTask | RunwayFailure> {
     if (typeof taskId !== 'string' || !TASK_ID_RE.test(taskId)) return fail('INVALID_REQUEST', 'not_sent', 'task id 형식 오류');
-    const r = await send(this.o.fetchFn, `${RUNWAY_API_BASE}/v1/tasks/${taskId}`, { method: 'GET', headers: this.headers() }, this.ms);
+    const r = await send(`${RUNWAY_API_BASE}/v1/tasks/${taskId}`, { method: 'GET', headers: this.headers() }, this.ms);
     return 'ok' in r ? r : parseTask(taskId, r.body);
   }
 }
@@ -152,9 +161,4 @@ export function parseTask(taskId: string, body: unknown): RunwayTask {
     default:
       return t;
   }
-}
-
-/** 운영 경로: 승인 전 항상 거부(미연동) */
-export function createLiveRunwayAdapter(): RunwayFailure {
-  return fail('RUNWAY_LIVE_BLOCKED', 'not_sent', 'Runway 실제 호출은 연결·비용 가드 승인 전까지 차단(미연동)');
 }
