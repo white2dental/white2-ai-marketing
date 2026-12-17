@@ -1,24 +1,18 @@
 -- 이미지 비용 2A 시험(가상 값)
 create schema t; set search_path = t, public;
-create function t.fails(q text, st text) returns void language plpgsql as $$
-begin
-  execute q; raise exception 'FAIL expected %: %', st, q;
-exception when others then if sqlstate <> st then raise; end if;
-end $$;
+create function t.fails(q text, st text) returns void language plpgsql as $$ begin execute q; raise exception 'FAIL %: %', st, q;
+exception when others then if sqlstate <> st then raise; end if; end $$;
 create function t.cfg(x text) returns void language sql as $$
   update system_settings set value = value || x::jsonb where key = 'image.cost_guard'; $$;
 create function t.price() returns uuid language sql as $$
   insert into image_price_book (provider, model_code, size, quality, currency, price, price_version, source_url,
-    source_checked_on, registered_by) values ('fake_img', 'm', '1024x1024', 'high', 'USD', '{"per_image":0.5}', 'v-test',
+    source_checked_on, registered_by) values ('fake_img', 'm', '1024x1024', 'high', 'USD', '{"per_image":0.5}', 'v1',
     'https://x.invalid/p', current_date, gen_random_uuid()) returning id; $$;
 create function t.rs(k text, c uuid, n integer, q text default 'high') returns jsonb language sql as $$
   select svc_image_reserve(k, c, 'fake_img', 'm', '1024x1024', q, n); $$;
 create function t.id(j jsonb) returns uuid language sql as $$ select (j #>> '{state,reservation_id}')::uuid $$;
-create function t.eq(j jsonb, p text, want text) returns jsonb language plpgsql as $$
-begin
-  if (j #>> string_to_array(p, ',')) is distinct from want then raise exception 'FAIL % <> %: %', p, want, j; end if;
-  return j;
-end $$;
+create function t.eq(j jsonb, p text, want text) returns jsonb language plpgsql as $$ begin
+  if (j #>> string_to_array(p, ',')) is distinct from want then raise exception 'FAIL % <> %: %', p, want, j; end if; return j; end $$;
 create function t.st(j jsonb, status text, krw text default null) returns void language sql as $$
   select eq(eq(j, 'state,status', status), 'state,actual_krw', krw); $$;
 create function t.k(i uuid) returns text language sql as $$ select request_key from image_cost_reservations where id = i $$;
@@ -26,13 +20,15 @@ create function t.se(i uuid, o text, n integer default null) returns jsonb langu
   select svc_image_settle(i, k(i), o, n); $$;
 create function t.dp(i uuid) returns jsonb language sql as $$ select svc_image_dispatch(i, k(i)); $$;
 create function t.c() returns uuid language sql as $$ insert into contents (content_type, title) values ('image', '[TEST]') returning id $$;
+create function t.fx(i uuid, q text) returns void language plpgsql as $$ begin set local session_replication_role = replica;
+  execute format('update image_cost_reservations set %s where id = %L', q, i); set local session_replication_role = origin; end $$;
 create temp table t_cfg as select value from system_settings where key = 'image.cost_guard';
 
 -- 0) 권한
 select eq(jsonb_build_object('g', string_agg(g || ':' || proname, ',' order by proname)), 'g',
   'service_role:svc_image_dispatch,service_role:svc_image_reserve,service_role:svc_image_settle')
   from pg_proc, unnest('{public,anon,authenticated,service_role}'::text[]) g
- where proname ~ '^(svc_image_|imgcost_(state|deny|quote|expire|rc)$)' and has_function_privilege(g, oid, 'execute');
+ where proname ~ '^(svc_image_|imgcost_)' and has_function_privilege(g, oid, 'execute');
 
 -- 1) fail-closed·멱등·전이
 begin;
@@ -51,7 +47,6 @@ begin
   foreach x in array array['key-0001|null, 1', 'key-0001|c(), 0', 'key-0001|c(), 5', 'key-0001|c(), null', 'short|c(), 1'] loop
     perform fails(format('select rs(%L, %s)', split_part(x, '|', 1), split_part(x, '|', 2)), '22023');
   end loop;
-
   r1 := id(eq(rs('key-0001', c1, 2), 'state,max_krw', '1400.00'));
   perform eq(eq(rs('key-0001', c1, 2), 'reused', 'true'), 'state,reservation_id', r1::text);
   perform eq(rs('key-0001', c1, 1), 'error', 'REQUEST_KEY_CONFLICT');
@@ -60,7 +55,6 @@ begin
   r3 := id(eq(rs('key-0004', c2, 2), 'ok', 'true')); -- released = 0원
   perform eq(rs('key-0005', c3, 1), 'error', 'DAILY_LIMIT');
   perform fails(format('select svc_image_dispatch(%L, ''key-0009'')', r1), 'P0002');
-
   perform eq(se(r1, 'committed', 1), 'error', 'INVALID_TRANSITION');
   perform st(dp(r1), 'dispatched');
   perform eq(dp(r1), 'error', 'NOT_RESERVED');
@@ -72,81 +66,81 @@ begin
   perform st(eq(se(r1, 'committed', 1), 'applied', 'true'), 'committed', '700.00');
   perform eq(eq(se(r1, 'committed', 1), 'applied', 'false'), 'ok', 'true');
   perform st(eq(se(r1, 'committed', 2), 'error', 'ALREADY_SETTLED'), 'committed', '700.00');
-
   perform cfg('{"usd_krw_rate":1500}');
   perform st(eq(dp(r3), 'error', 'PRICING_CHANGED'), 'released');
   perform cfg('{"usd_krw_rate":1400}');
-
   r4 := id(rs('key-0006', c1, 1));
   perform dp(r4);
   perform st(eq(se(r4, 'committed', 3), 'error', 'ACTUAL_EXCEEDS_RESERVED'), 'uncertain');
   perform eq(rs('key-0007', c1, 1), 'error', 'BILLING_UNCERTAIN');
   perform st(se(r4, 'committed', 1), 'committed', '700.00');
   perform eq(jsonb_build_object('n', count(distinct action)), 'n', '5') from audit_logs where action ~ '^image_cost\.';
-  raise notice 'ok: fail-closed, idempotency, transitions, abnormal values';
+  -- KST 일·월 경계
+  r3 := id(rs('key-0008', c2, 1)); r4 := id(rs('key-0009', c3, 1));
+  perform fx(r3, 'reserved_at = reserved_at - interval ''1 day'''), fx(r4, 'reserved_at = reserved_at - interval ''32 days''');
+  perform st(dp(id(rs('key-0010', c(), 2))), 'dispatched');
+  perform st(eq(dp(r3), 'error', 'DAILY_LIMIT'), 'released');
+  perform cfg('{"monthly_krw":3000}');
+  perform st(eq(dp(r4), 'error', 'MONTHLY_LIMIT'), 'released');
 end $$;
 rollback;
 
--- 2) 2세션 경합(커밋 후 정리)
+-- 2) 2세션
 create schema dbl; create extension dblink schema dbl;
-create function t.bg(q text) returns void language plpgsql as $$
-begin
-  perform dbl.dblink_send_query('b', q);
-  for i in 1..100 loop
-    perform pg_sleep(.05), pg_stat_clear_snapshot();
+create function t.bg(q text) returns void language plpgsql as $$ begin perform dbl.dblink_send_query('b', q);
+  for i in 1..100 loop perform pg_sleep(.05), pg_stat_clear_snapshot();
     if exists (select from pg_stat_activity where wait_event_type = 'Lock' and query = q) then return; end if;
-  end loop;
-  raise exception 'FAIL no wait %', q;
-end $$;
-create function t.res() returns jsonb language plpgsql as $$
-declare v jsonb;
-begin
-  select j into v from dbl.dblink_get_result('b') r(j jsonb); perform from dbl.dblink_get_result('b') r(j jsonb); return v;
-end $$;
-select price() is not null;
+  end loop; raise exception 'FAIL wait %', q; end $$;
+create function t.res() returns jsonb language plpgsql as $$ declare v jsonb; begin
+  select j into v from dbl.dblink_get_result('b') r(j jsonb); perform from dbl.dblink_get_result('b') r(j jsonb); return v; end $$;
+select price();
 select cfg('{"enabled":true,"usd_krw_rate":1400,"per_call_max_krw":2000,"daily_krw":2000,"monthly_krw":5000}');
 select c() ca, c() cb, c() cd, c() ce, c() cf \gset
 select dbl.dblink_connect('b', 'dbname=' || current_database()), dbl.dblink_exec('b', 'set search_path = t, public');
 
--- 2a) 동시 예약: 대기 후 한도 초과 거부
+-- 2a) 동시 예약
 begin;
-select id(rs('key-race-a', :'ca', 2)) ra \gset
-select bg(format('select rs(''key-race-b'', %L, 1)', :'cb'));
+select id(rs('key-rc-a', :'ca', 2)) ra \gset
+select bg(format('select rs(''key-rc-b'', %L, 1)', :'cb'));
 commit;
 select eq(res(), 'error', 'DAILY_LIMIT');
 
--- 2b) 늦은 성공: uncertain → committed
-select dp(:'ra') is not null;
-set session_replication_role = replica;
-update image_cost_reservations set dispatched_at = now() - interval '11 minutes' where id = :'ra';
-reset session_replication_role;
+-- 2b) 늦은 성공
+select dp(:'ra');
+select fx(:'ra', 'dispatched_at = now() - interval ''11 min''');
 begin;
 select eq(jsonb_build_object('n', private.imgcost_expire(clock_timestamp())), 'n', '1');
 select st(private.imgcost_state(r, true, null), 'uncertain') from image_cost_reservations r where id = :'ra';
 select bg(format('select se(%L, ''committed'', 1)', :'ra'));
 commit;
 select st(eq(res(), 'applied', 'true'), 'committed', '700.00');
-select st(se(:'ra', 'committed', 1), 'committed', '700.00');
 
--- 2d) 잠금 대기 중 만료 → released
+-- 2d) 단가 잠금 대기
 select cfg('{"daily_krw":5000}');
-select id(rs('key-race-d', :'cd', 1)) rd \gset
+select id(rs('key-rc-g', :'cd', 1)) rg \gset
+select fx(:'rg', 'expires_at = clock_timestamp() + interval ''2 s''');
 begin;
-select private.imgcost_rc(true);
-select bg(format('select dp(%L)', :'rd'));
-set local session_replication_role = replica;
-update image_cost_reservations set expires_at = clock_timestamp() where id = :'rd';
+select from image_price_book for update;
+select bg(format('select dp(%L)', :'rg'));
+select pg_sleep(2.1);
 commit;
 select st(eq(res(), 'error', 'RESERVATION_EXPIRED'), 'released');
+begin;
+select from image_price_book for update;
+select bg(format('select rs(''key-rc-h'', %L, 1)', :'cd'));
+select clock_timestamp() t0 \gset
+commit;
+select id(eq(res(), 'ok', 'true')) rh \gset
+select eq(jsonb_build_object('ok', reserved_at > :'t0'), 'ok', 'true') from image_cost_reservations where id = :'rh';
 
--- 2e) REPEATABLE READ 차단
+-- 2e) 격리 수준
 begin isolation level repeatable read;
 select 1;
-select eq(j, 'ok', 'true') from dbl.dblink('b', format('select rs(''key-race-e'', %L, 1)', :'ce')) r(j jsonb);
-select fails(format('select rs(''key-race-f'', %L, 1)', :'cf'), '0A000'), fails(format('select dp(%L)', :'rd'), '0A000'),
-  fails(format('select se(%L, ''released'')', :'rd'), '0A000');
+select eq(j, 'ok', 'true') from dbl.dblink('b', format('select rs(''key-rc-e'', %L, 1)', :'ce')) r(j jsonb);
+select fails(format('select rs(''key-rc-f'', %L, 1)', :'cf'), '0A000'), fails(format('select dp(%L)', :'rg'), '0A000'),
+  fails(format('select se(%L, ''released'')', :'rg'), '0A000');
 rollback;
-select eq(rs('key-race-f', :'cf', 1), 'ok', 'true');
+select eq(rs('key-rc-f', :'cf', 1), 'ok', 'true');
 select dbl.dblink_disconnect('b');
 drop schema dbl, t cascade; reset search_path;
 set session_replication_role = replica;
@@ -154,8 +148,7 @@ delete from image_cost_reservations; delete from image_price_book;
 reset session_replication_role;
 delete from contents where id in (:'ca', :'cb', :'cd', :'ce', :'cf');
 update system_settings s set value = t.value from t_cfg t where s.key = 'image.cost_guard';
-do $$ begin raise notice 'ok: concurrent reserve, late success, lock-wait expiry, isolation'; end $$;
 
--- 3) 2A 롤백(분할 1 롤백보다 먼저)
+-- 3) 롤백(분할 1 전)
 \ir rollback/20261217000100_image_cost_rpc_rollback.sql
 \echo 'image_cost_rpc_test PASSED'
