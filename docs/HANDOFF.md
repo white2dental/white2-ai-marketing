@@ -31,6 +31,10 @@
 - 4차 차단 2건: 저장소 바이트를 매번 새로 받아 승인 매니페스트의 서버 검증 SHA-256 과 대조, 그 바이트(data:)로만 PNG·ZIP 생성(내보내기 직전 재검증). 재조회 시작 즉시 최종본·복사·ZIP 해제, 최신 요청 응답만 적용, "다시 확인" 버튼
 - 재현 `./scripts/test-worker-e2e.sh tests/e2e/studio-package.e2e.ts`(같은 경로 정상 PNG 대체·오래된 응답 역전·깨진 PNG 차단 포함). 운영: /content-studio/<id> 업로드→편집→승인→발행 준비→ZIP→수동 게시. 위험: 운영 미실증
 
+### 2026-12-16 · Claude · 이미지 비용 가드 분할 1 DB 기초(d18c6571, 4차) · review
+- 설정 OFF·한도 0, 불변 단가표, 예약 불변식(NaN 거부), 단가 FOR SHARE 잠금(2세션 시험), RLS·권한 회수, 롤백
+- 다음 분할: 환율·한도, 예약/정산 RPC, 실행기·UI. **늦은 정산 성공 응답 경합은 실행기 단계에서 수정·회귀 시험 필수**. 운영 미적용
+
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
 - 수정: `.github/workflows/devloop-ci.yml` DB 단계만 변경 — 체크아웃 권한은 그대로 두고 test-db.sh·migrations·tests 만 `mktemp -d`(0700) 격리 디렉터리에 복사 후 postgres 소유로 넘겨 실행. 시험 생략·실패 무시·광범위 chmod 없음, scripts/test-db.sh 무변경
