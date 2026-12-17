@@ -27,10 +27,15 @@
 
 ## 작업 기록
 
-### 2026-12-16 · Claude · [실전투입] Content Studio A/B 콘셉트 선택·제작 프리셋(작업 d8035bbb, 4번째 시도) · review (GPT 재검수 대기)
-- 3차 검수가 INPUT_TOO_LARGE 로 보류되어 지시대로 축소: 브라우저 저장(localStorage) 초안·"고정/반영본" UI·`conceptDraft.ts` 제거 → 계정·콘텐츠별 키의 **세션 메모리 선택**만(새로고침 시 소실, 지시문 전문 미보관). 의뢰·기획 탭 `ConceptPresetPanel`: A/B·피드/숏폼(15~20초) 선택 → 지시문 확인 → 식별정보 확인 후 복사 → 사용자가 시각 콘셉트 입력란에 붙여넣어 기존 저장. 서버 쓰기·스키마 변경 없음. 기준 시안은 링크만(접근 미확인 표시)
-- 검증: npm ci/check(단위 215)/build, `node scripts/browser-concept-preset.mjs`(Supabase 모의: 확인 전 복사 거부 → 복사 → 붙여넣기·저장 시 카피·시각 보존 → 재마운트 없는 콘텐츠 전환 초기화·복귀 시 유지 → 저장소 미사용 → 재진입 → 계정 전환 → 제작 단계 저장 불가). BriefTab·패널 key 제거 시 실패 확인
-- 남은 위험: 선택은 세션 한정(서버 보존은 부분 갱신 RPC 별도 승인 필요), 실제 환경 화면 미확인
+### 2026-12-17 · Claude · [실전투입] Content Studio A/B 콘셉트 선택·제작 프리셋(작업 d8035bbb, 5번째 시도) · review (GPT 재검수 대기)
+- 의뢰·기획 탭 `ConceptPresetPanel`: A/B·피드/숏폼(15~20초) 선택 → 지시문 확인 → 식별정보 확인 후 복사 → 사용자가 시각 콘셉트 입력란에 붙여넣어 기존 저장. 선택은 계정·콘텐츠별 세션 메모리(브라우저 저장소·서버 쓰기·스키마 변경 없음), 기준 시안은 링크만(접근 미확인 표시)
+- 4차 검수(88점) 반영: BriefTab key 에 계정 ID 포함, 식별정보 확인을 확인 당시 제목·목적·핵심 메시지·대상 값에 묶어 값이 바뀌면 자동 무효. 최신 main(81478ae) 병합
+- 검증: npm ci/check/build, `node scripts/browser-concept-preset.mjs`(Supabase 모의) — 기존 흐름 + 핵심 메시지 저장 후 확인 해제·복사 거부, 전체 새로고침 없이(BroadcastChannel SIGNED_IN) u1 의 B 선택·미저장 문구·확인 상태를 만든 뒤 u2 전환 시 모두 초기화. 확인 무효화 제거 시 실패 확인
+- 남은 위험: 계정 전환 시 상위 AccessGate 가 화면을 내려 먼저 초기화하므로 key 계정 포함은 2차 방어(key 단독 제거는 이 시험으로 검출 안 됨, 상위 초기화 발생은 시험에서 단언). 선택은 세션 한정, 실제 환경 화면 미확인
+
+### 2026-12-16 · Claude · 이미지 비용 가드 분할 1 DB 기초(d18c6571, 4차) · review
+- 설정 OFF·한도 0, 불변 단가표, 예약 불변식(NaN 거부), 단가 FOR SHARE 잠금(2세션 시험), RLS·권한 회수, 롤백
+- 다음 분할: 환율·한도, 예약/정산 RPC, 실행기·UI. **늦은 정산 성공 응답 경합은 실행기 단계에서 수정·회귀 시험 필수**. 운영 미적용
 
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
