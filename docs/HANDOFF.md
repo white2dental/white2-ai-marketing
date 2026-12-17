@@ -27,9 +27,9 @@
 
 ## 작업 기록
 
-### 2026-12-16 · Claude · 게시용 패키지(3b3821f3, 4번째 시도) · review
-- 원본 디코딩·PNG 반영 확인 후에만 최종본·ZIP·복사(전엔 "검증 중", 실패·변경 시 해제). 운영: /content-studio/<id> 업로드→편집→승인→발행 준비→ZIP→수동 게시
-- 재현 `./scripts/test-worker-e2e.sh tests/e2e/studio-package.e2e.ts`. 위험: 운영 미실증, 검수·승인은 RPC
+### 2026-12-17 · Claude · 게시용 패키지(3b3821f3, 5번째 시도) · review
+- 4차 차단 2건: 저장소 바이트를 매번 새로 받아 승인 매니페스트의 서버 검증 SHA-256 과 대조, 그 바이트(data:)로만 PNG·ZIP 생성(내보내기 직전 재검증). 재조회 시작 즉시 최종본·복사·ZIP 해제, 최신 요청 응답만 적용, "다시 확인" 버튼
+- 재현 `./scripts/test-worker-e2e.sh tests/e2e/studio-package.e2e.ts`(같은 경로 정상 PNG 대체·오래된 응답 역전·깨진 PNG 차단 포함). 운영: /content-studio/<id> 업로드→편집→승인→발행 준비→ZIP→수동 게시. 위험: 운영 미실증
 
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)

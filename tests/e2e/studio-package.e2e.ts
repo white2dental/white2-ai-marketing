@@ -14,6 +14,7 @@ const lit = (v: unknown) => (v == null ? 'null' : `$s$${typeof v === 'object' ? 
 const q = (u: string, s: string) => sql(`set role authenticated; select set_config('request.jwt.claim.sub', '${u}', false); ${s}`).split('\n').pop()!;
 const sub = (h: Record<string, string>) => JSON.parse(Buffer.from(h.authorization?.split('.')[1] ?? '', 'base64url').toString() || '{}').sub;
 const store = new Map<string, Buffer>();
+let plans = async (s: string) => s; // 발행 준비 응답 가로채기(지연·변조)
 const pw: any = e2eEnabled ? createRequire(import.meta.url)('playwright') : null; // 미설치면 실패
 
 it.skipIf(!e2eEnabled)('UI 업로드→서버 검증→편집→승인→ZIP, 원본 손상 시 해제', async () => {
@@ -39,7 +40,8 @@ it.skipIf(!e2eEnabled)('UI 업로드→서버 검증→편집→승인→ZIP, �
           const a = Object.entries(rq.postDataJSON() ?? {}).map(([k, v]) => `${k} => ${lit(v)}`).join(', ');
           return ok(q(who, `select coalesce(to_jsonb(public.${pn.slice(13)}(${a})), 'null')::text;`));
         }
-        if (pn === '/rest/v1/studio_publish_plans') return ok(q(who, `select json_agg(t) from (select id, manifest_id, snapshot from public.studio_publish_plans) t;`));
+        if (pn === '/rest/v1/studio_publish_plans') return ok(await plans(q(who, `select json_agg(t) from (select id, manifest_id, snapshot from public.studio_publish_plans) t;`)));
+        if (pn === '/rest/v1/studio_release_manifests') return ok(q(who, `select json_agg(t) from (select id, manifest->'assets' as assets from public.studio_release_manifests) t;`));
         if (rq.method() === 'POST' && path) {
           const f = (await new Response(rq.postDataBuffer(), { headers: { 'content-type': h['content-type'] } }).formData()).get('') as File;
           const b = Buffer.from(await f.arrayBuffer());
@@ -64,13 +66,13 @@ it.skipIf(!e2eEnabled)('UI 업로드→서버 검증→편집→승인→ZIP, �
   };
   try {
     const pe = await open(E);
-    const solid = await pe.evaluate(() => {
+    const solid = (c: string) => pe.evaluate((c: string) => {
       const x = document.createElement('canvas').getContext('2d')!;
-      x.fillStyle = '#0b0';
+      x.fillStyle = c;
       x.fillRect(0, 0, 300, 150);
       return x.canvas.toDataURL().slice(22);
-    });
-    await pe.locator('input[type=file]').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(solid, 'base64') });
+    }, c).then((b: string) => Buffer.from(b, 'base64'));
+    await pe.locator('input[type=file]').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: await solid('#0b0') });
     await pe.getByRole('button', { name: '업로드' }).click();
     await pe.getByText('서버 검증됨').waitFor();
     await pe.getByLabel('배경 이미지').selectOption(sql(`select id from public.content_assets where content_id = '${cid}';`));
@@ -103,12 +105,34 @@ it.skipIf(!e2eEnabled)('UI 업로드→서버 검증→편집→승인→ZIP, �
       return g - r > 80 && g - l > 80;
     }, b.toString('base64'));
     expect([await green(p2), await green(p1)]).toEqual([false, true]);
-    // 원본 손상 → 해제
-    store.set([...store.keys()][0], Buffer.from('\x89PNG\x01'));
+    const final = st.filter({ hasText: '최종본 · 승인된 v1' }), draft = (t: string) => st.filter({ hasText: t }).waitFor();
+    let dls = 1;
+    po.on('download', () => dls++);
+    // 재조회 즉시 무효 + 오래된 응답(정상)이 새 응답(변조)을 덮지 못함
+    plans = (s) => ((plans = async (t) => t.replaceAll('w2.publish_plan.v1', 'old')), new Promise((r) => setTimeout(() => r(s), 2500)));
+    const again = po.getByRole('button', { name: '다시 확인' });
+    await again.click();
+    await draft('검증 중');
+    expect(await zipBtn.isDisabled()).toBe(true);
+    await again.click();
+    await draft('현 승인본이 아닌 발행 준비');
+    await po.waitForTimeout(3500);
+    expect([await final.count(), await st.textContent()]).toEqual([0, expect.stringContaining('현 승인본이 아닌 발행 준비')]);
+    plans = async (s) => s;
+    await again.click();
+    await final.waitFor({ timeout: 30_000 });
+    // 열어 둔 화면: 같은 경로에 다른 정상 PNG → 내보내기 직전 재검증에서 차단, ZIP 미생성
+    const key = [...store.keys()][0];
+    store.set(key, await solid('#b00'));
+    await zipBtn.click();
+    await draft('PNG 검증 실패: 원본이 승인본과 다름(SHA-256 불일치)');
+    expect([await final.count(), await zipBtn.isDisabled(), await po.getByRole('button', { name: '초안 텍스트 복사' }).count(), dls]).toEqual([0, true, 1, 1]);
+    // 깨진 PNG → 새로고침 후에도 차단
+    store.set(key, Buffer.from('\x89PNG\x01'));
     await po.reload();
     await po.getByRole('tab', { name: '검수·승인' }).click();
-    await st.filter({ hasText: '외부 게시 금지 (PNG 검증 실패: 1쪽 원본 디코딩 실패)' }).waitFor();
-    expect([await zipBtn.isDisabled(), await po.getByRole('button', { name: '초안 텍스트 복사' }).count()]).toEqual([true, 1]);
+    await draft('외부 게시 금지 (PNG 검증 실패: 원본이 승인본과 다름(SHA-256 불일치))');
+    expect(await zipBtn.isDisabled()).toBe(true);
   } finally {
     await Promise.all([br.close(), vite.close()]);
   }

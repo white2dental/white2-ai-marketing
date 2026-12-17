@@ -128,10 +128,23 @@ export async function verifyAssetOnServer(assetId: string): Promise<{ sha256_sou
   return { sha256_source: body.sha256_source ?? 'unknown' };
 }
 
-/** 발행 준비 스냅샷(admin RLS) */
+/** 발행 준비 스냅샷 + 승인 매니페스트 자산 지문(admin RLS). 실패 시 throw */
 export async function fetchPlanLinks(contentId: string) {
-  const { data } = await requireSupabase().from('studio_publish_plans').select('id, manifest_id, snapshot').eq('content_id', contentId);
-  return data && Object.fromEntries(data.map((r) => [r.id, r]));
+  const sb = requireSupabase();
+  const [p, m] = await Promise.all([
+    sb.from('studio_publish_plans').select('id, manifest_id, snapshot').eq('content_id', contentId),
+    sb.from('studio_release_manifests').select('id, assets:manifest->assets').eq('content_id', contentId),
+  ]);
+  if (p.error || m.error || !p.data || !m.data) throw new DataError('forbidden', '발행 준비를 불러올 수 없습니다.');
+  const assets = Object.fromEntries(m.data.map((r) => [r.id, r.assets]));
+  return Object.fromEntries(p.data.map((r) => [r.id, { ...r, assets: assets[r.manifest_id] ?? null }]));
+}
+
+/** 저장소 원본 바이트(캐시 없이 매번 새로 받음) */
+export async function downloadAsset(storagePath: string): Promise<Blob> {
+  const { data, error } = await requireSupabase().storage.from(BUCKET).download(storagePath);
+  if (error || !data) throw new DataError('forbidden', '파일을 불러올 수 없습니다.');
+  return data;
 }
 
 export const addMockBackground = (contentId: string, prompt: string, seed: number) =>

@@ -1,9 +1,10 @@
 /** 게시용 패키지: 발행 준비 스냅샷 값만 사용, 실패 시 닫힘 */
-import { rasterize } from './export';
+import { rasterize, sha256Hex } from './export';
 import { renderPage, withDraftMark, type RenderAssets } from './render';
 import type { LayoutDoc, PublishPlan, StudioDetail } from './types';
 
-export type PlanLink = { manifest_id: string; snapshot: Record<string, unknown> | null };
+type Fp = { asset_id: string; storage_path: string | null; sha256: string | null; sha256_source: string | null; mime_type: string | null };
+export type PlanLink = { manifest_id: string; snapshot: Record<string, unknown> | null; assets?: Fp[] | null };
 const KEYS = ['channel', 'account_ref', 'caption', 'hashtags', 'link_url', 'cta', 'page_order', 'scheduled_at'] as const;
 export type PostData = Pick<PublishPlan, (typeof KEYS)[number]>;
 
@@ -66,17 +67,29 @@ export function zipStore(files: { name: string; data: Uint8Array }[]): Blob {
   return new Blob([...loc, ...dir, le([[4, 0x06054b50], [4, 0], [2, files.length], [2, files.length], [4, ds], [4, off], [2, 0]])] as BlobPart[], { type: 'application/zip' });
 }
 
-/** 원본 디코딩 → rasterize(같은 바이트) PNG 가 원본 뺀 PNG 와 달라야 통과 */
+/** 저장소 바이트를 새로 받아 승인 매니페스트의 서버 검증 SHA-256 과 대조·디코딩 → 그 바이트의 data: URL 만 렌더에 사용 */
+export async function verifiedAssets(doc: LayoutDoc, fps: Fp[] | null | undefined, download: (path: string) => Promise<Blob>, isMock: (id: string) => boolean): Promise<RenderAssets> {
+  const urls: Record<string, string> = {};
+  for (const id of requiredAssetIds(doc).filter((x) => !isMock(x))) {
+    const f = fps?.find((x) => x.asset_id === id);
+    if (!f?.storage_path || !f.sha256 || f.sha256_source !== 'server_verified') throw new Error('승인 지문 없음');
+    const buf = await (await download(f.storage_path)).arrayBuffer();
+    if ((await sha256Hex(buf)) !== f.sha256) throw new Error('원본이 승인본과 다름(SHA-256 불일치)');
+    const b = new Blob([buf], { type: f.mime_type ?? 'image/png' });
+    (await createImageBitmap(b).catch(() => Promise.reject(new Error('원본 디코딩 실패')))).close();
+    urls[id] = await new Promise<string>((ok, no) => Object.assign(new FileReader(), { onload: (e: ProgressEvent<FileReader>) => ok(String(e.target!.result)), onerror: no }).readAsDataURL(b));
+  }
+  return { url: (id) => urls[id] ?? null, isMock };
+}
+
+/** 검증된 바이트(data: URL)로 rasterize, PNG 가 원본 뺀 PNG 와 달라야 통과 */
 export async function buildPackageZip(doc: LayoutDoc, order: number[], names: string[], note: { name: string; text: string }, assets: RenderAssets, draft: boolean) {
   const { width: W, height: H } = doc.format;
   const png = async (s: string) => new Uint8Array(await (await rasterize(draft ? withDraftMark(s, W, H) : s, W, H, 'image/png')).arrayBuffer());
   const files = [];
   for (const [k, p] of order.entries()) {
     const svg = renderPage(doc, p, assets).svg;
-    if (svg.includes('이미지 불러오는 중')) throw new Error(`${p + 1}쪽 원본 이미지 없음`);
-    for (const [, h] of svg.matchAll(/<image href="([^"]+)"/g)) {
-      (await createImageBitmap(await (await fetch(h)).blob()).catch(() => Promise.reject(new Error(`${p + 1}쪽 원본 디코딩 실패`)))).close();
-    }
+    if (svg.includes('이미지 불러오는 중') || /<image href="(?!data:)/.test(svg)) throw new Error(`${p + 1}쪽 검증된 원본 없음`);
     const data = await png(svg);
     for (const im of svg.match(/<image [^>]*\/>/g) ?? []) {
       if (String(await png(svg.replace(im, ''))) === String(data)) throw new Error(`${p + 1}쪽 원본이 PNG 에 반영되지 않음`);
