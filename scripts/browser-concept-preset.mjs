@@ -38,12 +38,11 @@ async function main() {
     }
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   });
+  const sess = (u) => ({ access_token: 'mock', refresh_token: 'mock', token_type: 'bearer', expires_in: 3600, expires_at: 4102444800, user: { id: u, aud: 'authenticated' } });
   const login = async (uid) => {
     user = uid;
     await page.goto(APP);
-    await page.evaluate((u) => localStorage.setItem('sb-127-auth-token', JSON.stringify({
-      access_token: 'mock', refresh_token: 'mock', token_type: 'bearer', expires_in: 3600, expires_at: 4102444800, user: { id: u, aud: 'authenticated' },
-    })), uid);
+    await page.evaluate((x) => localStorage.setItem('sb-127-auth-token', JSON.stringify(x)), sess(uid));
   };
   const tab = () => page.getByRole('tab', { name: '의뢰·기획' }).click();
   const open = async (id) => { await page.goto(`${APP}/content-studio/${id}`); await tab(); };
@@ -55,6 +54,9 @@ async function main() {
   const val = (l) => page.getByLabel(l).inputValue();
   const directive = () => page.getByLabel('제작 지시문').innerText();
   const copyBtn = page.getByRole('button', { name: '지시문 복사' });
+  const confirmBox = page.getByLabel(/식별정보가 없음을 확인했습니다/);
+  const saveBtn = page.getByRole('button', { name: '저장', exact: true });
+  const refused = () => page.getByRole('status').filter({ hasText: '식별정보가 없음을 확인' }).waitFor();
   const VISUAL = '시각 콘셉트(사진·색·배치)';
 
   await login('u1');
@@ -63,8 +65,8 @@ async function main() {
   await page.getByLabel('숏폼 영상(9:16)').check();
   await page.getByLabel('숏폼 길이(초)').fill('40');
   await copyBtn.click();
-  await page.getByRole('status').filter({ hasText: '식별정보가 없음을 확인' }).waitFor(); // 확인 전 거부
-  await page.getByLabel(/식별정보가 없음을 확인했습니다/).check();
+  await refused(); // 확인 전 거부
+  await confirmBox.check();
   await copyBtn.click();
   const clip = await page.evaluate(() => navigator.clipboard.readText());
   assert.equal(clip, await directive());
@@ -76,11 +78,21 @@ async function main() {
   await page.keyboard.press('Control+End');
   await page.keyboard.press('Enter');
   await page.keyboard.press('Control+V');
-  await page.getByRole('button', { name: '저장', exact: true }).click();
+  await saveBtn.click();
   await page.waitForResponse((r) => r.url().endsWith('/rpc/studio_get'));
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0].p_concept, { copy: ['c1 카피 1', 'c1 카피 2'], visual: `c1 시각\n${clip}` });
   assert.equal(writes[0].p_plan.key_message, '메시지 c1');
+
+  // 같은 계정·콘텐츠에서 핵심 메시지가 바뀌면 이전 확인은 무효 → 복사 거부
+  assert.equal(await confirmBox.isChecked(), true);
+  await page.getByLabel('핵심 메시지', { exact: true }).fill('메시지 c1 수정');
+  await saveBtn.click();
+  await page.getByLabel('제작 지시문').filter({ hasText: '메시지 c1 수정' }).waitFor();
+  assert.equal(await confirmBox.isChecked(), false);
+  await copyBtn.click();
+  await refused();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), clip);
 
   // 콘텐츠 전환(재마운트 없음): 이전 콘텐츠 선택·입력값 미표시, 되돌아오면 세션 내 선택 유지
   await page.evaluate(() => { window.__same = 1; });
@@ -88,7 +100,7 @@ async function main() {
   assert.match(await directive(), /A 오브젝트형 · 카드뉴스·피드\(4:5\)[\s\S]*\[주제\] 가상 주제 c2/);
   assert.equal(await val(VISUAL), 'c2 시각');
   await route('c1');
-  assert.equal(await directive(), clip);
+  assert.match(await directive(), /B 캐릭터형[\s\S]*메시지 c1 수정/);
   assert.equal(await page.evaluate(() => window.__same), 1);
   assert.deepEqual(await page.evaluate(() => Object.keys({ ...localStorage, ...sessionStorage }).filter((k) => !k.startsWith('sb-'))), []);
 
@@ -97,16 +109,31 @@ async function main() {
   assert.equal(await val(VISUAL), `c1 시각\n${clip}`);
   assert.match(await directive(), /A 오브젝트형/);
 
-  // 계정 전환: 이전 계정 선택 미표시 / 제작 단계: 기획 저장 불가, 복사만
-  await login('u2');
-  await open('c1');
+  // 새로고침 없는 계정 전환: u1 의 B 선택·미저장 문구·확인 상태가 u2 화면에 남지 않음
+  await page.getByRole('radio', { name: 'B 캐릭터형' }).check();
+  await page.getByLabel(VISUAL).fill('u1 미저장 문구');
+  await confirmBox.check();
+  user = 'u2';
+  await page.evaluate((x) => { // 상위 AccessGate 가 하위 화면을 내리는지 기록 후 다른 탭 로그인처럼 u2 SIGNED_IN 전달
+    window.__same = 2;
+    new MutationObserver(() => { if (document.body.innerText.includes('인증 상태 확인 중')) window.__gate = 1; }).observe(document.body, { childList: true, subtree: true });
+    new BroadcastChannel('sb-127-auth-token').postMessage({ event: 'SIGNED_IN', session: x });
+  }, sess('u2'));
+  await page.waitForResponse((r) => r.url().endsWith('/rpc/get_my_admin_profile'));
+  await page.getByRole('heading', { name: '가상 주제 c1' }).waitFor();
+  await tab();
+  assert.deepEqual(await page.evaluate(() => [window.__same, window.__gate]), [2, 1]);
   assert.match(await directive(), /A 오브젝트형/);
+  assert.equal(await val(VISUAL), `c1 시각\n${clip}`);
+  assert.equal(await confirmBox.isChecked(), false);
+
+  // 제작 단계: 기획 저장 불가, 복사만
   await open('c3');
-  assert.equal(await page.getByRole('button', { name: '저장', exact: true }).count(), 0);
-  await page.getByLabel(/식별정보가 없음을 확인했습니다/).check();
+  assert.equal(await saveBtn.count(), 0);
+  await confirmBox.check();
   await copyBtn.click();
   await page.getByRole('status').filter({ hasText: '기획 반영 불가' }).waitFor();
-  assert.equal(writes.length, 1);
+  assert.equal(writes.length, 2);
   await browser.close();
   console.log('browser-concept-preset: 통과');
 }

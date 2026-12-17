@@ -16,7 +16,11 @@ export function ConceptPresetPanel(props: Props) {
 function PresetPanel({ userId, contentId, title, brief, editable }: Props & { userId: string | null }) {
   const [choice, setChoiceState] = useState<ConceptChoice>(() => sessionChoice.get(userId, contentId)
     ?? { concept: 'A', output: brief.channel === 'instagram_story' ? 'shorts' : 'feed', seconds: 18 });
-  const [confirmed, setConfirmed] = useState(false);
+  const keyMessage = typeof brief.plan?.key_message === 'string' ? brief.plan.key_message : '';
+  // 확인은 확인 당시의 제목·목적·핵심 메시지·대상에만 유효(입력이 바뀌면 자동 무효)
+  const idInputs = JSON.stringify([title, brief.purpose, keyMessage, brief.audience]);
+  const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
+  const confirmed = confirmedFor === idInputs;
   const [note, setNote] = useState<string | null>(null);
   const set = (patch: Partial<ConceptChoice>) => {
     const next = { ...choice, ...patch };
@@ -24,8 +28,7 @@ function PresetPanel({ userId, contentId, title, brief, editable }: Props & { us
     sessionChoice.set(userId, contentId, next);
   };
   const directive = buildDirective({
-    ...choice, topic: title, purpose: brief.purpose, audience: brief.audience,
-    keyMessage: typeof brief.plan?.key_message === 'string' ? brief.plan.key_message : '',
+    ...choice, topic: title, purpose: brief.purpose, audience: brief.audience, keyMessage,
     pageCount: brief.deliverable === 'card_news' ? brief.page_count : 1,
   });
   const p = CONCEPT_PRESETS[choice.concept];
@@ -55,7 +58,7 @@ function PresetPanel({ userId, contentId, title, brief, editable }: Props & { us
       <div className="small">기준 시안: <a href={p.referenceUrl} target="_blank" rel="noopener noreferrer">{p.name} 승인 방향 링크</a> <span className="muted">(관리자 개인 Library — 접근·실물 연동 미확인)</span></div>
       <pre aria-label="제작 지시문" className="small" style={{ whiteSpace: 'pre-wrap', maxHeight: 320, overflow: 'auto' }}>{directive}</pre>
       <label className="check small">
-        <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+        <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmedFor(e.target.checked ? idInputs : null)} />
         제목·목적·핵심 메시지·대상에 환자 이름·연락처 등 식별정보가 없음을 확인했습니다(있으면 기획에서 먼저 삭제).
       </label>
       <div className="row-gap"><button type="button" className="btn btn-primary" onClick={() => void copy()}>지시문 복사</button></div>

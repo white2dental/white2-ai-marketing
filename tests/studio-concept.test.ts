@@ -35,6 +35,6 @@ describe('세션 내 선택(서버·브라우저 저장소 미사용, 계정·�
     const src = readFileSync(new URL('../src/modules/studio/ConceptPresetPanel.tsx', import.meta.url), 'utf8');
     expect(src).not.toMatch(/updatePlan|studioService|\.rpc\(|localStorage|sessionStorage/);
     expect(src).toContain('key={`${uid}:${props.contentId}`}');
-    expect(readFileSync(new URL('../src/modules/studio/StudioDetailPage.tsx', import.meta.url), 'utf8')).toContain('<BriefTab key={d.content.id}');
+    expect(readFileSync(new URL('../src/modules/studio/StudioDetailPage.tsx', import.meta.url), 'utf8')).toContain('<BriefTab key={`${profile?.user_id}:${d.content.id}`}');
   });
 });
