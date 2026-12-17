@@ -27,8 +27,11 @@
 
 ## 작업 기록
 
-### 2026-12-17 · Claude · 게시용 패키지(3b3821f3, 5번째 시도) · review
-- 원본을 매번 받아 승인 매니페스트 SHA-256 대조 후 그 바이트로만 PNG·ZIP(직전 재검증), 재조회 즉시 해제·최신 응답만. 재현 `./scripts/test-worker-e2e.sh tests/e2e/studio-package.e2e.ts`. 운영 미실증
+### 2026-12-17 · Claude · [제작 플랫폼 연동] Runway 최소 어댑터(작업 8a07a4f0, 4번째 시도) · review (GPT 검수 대기)
+- 범위: 첫 실증용 이미지(text_to_image, gpt_image_2_6_flare) 요청·상태 판정만, 영상·출력 안전 저장은 후속. 1K 정확 규격 1536:1920(8)·1088:1920(5)만 허용. 원장 중복·동시 POST 차단, 불명 잠금, deadline abort, 상태 GET 1회·5종 분리
+- 3차(86점) 반영: (1) 전송 함수 주입 제거, 유일한 전송 지점 send() 가 `runway-gate.ts` 의 `RUNWAY_LIVE_ENABLED=false` 면 fetch 미호출(원장도 미점유). 공개 생성자 제출·조회 fetch 0회 회귀 시험, mock 전송은 시험 파일에서만 스위치 대체 (2) 본문에 quality: high·outputCount: 1 명시, 크레딧은 이 요청(참조 없음) 기준, 19 선예약 제거
+- 검증: npm ci/check/build 통과. DB·키·배포·유료 호출 없음. 최신 main(81478ae) 병합
+- 남은 위험: 공식 문서 호스트 이 세션 접근 불가로 필드·가격은 GPT 전달값 기준(계정 재확인 필요), 원장은 메모리(운영 전 지속 원장)
 
 ### 2026-12-16 · Claude · 이미지 비용 가드 분할 1 DB 기초(d18c6571, 4차) · review
 - 설정 OFF·한도 0, 불변 단가표, 예약 불변식(NaN 거부), 단가 FOR SHARE 잠금(2세션 시험), RLS·권한 회수, 롤백
