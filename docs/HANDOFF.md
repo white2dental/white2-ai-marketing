@@ -27,9 +27,8 @@
 
 ## 작업 기록
 
-### 2026-12-17 · Claude · 이미지 비용 분할 2A 예약·dispatch·정산 RPC(2c8e0e08, 1차) · review
-- `svc_image_reserve/dispatch/settle`(service_role): fail-closed, 잠금 한도·멱등·만료·늦은 성공/중복 정산 실제 state 반환·감사. DB 8종(2세션)·check·build 통과, 운영 미적용
-- 제외(다음): 분할 1 롤백 설정 이력 보호, owner 대사·단가 등록·조회, 실행기·화면
+### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 2차) · review
+- service_role RPC 3개(READ COMMITTED 만, 잠금 후 시각 기준)·2세션 시험. 운영 미적용. 다음: 분할 1 롤백 이력 보호·단가 등록·실행기·화면
 
 ### 2026-12-16 · Claude · 이미지 비용 가드 분할 1 DB 기초(d18c6571, 4차) · review
 - 설정 OFF·한도 0, 불변 단가표, 예약 불변식(NaN 거부), 단가 FOR SHARE 잠금(2세션 시험), RLS·권한 회수, 롤백
