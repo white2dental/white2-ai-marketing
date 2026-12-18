@@ -93,10 +93,10 @@ export const MODULES: ModuleDef[] = [
   },
   {
     id: 'publishing', no: 10, path: '/publishing', name: 'Publishing Center', nameKo: 'SNS 발행 관리', group: 'operations',
-    status: 'planned', phase: 5,
-    summary: '승인된 콘텐츠의 SNS 발행 일정과 결과를 관리합니다.',
-    plannedFeatures: ['발행 캘린더', '채널별 발행 상태', '발행 전 최종 승인'],
-    tables: [],
+    status: 'partial', phase: 5,
+    summary: '승인 콘텐츠의 발행 준비 목록을 읽기 전용으로 확인합니다. 실제 게시는 미연동입니다.',
+    plannedFeatures: ['Instagram → Facebook 페이지 → Threads 공식 API 연동 — 미연동(별도 승인)', '발행 캘린더', '게시 결과 수집'],
+    tables: ['studio_publish_plans', 'studio_release_manifests', 'studio_release_revocations', 'contents'],
   },
   {
     id: 'advertising', no: 11, path: '/advertising', name: 'Advertising Center', nameKo: '광고 소재·성과', group: 'insight',
