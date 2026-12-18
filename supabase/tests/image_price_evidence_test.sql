@@ -7,6 +7,10 @@ create function t.eq(j jsonb, p text, want text) returns jsonb language plpgsql 
   if (j #>> string_to_array(p, ',')) is distinct from want then raise exception 'FAIL % <> %: %', p, want, j; end if; return j; end $$;
 create function t.ev(i uuid) returns jsonb language sql as $$
   select svc_image_price_evidence(i, request_key) from image_cost_reservations where id = i $$;
+-- 실패 응답은 정확히 {ok:false, error:<코드>} — evidence 키 자체가 없어야 한다
+create function t.closed(j jsonb, code text) returns void language sql as $$
+  select eq(eq(jsonb_build_object('k', (select string_agg(k, ',' order by k) from jsonb_object_keys(j) k)), 'k', 'error,ok')
+    || j, 'error', code), eq(j, 'ok', 'false') $$;
 create function t.fx(tb text, i uuid, q text) returns void language plpgsql as $$ begin set local session_replication_role = replica;
   execute format('update %I set %s where id = %L', tb, q, i); set local session_replication_role = origin; end $$;
 
@@ -68,14 +72,25 @@ begin
     'image_price_book|price_version = ''v-x'''] loop
     r2 := case when split_part(x, '|', 1) = 'image_price_book' then p8 else r end;
     perform fx(split_part(x, '|', 1), r2, split_part(x, '|', 2));
-    perform eq(eq(ev(r), 'error', 'SNAPSHOT_MISMATCH'), 'evidence', null);
+    perform closed(ev(r), 'SNAPSHOT_MISMATCH');
     perform fx('image_cost_reservations', r, 'price_snapshot = ''{"per_image":0.08}'', price_version = ''v-test''');
     perform fx('image_price_book', p8, 'price = ''{"per_image":0.08}'', price_version = ''v-test''');
     perform eq(ev(r), 'ok', 'true');
   end loop;
   perform fx('image_cost_reservations', r, format('price_id = %L', (select id from image_price_book where size = '1088x1920')));
-  perform eq(ev(r), 'error', 'SNAPSHOT_MISMATCH');
+  perform closed(ev(r), 'SNAPSHOT_MISMATCH');
   perform fx('image_cost_reservations', r, format('price_id = %L', p8));
+
+  -- 5b) 표 제약은 통과하지만 출력 계약 밖인 값(트리거 우회) → 공개 RPC 가 EVIDENCE_INVALID, evidence 키 없음
+  foreach x in array array['source_checked_on = ''infinity''', 'source_checked_on = ''-infinity''',
+    'source_checked_on = ''2019-12-31''', 'source_checked_on = ''2100-01-01''', 'source_url = ''https://????''',
+    'source_url = ''https://abcd''', 'source_url = ''https://-x.io/p''', 'source_url = ''https://x.io:/p'''] loop
+    perform fx('image_price_book', p8, x);
+    perform closed(ev(r), 'EVIDENCE_INVALID');
+    perform fx('image_price_book', p8, 'source_checked_on = ''2026-12-17'', source_url = ''https://x.invalid/p''');
+    perform eq(ev(r), 'ok', 'true');
+  end loop;
+  perform eq(eq(ev(r), 'evidence,source_checked_on', '2026-12-17'), 'evidence,source_url', 'https://x.invalid/p');
 
   -- 6) 출력 이상(제약 밖 값) → helper null
   select * into r0 from image_cost_reservations where id = r;

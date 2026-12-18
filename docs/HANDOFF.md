@@ -26,6 +26,10 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · 예약 원장 단가 증빙 조회 RPC(a6db53a4, 2차) · review
+- 1차 87점 반영: helper 가 `source_checked_on` 유한·2020~2099, `source_url` 비어 있지 않은 HTTPS 호스트를 재검사(표 제약은 `infinity`·`https://????` 허용 — 근거 문서화), 날짜는 to_char YYYY-MM-DD. 공개 RPC 회귀시험: 트리거 우회 변조 9종 → `ok:false`·`EVIDENCE_INVALID`·키 정확히 {ok,error}, SNAPSHOT_MISMATCH 도 같은 키 검사. 문서에 단일 PNG 는 증빙 범위 밖(실행기 요청 설정에서 별도 확인) 명시. check/build/test-db 통과, 운영 미적용
+- 남은 위험: 호스트 형식은 점 포함 도메인만 허용(IP·localhost 거부, 의도). 실제 공급사 가격 확인은 별도
+
 ### 2026-12-18 · Claude · 예약 원장 단가 증빙 조회 RPC(a6db53a4, 1차) · review
 - 신규 마이그레이션 `20261218000100_image_price_evidence.sql`: service_role 전용 읽기 전용 `svc_image_price_evidence(p_id, p_key)` + private helper. 예약 ID+키·불변 스냅샷·단가표 원행 조인, 불일치·출력 이상 fail closed. 형식·PR #11 대조 규칙 docs/CONTENT_STUDIO.md 7절. 시험 `image_price_evidence_test.sql`(권한·불일치 변조·읽기 전용·역할별 호출·롤백), test-db.sh 순서에 추가
 - 남은 위험: 증빙은 DB 값 기준이라 실제 공급사 가격 확인은 별도. 운영 미적용·단가 미등록, PR #11 연결은 후속

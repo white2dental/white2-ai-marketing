@@ -9,12 +9,16 @@ language sql stable set search_path = '' as $$
       b.price_version, b.source_url, b.source_checked_on) = 0 then
     case when (b.price ->> 'per_image')::numeric > 0 and r.image_count between 1 and 4
       and r.max_krw > 0 and r.max_krw <> 'NaN' and b.currency in ('USD', 'KRW') and b.size ~ '^[0-9]{2,5}x[0-9]{2,5}$'
-      and b.source_url ~ '^https://[^[:space:]]{4,}$' and b.provider ~ '^[a-z0-9_]{2,40}$'
+      -- 표 제약(https://+비공백 4자, date)은 호스트 없는 URL·infinity·먼 연도를 허용하므로 여기서 다시 좁힌다
+      and length(b.source_url) <= 500 and b.source_url ~ ('^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?'
+        '(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?([/?#][^[:space:]]*)?$')
+      and isfinite(b.source_checked_on) and b.source_checked_on between '2020-01-01' and '2099-12-31'
+      and b.provider ~ '^[a-z0-9_]{2,40}$'
       and r.status in ('reserved', 'dispatched', 'committed', 'released', 'uncertain') then
       jsonb_build_object('reservation_id', r.id, 'status', r.status, 'price_id', b.id, 'provider', b.provider,
         'model_code', b.model_code, 'size', b.size, 'quality', b.quality, 'currency', b.currency,
         'per_image', (b.price ->> 'per_image')::numeric, 'price_version', b.price_version, 'source_url', b.source_url,
-        'source_checked_on', b.source_checked_on, 'image_count', r.image_count, 'max_krw', r.max_krw,
+        'source_checked_on', to_char(b.source_checked_on, 'YYYY-MM-DD'), 'image_count', r.image_count, 'max_krw', r.max_krw,
         'price_retired', b.retired_at is not null)
     end
   end;
