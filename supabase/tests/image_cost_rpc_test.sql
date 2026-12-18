@@ -25,7 +25,7 @@ create temp table t_cfg as select value from system_settings where key = 'image.
 
 -- 0) 권한
 select eq(jsonb_build_object('g', string_agg(g || proname, ',' order by proname)), 'g',
-  'service_rolesvc_image_dispatch,service_rolesvc_image_reserve,service_rolesvc_image_settle') from pg_proc,
+  'service_rolesvc_image_dispatch,service_rolesvc_image_reservation_price_proof,service_rolesvc_image_reserve,service_rolesvc_image_settle') from pg_proc,
   unnest('{public,anon,authenticated,service_role}'::text[]) g where proname ~ '^(svc_image_|imgcost_)' and has_function_privilege(g, oid, 'execute');
 
 -- 1) fail-closed·멱등·전이
