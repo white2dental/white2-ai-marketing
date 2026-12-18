@@ -26,6 +26,8 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · 이미지 실행기 2B(a886e18f, 1번째 시도) · review
+- imageExecutor.ts: dispatch 점유 시만 제출 1회, 미전송만 release, storable=settle committed·금액 일치. 모의 RPC 시험. 운영 미적용, job 영속화·Storage 후속
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 

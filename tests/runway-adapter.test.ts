@@ -48,3 +48,14 @@ describe('Runway 어댑터 — 승인 전 전송 차단', () => {
     expect([p({ status: 'WEIRD' }).state, p(null).state]).toEqual(['unknown', 'unknown']);
   });
 });
+
+describe('이미지 실행기 — 승인 전 게이트', () => {
+  it('게이트 OFF 면 RPC·fetch 0회', async () => {
+    const { ImageExecutor } = await import('../netlify/lib/production/imageExecutor');
+    const [call, spy] = [vi.fn(), vi.fn()];
+    vi.stubGlobal('fetch', spy);
+    const ex = new ImageExecutor({ rpc: { call }, provider: new R.RunwayAdapter({ apiKey: 'test-key-not-real', ledger: R.memoryLedger() }) });
+    expect(await ex.start('00000000-0000-4000-8000-000000000001', IMG)).toMatchObject({ status: 'blocked', sent: false });
+    expect([call, spy].map((f) => f.mock.calls.length)).toEqual([0, 0]);
+  });
+});
