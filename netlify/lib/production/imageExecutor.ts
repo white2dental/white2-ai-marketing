@@ -1,11 +1,9 @@
 /**
- * 서버 이미지 실행기(분할 2B) — 2A 비용 RPC(svc_image_reserve/dispatch/settle) + Runway 어댑터 연결.
- * 순서: 게이트 → 요청 검증 → reserve → dispatch(원자적 점유) → 제출 1회 → (나중에) 상태 1회 → settle.
- * 제출은 이번 호출의 dispatch 가 reserved→dispatched 로 바꾼 때만(재시도·동시·재시작·RPC 불명은 미전송).
- * storable = settle 반환이 committed·금액(예약×실제/예약 장수) 일치. Storage 수신은 별도 작업(결과 계약만).
+ * 서버 이미지 실행기(2B): 게이트 → reserve → dispatch(원자적 점유) → 제출 1회 → 상태 1회 → settle.
+ * 제출은 이번 dispatch 가 reserved→dispatched 로 바꾼 때만. storable = settle 반환 committed·금액 일치. Storage 는 별도.
  */
 import type { Rpc } from '../worker/engine.ts';
-import { RUNWAY_IMAGE_MODEL, RUNWAY_LIVE_ENABLED, IMAGE_QUALITY, buildImageBody, type ImageInput, type RunwayAdapter } from './runway.ts';
+import { RUNWAY_IMAGE_MODEL, RUNWAY_LIVE_ENABLED, IMAGE_QUALITY, IMAGE_OUTPUT_COUNT, buildImageBody, type ImageInput, type RunwayAdapter } from './runway.ts';
 
 export const IMAGE_PROVIDER = 'runway';
 export type ImageProvider = Pick<RunwayAdapter, 'submitImage' | 'getTask'>;
@@ -18,7 +16,7 @@ export type StartResult =
   | { ok: true; status: 'submitted'; job: ImageJob }
   | { ok: false; status: 'blocked' | 'invalid' | 'denied' | 'duplicate' | 'rpc_error' | 'released' | 'uncertain' | 'settle_unknown'; sent: boolean; code: string };
 export type CheckResult =
-  | { status: 'pending' | 'check_failed'; storable: false; code?: string }
+  | { status: 'pending' | 'check_failed' | 'blocked'; storable: false; code?: string }
   | { status: 'committed'; storable: true; outputs: string[]; actualKrw: number; firstSettle: boolean }
   | { status: 'uncertain' | 'settle_mismatch' | 'settle_unknown'; storable: false; code: string };
 
@@ -72,23 +70,23 @@ export class ImageExecutor {
 
   /** 상태 1회 조회 후 정산. 저장 가능(storable)은 settle 실제 반환이 committed·금액 일치일 때만 */
   async check(job: ImageJob): Promise<CheckResult> {
+    // 실행기 자체 게이트(어댑터 내부 차단에 의존 안 함)
+    if (!RUNWAY_LIVE_ENABLED) return { status: 'blocked', storable: false, code: 'RUNWAY_LIVE_BLOCKED' };
     const t = await this.o.provider.getTask(job.taskId);
     if (!t.ok) return { status: 'check_failed', storable: false, code: t.code }; // 조회 실패 ≠ 결과. 만료 시 DB 가 uncertain 처리
     if (t.state === 'in_progress') return { status: 'pending', storable: false };
     const st: CostState = { reservation_id: job.reservationId, status: 'dispatched', max_krw: job.maxKrw, actual_krw: null };
-    if (t.state !== 'succeeded') {
-      // 실패·취소·불명: 요금 근거 없음 → 0원 정산 금지, uncertain(늦은 성공은 committed 승격 가능)
-      const code = t.state === 'failed' ? `FAILED:${t.failureCode ?? '-'}` : t.state.toUpperCase();
-      const s = await this.settle(st, job.requestKey, 'uncertain', null, code);
-      return s?.state ? { status: 'uncertain', storable: false, code } : { status: 'settle_unknown', storable: false, code };
+    // 과금 수량 근거: 단가(IMAGE_RATIO_CREDITS)는 outputCount=IMAGE_OUTPUT_COUNT(1) 요청 1건 기준(runway.ts).
+    // https 출력 수 = 요청 장수일 때만 committed. 실패·취소·불명·빈 출력·수량 불일치는 요금 근거 없음 → 0원 정산 금지, uncertain
+    const ok = t.state === 'succeeded' && job.imageCount === IMAGE_OUTPUT_COUNT && t.outputs.length === job.imageCount;
+    const code = ok ? 'SETTLE' : t.state === 'succeeded' ? 'OUTPUT_COUNT_UNPROVEN' : t.state === 'failed' ? `FAILED:${t.failureCode ?? '-'}` : t.state.toUpperCase();
+    const s = await this.settle(st, job.requestKey, ok ? 'committed' : 'uncertain', ok ? job.imageCount : null, ok ? null : code);
+    if (!s?.state) return { status: 'settle_unknown', storable: false, code };
+    const r = s.state; // 실제 반환 상태·금액으로만 판정
+    if (!ok) return r.status === 'uncertain' ? { status: 'uncertain', storable: false, code } : { status: 'settle_mismatch', storable: false, code: `${code}|STATUS_${r.status.toUpperCase()}` };
+    if (r.status !== 'committed' || r.actual_krw === null || cents(r.actual_krw) !== cents(job.maxKrw)) {
+      return { status: 'settle_mismatch', storable: false, code: s.error ?? `STATUS_${r.status.toUpperCase()}` };
     }
-    const actual = t.outputs.length;
-    const s = await this.settle(st, job.requestKey, 'committed', actual, null);
-    if (!s?.state) return { status: 'settle_unknown', storable: false, code: 'SETTLE_UNKNOWN' };
-    const expected = Math.round((cents(job.maxKrw) * actual) / job.imageCount);
-    if (s.state.status !== 'committed' || s.state.actual_krw === null || cents(s.state.actual_krw) !== expected) {
-      return { status: 'settle_mismatch', storable: false, code: s.error ?? `STATUS_${s.state.status.toUpperCase()}` };
-    }
-    return { status: 'committed', storable: true, outputs: t.outputs, actualKrw: cents(s.state.actual_krw) / 100, firstSettle: s.applied === true };
+    return { status: 'committed', storable: true, outputs: t.outputs, actualKrw: cents(r.actual_krw) / 100, firstSettle: s.applied === true };
   }
 }

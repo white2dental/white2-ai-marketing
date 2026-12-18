@@ -50,12 +50,13 @@ describe('Runway 어댑터 — 승인 전 전송 차단', () => {
 });
 
 describe('이미지 실행기 — 승인 전 게이트', () => {
-  it('게이트 OFF 면 RPC·fetch 0회', async () => {
+  it('게이트 OFF: start·check 모두 provider·RPC·fetch 0회(어댑터 차단에 의존 안 함)', async () => {
     const { ImageExecutor } = await import('../netlify/lib/production/imageExecutor');
-    const [call, spy] = [vi.fn(), vi.fn()];
-    vi.stubGlobal('fetch', spy);
-    const ex = new ImageExecutor({ rpc: { call }, provider: new R.RunwayAdapter({ apiKey: 'test-key-not-real', ledger: R.memoryLedger() }) });
-    expect(await ex.start('00000000-0000-4000-8000-000000000001', IMG)).toMatchObject({ status: 'blocked', sent: false });
-    expect([call, spy].map((f) => f.mock.calls.length)).toEqual([0, 0]);
+    const f = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+    vi.stubGlobal('fetch', f[0]);
+    const ex = new ImageExecutor({ rpc: { call: f[1] }, provider: { submitImage: f[2], getTask: f[3] } });
+    expect(await ex.start('c', IMG)).toMatchObject({ status: 'blocked', sent: false });
+    expect(await ex.check({ reservationId: 'r1', requestKey: 'k', taskId: TASK, imageCount: 1, maxKrw: 40 })).toMatchObject({ status: 'blocked' });
+    expect(f.map((x) => x.mock.calls.length)).toEqual([0, 0, 0, 0]);
   });
 });

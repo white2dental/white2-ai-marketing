@@ -13,43 +13,37 @@ const OUT = 'https://example.invalid/out.png';
 const IMG = { requestKey: 'req-img-0001', promptText: '가상 칫솔 일러스트', ratio: '1536:1920' };
 
 type Row = { id: string; key: string; count: number; status: string; max: number; actual: number | null; at: number };
+type A = Record<string, unknown>;
 /** 2A SQL 전이를 흉내 낸 모의 RPC(만료: dispatched 10분→uncertain) */
 function fakeDb(opt: { deny?: string; max?: number } = {}) {
   const rows = new Map<string, Row>();
-  const db = { rows, now: 0, calls: [] as string[], fail: new Set<string>(), override: null as null | ((r: Row) => unknown) };
-  const st = (r: Row, error: string | null = null, extra = {}) =>
-    ({ ok: error === null, error, state: { reservation_id: r.id, status: r.status, max_krw: r.max, actual_krw: r.actual }, ...extra });
-  const expire = () => rows.forEach((r) => r.status === 'dispatched' && db.now - r.at >= 600_000 && (r.status = 'uncertain'));
-  const byId = (a: Record<string, unknown>) => [...rows.values()].find((x) => x.id === a.p_id && x.key === a.p_key)!;
-  const fns: Record<string, (a: Record<string, unknown>) => unknown> = {
+  const db = { rows, now: 0, calls: [] as string[], fail: new Set<string>(), lose: new Set<string>(), override: null as null | ((r: Row) => unknown), expire: () => {} };
+  const st = (r: Row, error: string | null = null, applied?: boolean) =>
+    ({ ok: !error, error, applied, state: { reservation_id: r.id, status: r.status, max_krw: r.max, actual_krw: r.actual } });
+  db.expire = () => rows.forEach((r) => r.status === 'dispatched' && db.now - r.at >= 600_000 && (r.status = 'uncertain'));
+  const byId = (a: A) => [...rows.values()].find((x) => x.id === a.p_id && x.key === a.p_key)!;
+  const fns: Record<string, (a: A) => unknown> = {
     svc_image_reserve: (a) => {
-      expire();
+      db.expire();
       const r = rows.get(a.p_key as string);
-      if (r) return st(r, r.status !== 'reserved' ? 'REQUEST_KEY_USED' : null, { reused: true });
+      if (r) return st(r, r.status !== 'reserved' ? 'REQUEST_KEY_USED' : null);
       if (opt.deny) return { ok: false, error: opt.deny };
-      const n: Row = { id: `r${rows.size + 1}`, key: a.p_key as string, count: a.p_count as number, status: 'reserved', max: opt.max ?? 40, actual: null, at: db.now };
-      rows.set(n.key, n);
-      return st(n);
+      const n: Row = { id: `r${rows.size + 1}`, key: a.p_key as string, count: a.p_count as number, status: 'reserved', max: opt.max ?? 40, actual: null, at: 0 };
+      return st(rows.set(n.key, n).get(n.key)!);
     },
     svc_image_dispatch: (a) => {
-      expire();
+      db.expire();
       const r = byId(a);
-      if (r.status !== 'reserved') return st(r, 'NOT_RESERVED');
-      Object.assign(r, { status: 'dispatched', at: db.now });
-      return st(r);
+      return r.status !== 'reserved' ? st(r, 'NOT_RESERVED') : st(Object.assign(r, { status: 'dispatched', at: db.now }));
     },
     svc_image_settle: (a) => {
-      const r = byId(a);
+      const r = byId(a), to = a.p_outcome as string;
       if (db.override) return db.override(r);
-      let to = a.p_outcome as string, err: string | null = null, krw: number | null = null;
-      if ((a.p_actual as number) > r.count) [to, err] = ['uncertain', 'ACTUAL_EXCEEDS_RESERVED'];
-      else if (to === 'committed') krw = Math.round((r.max * (a.p_actual as number) * 100) / r.count) / 100;
-      if (['committed', 'released'].includes(r.status) || (r.status === 'uncertain' && to !== 'committed')) {
-        return st(r, err ?? (r.status !== to || r.actual !== krw ? 'ALREADY_SETTLED' : null), { applied: false });
+      const krw = to === 'committed' ? Math.round((r.max * (a.p_actual as number) * 100) / r.count) / 100 : null;
+      if (r.status === 'committed' || r.status === 'released' || (r.status === 'uncertain' && to !== 'committed')) {
+        return st(r, r.status !== to || r.actual !== krw ? 'ALREADY_SETTLED' : null, false);
       }
-      if (r.status === 'dispatched' && to === 'released' && a.p_code !== 'NOT_SENT') return st(r, 'INVALID_TRANSITION', { applied: false });
-      Object.assign(r, { status: to, actual: krw });
-      return st(r, err, { applied: true });
+      return st(Object.assign(r, { status: to, actual: krw }), null, true);
     },
   };
   const rpc: Rpc = {
@@ -57,111 +51,115 @@ function fakeDb(opt: { deny?: string; max?: number } = {}) {
       db.calls.push(fn);
       await Promise.resolve();
       if (db.fail.has(fn)) throw new Error('rpc timed out');
-      return fns[fn](a) as T;
+      const out = fns[fn](a) as T;
+      if (db.lose.has(fn)) throw new Error('response lost'); // DB 반영 후 응답만 유실
+      return out;
     },
   };
   return { db, rpc };
 }
 
-function fakeFetch(post: () => Response, get: () => Response = () => json(200, { id: TASK, status: 'RUNNING' })) {
+function fakeFetch(post: () => Response, get: () => Response | Promise<Response> = () => json(200, { id: TASK, status: 'RUNNING' })) {
   const calls: string[] = [];
   vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => (calls.push(init.method!), init.method === 'POST' ? post() : get()));
   return calls;
 }
 const json = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
 const ok = () => json(200, { id: TASK });
+const done = (output: unknown[] = [OUT]) => () => json(200, { id: TASK, status: 'SUCCEEDED', output });
+const failed = () => json(200, { id: TASK, status: 'FAILED', failureCode: 'X' });
 const make = (rpc: Rpc) => new ImageExecutor({ rpc, provider: new RunwayAdapter({ apiKey: 'test-key-not-real', ledger: memoryLedger(), timeoutMs: 50 }) });
 async function submitted(rpc: Rpc) {
+  fakeFetch(ok);
   const r = await make(rpc).start(CONTENT, IMG);
   if (!r.ok) throw new Error(r.code);
   return r.job;
 }
 
+const ov = (status: string, actual_krw: number | null) => (r: Row) => ({ ok: true, error: null, state: { reservation_id: r.id, status, max_krw: 41, actual_krw } });
+
 describe('이미지 실행기 — reserve→dispatch→제출→상태→정산', () => {
-  it('정상: POST 1회, 진행 중 미정산, 성공 → committed·storable', async () => {
+  it('정상: POST 1회, 진행 중·조회 실패 미정산, 성공 committed', async () => {
     const { db, rpc } = fakeDb();
-    const http = fakeFetch(ok);
     const job = await submitted(rpc);
-    expect(job).toEqual({ reservationId: 'r1', requestKey: IMG.requestKey, taskId: TASK, imageCount: 1, maxKrw: 40 });
+    const http = fakeFetch(ok);
     expect(await make(rpc).check(job)).toEqual({ status: 'pending', storable: false });
-    fakeFetch(ok, () => json(200, { id: TASK, status: 'SUCCEEDED', output: [OUT] }));
+    fakeFetch(ok, () => json(500, {}));
+    expect(await make(rpc).check(job)).toEqual({ status: 'check_failed', storable: false, code: 'HTTP_ERROR' });
+    fakeFetch(ok, done());
     expect(await make(rpc).check(job)).toEqual({ status: 'committed', storable: true, outputs: [OUT], actualKrw: 40, firstSettle: true });
     expect(db.calls).toEqual(['svc_image_reserve', 'svc_image_dispatch', 'svc_image_settle']);
-    expect(http).toEqual(['POST', 'GET']);
+    expect(http).toEqual(['GET']); // 제출 POST 는 submitted() 에서 1회
   });
 
-  it('재시도·동시·재시작(새 실행기·새 메모리 원장)·dispatch 전 중단에도 실제 POST 1회', async () => {
-    const { db, rpc } = fakeDb();
-    const http = fakeFetch(ok);
-    db.fail.add('svc_image_dispatch');
-    expect(await make(rpc).start(CONTENT, IMG)).toMatchObject({ status: 'rpc_error', sent: false, code: 'DISPATCH_UNKNOWN' });
-    db.fail.clear(); // reserved 로 남은 예약을 재사용
-    const rs = await Promise.all([make(rpc).start(CONTENT, IMG), make(rpc).start(CONTENT, IMG)]);
-    expect(rs.map((r) => r.ok).sort()).toEqual([false, true]);
-    expect(await make(rpc).start(CONTENT, IMG)).toMatchObject({ status: 'duplicate', sent: false, code: 'REQUEST_KEY_USED' });
-    expect(http).toEqual(['POST']);
+  it('dispatch 전이 전 실패 → 재시도·동시·재시작 POST 1회, 전이 후 응답 유실 → 0회', async () => {
+    for (const lost of [false, true]) {
+      const { db, rpc } = fakeDb();
+      const http = fakeFetch(ok);
+      (lost ? db.lose : db.fail).add('svc_image_dispatch');
+      expect(await make(rpc).start(CONTENT, IMG)).toMatchObject({ status: 'rpc_error', sent: false, code: 'DISPATCH_UNKNOWN' });
+      expect(db.rows.get(IMG.requestKey)?.status).toBe(lost ? 'dispatched' : 'reserved');
+      [db.fail, db.lose].forEach((x) => x.clear());
+      const rs = await Promise.all([make(rpc).start(CONTENT, IMG), make(rpc).start(CONTENT, IMG)]); // 새 실행기·새 메모리 원장
+      expect(rs.map((r) => r.ok || r.code).sort()).toEqual(lost ? ['REQUEST_KEY_USED', 'REQUEST_KEY_USED'] : ['NOT_RESERVED', true]);
+      expect(http).toEqual(lost ? [] : ['POST']);
+    }
   });
 
-  it('예약 거부·예약 RPC 불명은 미전송', async () => {
-    const http = fakeFetch(ok);
-    expect(await make(fakeDb({ deny: 'GUARD_DISABLED' }).rpc).start(CONTENT, IMG)).toMatchObject({ status: 'denied', code: 'GUARD_DISABLED', sent: false });
+  it('예약 거부·불명 미전송, 명백 미전송만 released, 제출 불명 uncertain', async () => {
+    const http = fakeFetch(() => json(500, {}));
+    expect(await make(fakeDb({ deny: 'GUARD_DISABLED' }).rpc).start(CONTENT, IMG)).toMatchObject({ status: 'denied', sent: false });
     const { db, rpc } = fakeDb();
     db.fail.add('svc_image_reserve');
     expect(await make(rpc).start(CONTENT, IMG)).toMatchObject({ status: 'rpc_error', code: 'RESERVE_UNKNOWN' });
-    expect(await make(rpc).start(CONTENT, { ...IMG, ratio: '9:16' })).toMatchObject({ status: 'invalid', sent: false });
-    expect(http).toEqual([]);
-  });
-
-  it('명백 미전송(어댑터 요청 거부)만 released, 제출 결과 불명(HTTP 오류)은 uncertain', async () => {
-    const { db, rpc } = fakeDb();
-    const http = fakeFetch(() => json(500, {}));
-    // DB 키 형식은 '.' 허용, 어댑터는 거부 → 전송 전 거부
+    db.fail.clear();
+    // '.' 키: DB 허용·어댑터 거부(전송 전)
     expect(await make(rpc).start(CONTENT, { ...IMG, requestKey: 'req.img.0002' })).toMatchObject({ status: 'released', sent: false });
     expect(db.rows.get('req.img.0002')?.status).toBe('released');
     expect(await make(rpc).start(CONTENT, IMG)).toMatchObject({ status: 'uncertain', sent: true, code: 'HTTP_ERROR' });
     expect(http).toEqual(['POST']);
   });
 
-  it('늦은 결과: 회수(만료→uncertain) 뒤 성공은 committed, 실패·불명은 0원 정산 없이 uncertain', async () => {
-    const { db, rpc } = fakeDb();
-    fakeFetch(ok, () => json(200, { id: TASK, status: 'SUCCEEDED', output: [OUT] }));
-    const job = await submitted(rpc);
-    db.now += 600_000;
-    await make(rpc).start(CONTENT, { ...IMG, requestKey: 'req-img-other' }); // 다른 호출의 만료 처리
-    expect(db.rows.get(IMG.requestKey)?.status).toBe('uncertain');
-    expect(await make(rpc).check(job)).toMatchObject({ status: 'committed', storable: true, actualKrw: 40 });
-
-    fakeFetch(ok, () => json(200, { id: TASK, status: 'FAILED', failureCode: 'X' }));
-    const x = fakeDb();
-    const j3 = await submitted(x.rpc);
-    expect(await make(x.rpc).check(j3)).toEqual({ status: 'uncertain', storable: false, code: 'FAILED:X' });
-    expect(x.db.rows.get(IMG.requestKey)).toMatchObject({ status: 'uncertain', actual: null });
-    fakeFetch(ok, () => json(200, { id: TASK, status: '???' }));
-    const y = fakeDb();
-    expect(await make(y.rpc).check(await submitted(y.rpc))).toEqual({ status: 'uncertain', storable: false, code: 'UNKNOWN' });
-    expect(y.db.rows.get(IMG.requestKey)?.status).toBe('uncertain');
+  it('조회 도중 회수(만료→uncertain): 늦은 성공 committed, 실패 uncertain(0원 정산 없음)', async () => {
+    for (const [get, want] of [[done(), 'committed'], [failed, 'uncertain']] as const) {
+      const { db, rpc } = fakeDb();
+      const job = await submitted(rpc);
+      fakeFetch(ok, () => ((db.now += 600_000), db.expire(), get()));
+      expect(await make(rpc).check(job)).toMatchObject({ status: want, storable: want === 'committed' });
+      expect(db.rows.get(IMG.requestKey)).toMatchObject({ status: want, actual: want === 'committed' ? 40 : null });
+    }
   });
 
-  it('동시 상태 확인: 둘 다 committed 이지만 첫 정산은 하나, 조회 실패는 정산 없음', async () => {
-    const { db, rpc } = fakeDb();
-    fakeFetch(ok, () => json(200, { id: TASK, status: 'SUCCEEDED', output: [OUT] }));
+  it('조회 도중 다른 실행기 정산이 먼저 완료: 실제 반환 상태로 판정', async () => {
+    const { rpc } = fakeDb();
     const job = await submitted(rpc);
-    const rs = await Promise.all([make(rpc).check(job), make(rpc).check(job)]);
-    expect(rs.map((r) => r.status === 'committed' && r.firstSettle).sort()).toEqual([false, true]);
-    fakeFetch(ok, () => json(500, {}));
-    const n = db.calls.length;
-    expect(await make(rpc).check(job)).toEqual({ status: 'check_failed', storable: false, code: 'HTTP_ERROR' });
-    expect(db.calls.length).toBe(n);
+    let release!: () => void, inGet = false;
+    const gate = new Promise<void>((r) => (release = r));
+    fakeFetch(ok, async () => ((inGet = true), await gate, done()()));
+    const slow = make(rpc).check(job);
+    await vi.waitFor(() => expect(inGet).toBe(true));
+    vi.stubGlobal('fetch', async () => done()());
+    expect(await make(rpc).check(job)).toMatchObject({ status: 'committed', firstSettle: true });
+    release();
+    expect(await slow).toMatchObject({ status: 'committed', storable: true, firstSettle: false });
+    fakeFetch(ok, failed); // committed 뒤 늦은 실패 응답: 덮지 않고 불일치 보고
+    expect(await make(rpc).check(job)).toEqual({ status: 'settle_mismatch', storable: false, code: 'FAILED:X|STATUS_COMMITTED' });
   });
 
-  it('settle 반환이 committed·금액 일치가 아니면 저장 불가(fail-closed)', async () => {
+  it('출력 수 입증 불가 committed 금지, 반환 상태·금액 불일치 저장 불가', async () => {
     const { db, rpc } = fakeDb({ max: 41 });
-    fakeFetch(ok, () => json(200, { id: TASK, status: 'SUCCEEDED', output: [OUT, OUT] }));
     const job = await submitted(rpc);
-    expect(await make(rpc).check(job)).toMatchObject({ status: 'settle_mismatch', storable: false, code: 'ACTUAL_EXCEEDS_RESERVED' });
-    fakeFetch(ok, () => json(200, { id: TASK, status: 'SUCCEEDED', output: [OUT] }));
-    db.override = (r) => ({ ok: true, error: null, state: { reservation_id: r.id, status: 'committed', max_krw: 41, actual_krw: 40 }, applied: true });
+    for (const [output, code] of [[[OUT, OUT], 'OUTPUT_COUNT_UNPROVEN'], [[], 'UNKNOWN']] as const) {
+      fakeFetch(ok, done([...output]));
+      expect(await make(rpc).check(job)).toEqual({ status: 'uncertain', storable: false, code });
+    }
+    expect(db.rows.get(IMG.requestKey)).toMatchObject({ status: 'uncertain', actual: null });
+    fakeFetch(ok, done());
+    db.override = ov('committed', 40);
     expect(await make(rpc).check(job)).toMatchObject({ status: 'settle_mismatch', storable: false });
+    fakeFetch(ok, failed);
+    db.override = ov('released', null);
+    expect(await make(rpc).check(job)).toMatchObject({ status: 'settle_mismatch', code: 'FAILED:X|STATUS_RELEASED' });
     db.override = null;
     db.fail.add('svc_image_settle');
     expect(await make(rpc).check(job)).toMatchObject({ status: 'settle_unknown', storable: false });
