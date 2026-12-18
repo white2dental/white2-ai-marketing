@@ -14,6 +14,7 @@ import { getStudio, restoreVersion, setStage, updatePlan } from '../../services/
 import { DataError, toDataError } from '../../services/errors';
 import { useAsyncData } from '../collaboration/useAsyncData';
 import { AssetsPanel } from './AssetsPanel';
+import { ConceptPresetPanel } from './ConceptPresetPanel';
 import { Editor } from './Editor';
 import { PagePreview } from './Preview';
 import { useAssetUrls } from './useAssetUrls';
@@ -99,7 +100,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
         ))}
       </div>
 
-      {tab === 'brief' && <BriefTab d={d} canEdit={canEdit} onChanged={reload} />}
+      {tab === 'brief' && <BriefTab key={`${profile?.user_id}:${d.content.id}`} d={d} canEdit={canEdit} onChanged={reload} />}
       {tab === 'production' && (
         <>
           {canEdit && (b.stage === 'production' || b.stage === 'revision') ? (
@@ -232,6 +233,7 @@ function BriefTab({ d, canEdit, onChanged }: { d: StudioDetail; canEdit: boolean
         </div>
         {editable && <div className="row-gap"><button className="btn btn-primary" disabled={busy} onClick={save}>저장</button></div>}
       </Panel>
+      <div style={{ gridColumn: '1 / -1' }}><ConceptPresetPanel contentId={d.content.id} title={d.content.title} brief={b} editable={editable} /></div>
     </div>
   );
 }
