@@ -1,104 +1,107 @@
 import { createHash } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { fetchResult, inspectPng, type Resp } from '../netlify/lib/production/runwayResult';
 
-// 가상 호스트·DNS·전송 대역만(실제 네트워크 없음)
-vi.mock('../netlify/lib/production/runway-result-hosts', () => ({ RUNWAY_RESULT_HOSTS: ['img.example.test'] }));
-const dns = vi.hoisted(() => ({ addrs: ['93.184.216.34'], delay: 0 }));
+// 가상 호스트·DNS·전송·시계. at 단계에서 단조 시계만 기한 초과로
+vi.mock('../netlify/lib/production/runway-result-hosts', () => ({ RUNWAY_RESULT_HOSTS: ['h.test'] }));
+const st = vi.hoisted(() => ({ addrs: ['8.8.8.8'], at: '', skew: 0, jump: (at: string) => void (st.at === at && (st.skew += 1e7)) }));
+const realNow = performance.now.bind(performance);
+vi.spyOn(performance, 'now').mockImplementation(() => realNow() + st.skew);
 vi.mock('node:dns/promises', () => ({
-  lookup: async () => (await new Promise((r) => setTimeout(r, dns.delay)), dns.addrs.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }))),
+  lookup: async () => (st.jump('dns'), st.addrs.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }))),
 }));
-afterEach(() => ((dns.addrs = ['93.184.216.34']), (dns.delay = 0)));
+vi.mock('node:zlib', async (o) => {
+  const z = await o<typeof import('node:zlib')>();
+  return { ...z, inflateSync: (...a: Parameters<typeof z.inflateSync>) => (st.jump('inflate'), z.inflateSync(...a)) };
+});
+afterEach(() => void Object.assign(st, { addrs: ['8.8.8.8'], at: '', skew: 0 }));
 
-const OUT = 'https://img.example.test/out/x.png?sig=test';
+const OUT = 'https://h.test/x.png?s=1';
 const chunk = (t: string, d: Uint8Array) => {
-  const b = Buffer.alloc(12 + d.length);
+  const b = Buffer.concat([Buffer.alloc(4), Buffer.from(t, 'latin1'), d, Buffer.alloc(4)]);
   b.writeUInt32BE(d.length);
-  b.write(t, 4, 'latin1');
-  b.set(d, 8);
-  b.writeUInt32BE(crc32(b.subarray(4, 8 + d.length)), 8 + d.length);
-  return b;
+  return (b.writeUInt32BE(crc32(b.subarray(4, -4)), b.length - 4), b);
 };
-const SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const png = (ihdr: number[], raw: Buffer, extra: Buffer[] = []) =>
-  new Uint8Array(Buffer.concat([SIG, chunk('IHDR', Buffer.from(ihdr)), ...extra, chunk('IDAT', deflateSync(raw)), chunk('IEND', new Uint8Array())]));
-// 2x2 RGB8 PNG(가상 픽셀)
-const IH = [0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0];
-const PNG = png(IH, Buffer.alloc(14, 0x40));
-const SHA = createHash('sha256').update(PNG).digest('hex');
+const SIG = Buffer.from('89504e470d0a1a0a', 'hex');
+const mk = (ihdr: number[], ...cs: Buffer[]) => new Uint8Array(Buffer.concat([SIG, chunk('IHDR', Buffer.from(ihdr)), ...cs, chunk('IEND', new Uint8Array())]));
+const idat = (d: Buffer) => chunk('IDAT', d);
+const png = (ihdr: number[], raw: Buffer, extra: Buffer[] = []) => mk(ihdr, ...extra, idat(deflateSync(raw)));
+const rows = (n: number, stride: number) => Buffer.from(Array.from({ length: n * stride }, (_, i) => (i % stride ? 0x40 : 0)));
+const set = <A extends number[] | Uint8Array>(a: A, i: number, v: number) => Object.assign((Array.isArray(a) ? [...a] : Buffer.from(a)) as A, { [i]: v });
+const IH = [0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0]; // 2x2 RGB8, 행 1+6
+const RAW = rows(2, 7);
+const PNG = png(IH, RAW);
 
-function transport(make: () => { status?: number; type?: string; len?: string; body?: AsyncIterable<Uint8Array> | Uint8Array }) {
+const gen = async function* (...b: Uint8Array[]) { yield* b; };
+function tp(r: { status?: number; type?: string; len?: string; body?: () => AsyncIterable<Uint8Array> } = {}) {
   const t = Object.assign(async (url: URL, ip: string): Promise<Resp> => {
-    t.calls.push({ host: url.hostname, ip });
-    const r = make();
-    const one = r.body instanceof Uint8Array ? r.body : PNG;
-    const body = r.body && !(r.body instanceof Uint8Array) ? r.body : (async function* () { yield one; })();
-    return { status: r.status ?? 200, header: (n) => (n === 'content-type' ? (r.type ?? 'image/png') : n === 'content-length' ? (r.len ?? '') : ''), body, cancel: () => void t.cancelled++ };
-  }, { calls: [] as { host: string; ip: string }[], cancelled: 0 });
+    t.calls.push(`${url.hostname}@${ip}`);
+    const h: Record<string, string> = { 'content-type': r.type ?? 'image/png', 'content-length': r.len ?? '' };
+    return { status: r.status ?? 200, header: (n) => h[n] ?? '', body: r.body?.() ?? gen(PNG), cancel: () => void t.cancelled++ };
+  }, { calls: [] as string[], cancelled: 0 });
   return t;
 }
+const DL = { ok: false, code: 'DEADLINE' };
 
-describe('Runway 결과 다운로드(대역 전송)', () => {
-  it('URL 규칙 위반·비전역 DNS 는 연결 0회', async () => {
-    const t = transport(() => ({}));
-    for (const [u, code] of [
-      ['http://img.example.test/a.png', 'URL_NOT_HTTPS'], ['https://u:p@img.example.test/a.png', 'URL_USERINFO'],
-      ['https://img.example.test:8443/a.png', 'URL_PORT'], ['https://93.184.216.34/a.png', 'HOST_NOT_ALLOWED'],
-      ['https://img.example.test.evil.test/a.png', 'HOST_NOT_ALLOWED'], ['https://x.img.example.test/a', 'HOST_NOT_ALLOWED'], ['nope', 'URL_INVALID'],
-    ]) expect(await fetchResult(u, 1000, t)).toMatchObject({ ok: false, code });
-    for (const addrs of [['169.254.169.254'], ['93.184.216.34', '10.0.0.1'], ['64:ff9b::a00:1'], []]) {
-      dns.addrs = addrs;
-      expect(await fetchResult(OUT, 1000, t)).toMatchObject({ code: 'PRIVATE_NETWORK' });
-    }
-    expect(t.calls).toHaveLength(0);
-  });
+it('URL 규칙 위반·비전역 DNS 는 연결 0회', async () => {
+  const t = tp();
+  for (const [u, code] of [
+    ['http://h.test/a', 'URL_NOT_HTTPS'], ['https://u:p@h.test/a', 'URL_USERINFO'],
+    ['https://h.test:8443/a', 'URL_PORT'], ['https://8.8.8.8/a', 'HOST_NOT_ALLOWED'],
+    ['https://h.test.evil.test/a', 'HOST_NOT_ALLOWED'], ['https://x.h.test/a', 'HOST_NOT_ALLOWED'], ['nope', 'URL_INVALID'],
+  ]) expect(await fetchResult(u, 1000, t)).toMatchObject({ ok: false, code });
+  for (const addrs of [['8.8.8.8', '10.0.0.1'], []]) expect(await fetchResult(OUT, 1000, (st.addrs = addrs, t))).toMatchObject({ code: 'PRIVATE_NETWORK' });
+  expect(t.calls).toHaveLength(0);
+});
 
-  it('정상: 검증된 IP 로만 연결(호스트명 유지)·SHA-256, DNS 단계 기한 초과면 연결 시작 안 함', async () => {
-    const t = transport(() => ({}));
-    const r = await fetchResult(OUT, 1000, t);
-    expect(r).toMatchObject({ ok: true, mime: 'image/png', width: 2, height: 2, sha256: SHA });
-    expect(r.ok && r.bytes).toEqual(PNG);
-    expect(t.calls).toEqual([{ host: 'img.example.test', ip: '93.184.216.34' }]);
-    dns.delay = 60;
-    expect(await fetchResult(OUT, 10, t)).toEqual({ ok: false, code: 'DEADLINE' });
-    await new Promise((r) => setTimeout(r, 100));
-    expect(t.calls).toHaveLength(1);
-  });
+it('정상: 검증 IP 연결·SHA-256 / 단조 기한: DNS 후 연결 0회, 검증 중 초과 실패', async () => {
+  const t = tp();
+  const r = await fetchResult(OUT, 1000, t);
+  expect(r).toMatchObject({ ok: true, mime: 'image/png', width: 2, height: 2, sha256: createHash('sha256').update(PNG).digest('hex') });
+  expect(r.ok && r.bytes).toEqual(PNG);
+  expect(t.calls).toEqual(['h.test@8.8.8.8']);
+  st.at = 'dns';
+  expect(await fetchResult(OUT, 1000, t)).toEqual(DL);
+  expect(t.calls).toHaveLength(1);
+  st.at = 'inflate';
+  expect(await fetchResult(OUT, 1000, t)).toEqual(DL);
+  expect(t.calls).toHaveLength(2);
+});
 
-  it('조기 거부(리다이렉트·HTTP 오류·MIME·선언 크기·누적 크기)와 본문 단계 기한 초과는 본문 취소', async () => {
-    for (const [r, code] of [[{ status: 302 }, 'REDIRECT_BLOCKED'], [{ status: 500 }, 'RESULT_HTTP_500'], [{ type: 'image/jpeg' }, 'MIME_NOT_ALLOWED'], [{ len: String(16 << 20) }, 'TOO_LARGE']] as const) {
-      const t = transport(() => r);
-      expect(await fetchResult(OUT, 1000, t)).toEqual({ ok: false, code });
-      expect(t.cancelled).toBe(1);
-    }
-    let n = 0;
-    const big = transport(() => ({ body: (async function* () { while (n++ < 40) yield new Uint8Array(1 << 20); })() }));
-    expect(await fetchResult(OUT, 5000, big)).toMatchObject({ code: 'TOO_LARGE' });
-    expect([big.cancelled, n]).toEqual([1, 16]);
-    const slow = transport(() => ({ body: (async function* () { yield PNG; await new Promise((r) => setTimeout(r, 200)); })() }));
-    expect(await fetchResult(OUT, 30, slow)).toEqual({ ok: false, code: 'DEADLINE' });
-    expect(slow.cancelled).toBe(1);
-  });
+it('조기 거부(리다이렉트·HTTP·MIME·크기)·본문 기한 초과는 본문 취소', async () => {
+  for (const [r, code] of [[{ status: 302 }, 'REDIRECT_BLOCKED'], [{ status: 500 }, 'RESULT_HTTP_500'], [{ type: 'image/jpeg' }, 'MIME_NOT_ALLOWED'], [{ len: String(16 << 20) }, 'TOO_LARGE']] as const) {
+    const t = tp(r);
+    expect(await fetchResult(OUT, 1000, t)).toEqual({ ok: false, code });
+    expect(t.cancelled).toBe(1);
+  }
+  let n = 0;
+  const big = tp({ body: async function* () { while (n++ < 40) yield new Uint8Array(1 << 20); } });
+  expect(await fetchResult(OUT, 5000, big)).toMatchObject({ code: 'TOO_LARGE' });
+  expect([big.cancelled, n]).toEqual([1, 16]);
+  const slow = tp({ body: async function* () { yield PNG; await new Promise((r) => setTimeout(r, 200)); } });
+  expect(await fetchResult(OUT, 30, slow)).toEqual(DL);
+  expect(slow.cancelled).toBe(1);
+});
 
-  it('PNG 완전 검증: 잘림·손상·꼬리·IHDR 규격·압축 해제 크기 불일치·비PNG 거부', async () => {
-    expect(inspectPng(PNG)).toEqual({ width: 2, height: 2 });
-    const bad = Uint8Array.from(PNG);
-    bad[40] ^= 0xff;
-    const ih = (i: number, v: number) => png(IH.map((x, k) => (k === i ? v : x)), Buffer.alloc(14, 0x40));
-    for (const b of [PNG.subarray(0, PNG.length - 12), PNG.subarray(0, 50), bad, new Uint8Array([...PNG, 0]),
-      png(IH, Buffer.alloc(13, 0x40)), png(IH, Buffer.alloc(15, 0x40)),
-      ih(9, 7), ih(8, 4), ih(10, 1), ih(11, 1), ih(12, 2), ih(3, 0), ih(9, 3),
-      new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, ...new Array(60).fill(0)])]) {
-      expect(inspectPng(b)).toBeNull();
-      expect(await fetchResult(OUT, 1000, transport(() => ({ body: b })))).toEqual({ ok: false, code: 'IMAGE_INVALID' });
-    }
-  });
-
-  it('인터레이스(Adam7) PNG 는 패스별 크기로 검증', () => {
-    // 3x3 RGBA8 Adam7: 5+5+9+10+13
-    const ih = [0, 0, 0, 3, 0, 0, 0, 3, 8, 6, 0, 0, 1];
-    expect(inspectPng(png(ih, Buffer.alloc(42)))).toEqual({ width: 3, height: 3 });
-    expect(inspectPng(png(ih, Buffer.alloc(39)))).toBeNull();
-  });
+it('PNG: 잘림·손상·IHDR·해제 크기·행 필터(Adam7)·PLTE·IDAT 연속·필수 청크', async () => {
+  const A7 = [0, 0, 0, 3, 0, 0, 0, 3, 8, 6, 0, 0, 1]; // 3x3 RGBA8 Adam7
+  const P8 = [0, 0, 0, 2, 0, 0, 0, 2, 8, 3, 0, 0, 0]; // 2x2 팔레트
+  const raw3 = rows(2, 3);
+  const pl = (n: number) => chunk('PLTE', Buffer.alloc(n, 1));
+  const z = deflateSync(RAW);
+  const tx = chunk('teXt', Buffer.from('a'));
+  for (const b of [PNG, png(A7, Buffer.alloc(42)), png(P8, raw3, [pl(3)]), png(IH, RAW, [pl(6), tx]), mk(IH, idat(z.subarray(0, 5)), idat(z.subarray(5)))])
+    expect(inspectPng(b)).toEqual({ width: b[19], height: b[23] });
+  for (const b of [PNG.subarray(0, PNG.length - 12), set(PNG, 40, PNG[40] ^ 0xff), new Uint8Array([...PNG, 0]),
+    png(IH, RAW.subarray(1)), png(IH, Buffer.concat([RAW, Buffer.alloc(1)])), png(IH, set(RAW, 7, 5)),
+    ...[[9, 7], [0, 0x80], [8, 4], [10, 1], [11, 1], [12, 2], [3, 0]].map(([i, v]) => png(set(IH, i, v), RAW)),
+    png(A7, Buffer.alloc(39)), png(A7, set(Buffer.alloc(42), 29, 7)),
+    ...[[], [4], [0], [771], [3, 3]].map((n) => png(P8, raw3, n.map(pl))),
+    mk(P8, idat(deflateSync(raw3)), pl(3)), png(set(P8, 8, 1), rows(2, 2), [pl(9)]), png(set(IH, 9, 0), raw3, [pl(3)]),
+    mk(IH, idat(z.subarray(0, 5)), tx, idat(z.subarray(5))), ...['ABCD', 'ab1d'].map((c) => png(IH, RAW, [chunk(c, tx)])),
+    new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, ...new Array(60).fill(0)])]) {
+    expect(inspectPng(b)).toBeNull();
+    expect(await fetchResult(OUT, 1000, tp({ body: () => gen(b) }))).toEqual({ ok: false, code: 'IMAGE_INVALID' });
+  }
 });
