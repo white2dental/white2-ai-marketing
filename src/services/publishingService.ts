@@ -2,9 +2,8 @@ import { requireSupabase } from '../lib/supabase';
 import { joinQueue, RECENT_LIMIT, type Item, type PlanRow } from '../lib/publishing/queue';
 import { toDataError } from './errors';
 
-/** 조회 전용(기존 viewer 이상 읽기 RLS, 쓰기·RPC 없음). 관계 임베드 없이 평면 SELECT 만.
- *  역할별 로컬 검증: supabase/tests/publishing_read_test.sql */
-export const QUERIES = [
+/** 조회 전용(기존 viewer 이상 읽기 RLS, 쓰기·RPC 없음). 평면 SELECT 만. 실제 HTTP 역할별 시험: scripts/test-postgrest.sh */
+const QUERIES = [
   ['studio_publish_plans', 'id, content_id, manifest_id, channel, account_ref, scheduled_at, status, created_at'],
   ['contents', 'id, title'],
   ['studio_release_manifests', 'id'],

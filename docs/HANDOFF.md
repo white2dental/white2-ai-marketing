@@ -26,6 +26,9 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · [확장 구조] SNS 발행 관리 /publishing(fc378876, 4차) · failed(관리자 결정 필요)
+- 3차(88점) 반영 시도: SQL CTE 모의 시험(publishing_read_test) 제거, 실제 HTTP 시험 추가 — `scripts/test-postgrest.sh`(PostgREST v12.2.3 고정 sha256, 임의 1회용 접속 암호·JWT 서명값) + `tests/publishing.pgrst.test.ts`(서비스 listPublishQueue 를 owner·editor·viewer·미승인·비활성 JWT 로 호출, 제목·준비·취소·철회·매니페스트 가림→확인 불가, 섞인 동일 시각 205건의 200번째 포함·201번째 제외 단언) + 가상 데이터 `publishing_pgrst_fixture.sql`. 스텁 auth.uid() 를 Supabase 와 같이 `request.jwt.claims` 도 읽도록 보정(test-db 전체 통과). check·build 통과
+- **미검증**: 이 실행 환경의 자동 모드가 PostgREST 내려받기·실행을 차단해 실제 HTTP 시험은 한 번도 실행되지 않음(통과 주장 없음). CI 에도 아직 연결하지 않음. 관리자 허용(이 세션 실행 또는 devloop-ci 단계 추가) 후 재실행 필요
 ### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
 - 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
 - 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)
