@@ -26,9 +26,9 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 2차) · review
-- 신규 `20261218000100_image_price_admin.sql` 만(기존 마이그레이션·설정 무변경, seed 없음). owner helper + invoker wrapper 3개(등록·조회·폐기), 버전 중복·유효 1개·교체 id 지정. 1차(83점) 반영: 등록을 runway gpt_image_2_6_flare 1K high PNG 참조0 출력1 의 2 SKU(1536x1920 8cr=USD 0.08, 1088x1920 5cr=USD 0.05)·공식 가격표 경로 2개로 제한, 구조화 증빙(SKU·크레딧·USD/credit) 정확 일치·감사 기록 대조. ACL 시그니처 명시, helper `imgprice_*`
-- 시험: 빈 SKU 최초 등록 경쟁, 실제 reserve 대 retire 양방향, dblink 1행 단언, 롤백·재적용 후 기존 image_cost_rpc_test 실행. DB 전체·check·build 통과. 운영 미적용, UI 후속. 위험: 가격은 지시 전달값(owner 등록 전 재확인), 가격 변경 시 새 마이그레이션 필요
+### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 3차) · review
+- 신규 `20261218000100_image_price_admin.sql` 만(seed·설정 변경 없음). owner helper+invoker wrapper(등록·조회·폐기), 등록은 공식 가격표 2 SKU(4:5 USD 0.08, 9:16 0.05)·구조화 증빙 정확 일치·교체 id 지정
+- 2차(87점) 반영: diff 축소(SKU 고정 인자 제거), 증빙 4행 전체·NULL 단언, 같은 현재 id 동시 교체 복원, 테이블 타입 의존 제거로 기존 회귀 전부 신규 RPC 설치 상태 실행. DB 전체·check·build 통과, 운영 미적용. 위험: 가격 변경 시 새 마이그레이션, 롤백은 베이스보다 먼저
 
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
