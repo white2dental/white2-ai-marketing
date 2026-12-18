@@ -95,7 +95,7 @@ Character Studio, Video Studio (외부 이미지·영상·음성 플랫폼 연�
 
 ## Phase 5~6 — 발행·광고·인텔리전스
 
-Publishing Center(Instagram → Facebook Pages → Threads 공식 API 순, GBP·YouTube 커뮤니티는 권한 확인 후, 네이버·카카오·TikTok 제외 — 3-A 발행 준비 데이터 사용), Advertising Center
+Publishing Center(Instagram → Facebook Pages → Threads 공식 API 순, GBP·YouTube 커뮤니티는 권한 확인 후, 네이버·카카오·TikTok 제외 — 3-A 발행 준비 데이터 사용), Advertising Center, Intelligence Center (CRM은 비식별 집계만, 별도 개인정보 보안 검토 후)
 
 - [x] `/publishing` 발행 준비 목록(읽기 전용, 필터, 연결 경계 타입) — fc378876
-- [ ] 실제 게시(공식 API·계정 연결·예약) — 미연동, 별도 승인, Intelligence Center (CRM은 비식별 집계만, 별도 개인정보 보안 검토 후)
+- [ ] 실제 게시(공식 API·계정 연결·예약) — 미연동, 별도 승인

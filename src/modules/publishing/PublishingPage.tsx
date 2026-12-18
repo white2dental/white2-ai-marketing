@@ -11,38 +11,30 @@ import { useAsyncData } from '../collaboration/useAsyncData';
 const STATES = Object.keys(Q.QUEUE_STATE_LABELS) as Q.QueueState[];
 
 export function PublishingPage() {
-  const q = useAsyncData(useCallback(() => listPublishQueue(), []));
+  const [limit, setLimit] = useState(Q.PAGE_SIZE);
+  const q = useAsyncData(useCallback(() => listPublishQueue(limit), [limit]));
   const [f, setF] = useState<Q.QueueFilter>({ channel: 'all', state: 'all' });
-  const items = useMemo(() => Q.filterQueue(q.data ?? [], f), [q.data, f]);
-  const n = Q.countByState(q.data ?? []);
+  const all = q.data?.items;
+  const items = useMemo(() => Q.filterQueue(all ?? [], f), [all, f]);
+  const n = Q.countByState(all ?? []);
+  const scope = q.data ? Q.scopeNote(q.data.items.length, q.data.hasMore) : '';
 
   return (
     <div className="page">
       <div className="page-head">
-        <div>
-          <h1>SNS 발행 관리</h1>
-          <p className="muted">승인 매니페스트 기반 발행 준비 데이터(읽기 전용)</p>
-        </div>
+        <h1>SNS 발행 관리</h1>
         <button className="btn" onClick={q.reload} disabled={q.loading}>새로고침</button>
       </div>
       <div className="alert alert-info">
-        SNS 실제 게시·예약 게시는 <b>미연동</b>입니다. 아래는 <b>발행 준비 데이터</b>로, 어떤 항목도 게시되지 않았고 예정 시각에 자동 게시되지 않습니다.
-      </div>
-      <Panel title="채널 연결" subtitle="우선: Instagram → Facebook 페이지 → Threads (공식 API, 별도 승인 후)">
+        승인 매니페스트 기반 발행 준비 데이터(읽기 전용)입니다. 실제 게시·예약 게시는 <b>미연동</b>으로, 어떤 항목도 게시·자동 게시되지 않습니다.
         <div className="row-gap">
-          {Q.CHANNEL_ORDER.map((c) => (
-            <span key={c} className="row-gap">{Q.PUBLISH_CHANNEL_LABELS[c]}{Q.CHANNEL_CONNECTIONS[c] === 'not_connected' && <NotConnectedBadge />}</span>
-          ))}
+          {Q.CHANNEL_ORDER.map((c) => <span key={c}>{Q.PUBLISH_CHANNEL_LABELS[c]} {!Q.CHANNEL_CONNECTED[c] && <NotConnectedBadge />}</span>)}
         </div>
-      </Panel>
-      {q.error && (
-        <div className={`alert ${q.error.kind === 'schema_missing' ? 'alert-warning' : 'alert-error'}`} role="alert">
-          발행 준비 목록을 불러오지 못했습니다: {q.error.message}
-        </div>
-      )}
+      </div>
+      {q.error && <div className="alert alert-error" role="alert">발행 준비 목록을 불러오지 못했습니다: {q.error.message}</div>}
       <Panel
         title="발행 준비 목록"
-        subtitle={`준비 ${n.ready} · 승인 철회 ${n.withdrawn} · 취소 ${n.cancelled}`}
+        subtitle={`${scope} · 준비 ${n.ready} · 확인 불가 ${n.unverified} · 승인 철회 ${n.withdrawn} · 취소 ${n.cancelled}`}
         actions={
           <div className="row-gap">
             <select aria-label="채널 필터" value={f.channel} onChange={(e) => setF({ ...f, channel: e.target.value as Q.QueueFilter['channel'] })}>
@@ -57,8 +49,8 @@ export function PublishingPage() {
         }
       >
         {q.loading && !q.data && <div className="loading">불러오는 중…</div>}
-        {q.data?.length === 0 && <EmptyState title="발행 준비 데이터가 없습니다" />}
-        {!!q.data?.length && !items.length && <EmptyState title="조건에 맞는 항목이 없습니다" />}
+        {all?.length === 0 && <EmptyState title="발행 준비 데이터가 없습니다" />}
+        {!!all?.length && !items.length && <EmptyState title={`조건에 맞는 항목이 없습니다 (${scope})`} />}
         {items.length > 0 && (
           <div className="table-scroll">
             <table className="data-table">
@@ -66,17 +58,20 @@ export function PublishingPage() {
               <tbody>
                 {items.map((i) => (
                   <tr key={i.id}>
-                    <td><Link to={`/content-studio/${i.contentId}`}>{i.contentTitle}</Link>{i.branch && <div className="muted small">{i.branch}</div>}</td>
+                    <td><Link to={`/content-studio/${i.content_id}`}>{i.content?.title ?? '(제목 확인 실패)'}</Link>{i.branch && <div className="muted small">{i.branch}</div>}</td>
                     <td>{Q.PUBLISH_CHANNEL_LABELS[i.channel] ?? i.channel}</td>
-                    <td>{i.account}</td>
-                    <td>{i.scheduledAt ? fmtDateTime(i.scheduledAt) : <span className="muted">미정</span>}</td>
+                    <td>{i.account_ref?.trim() || '계정 미지정'}</td>
+                    <td>{i.scheduled_at ? fmtDateTime(i.scheduled_at) : <span className="muted">미정</span>}</td>
                     <td><Badge tone={Q.QUEUE_STATE_TONES[i.state]}>{Q.QUEUE_STATE_LABELS[i.state]}</Badge></td>
-                    <td className="muted small">{fmtDateTime(i.createdAt)}</td>
+                    <td className="muted small">{fmtDateTime(i.created_at)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+        )}
+        {q.data?.hasMore && (
+          <button className="btn" onClick={() => setLimit(limit + Q.PAGE_SIZE)} disabled={q.loading}>이전 {Q.PAGE_SIZE}건 더 불러오기</button>
         )}
       </Panel>
     </div>
