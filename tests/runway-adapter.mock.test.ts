@@ -28,7 +28,16 @@ describe('Runway 이미지 어댑터(mock 전송)', () => {
     const { url, init } = calls[0];
     expect([url, init.method]).toEqual(['https://api.dev.runwayml.com/v1/text_to_image', 'POST']);
     expect(init.headers).toMatchObject({ authorization: `Bearer ${KEY}`, 'x-runway-version': '2024-11-06' });
-    expect(JSON.parse(String(init.body))).toEqual({ model: 'gpt_image_2_6_flare', promptText: IMG.promptText, ratio: '1536:1920', quality: 'high', outputCount: 1 });
+    expect(JSON.parse(String(init.body))).toEqual({ model: 'gpt_image_2_6_flare', promptText: IMG.promptText, ratio: '1536:1920', quality: 'high', outputCount: 1, outputFormat: 'png' });
+  });
+
+  it('실제 POST 본문 고정: png·high·1장·참조 필드 없음(입력의 추가 필드 무시)', async () => {
+    const calls = fake(json(200, { id: TASK }));
+    const extra = { ...IMG, referenceImages: [{ uri: 'https://example.invalid/a.png' }], outputCount: 2, outputFormat: 'webp', quality: 'auto' };
+    expect(await make().submitImage(extra as typeof IMG)).toMatchObject({ ok: true });
+    const body = JSON.parse(String(calls[0].init.body));
+    expect(Object.keys(body).sort()).toEqual(['model', 'outputCount', 'outputFormat', 'promptText', 'quality', 'ratio']);
+    expect(body).toMatchObject({ outputFormat: 'png', quality: 'high', outputCount: 1 });
   });
 
   it('중복·동시 제출은 1회만 POST', async () => {

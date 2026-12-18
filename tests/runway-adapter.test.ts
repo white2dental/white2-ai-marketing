@@ -25,7 +25,7 @@ describe('Runway 어댑터 — 승인 전 전송 차단', () => {
   it('요청 본문 계약: quality high·outputCount 1 명시, 정확 1K 규격만', () => {
     expect(R.buildImageBody(IMG)).toEqual({
       ok: true,
-      body: { model: 'gpt_image_2_6_flare', promptText: IMG.promptText, ratio: '1536:1920', quality: 'high', outputCount: 1 },
+      body: { model: 'gpt_image_2_6_flare', promptText: IMG.promptText, ratio: '1536:1920', quality: 'high', outputCount: 1, outputFormat: 'png' },
     });
     expect(R.estimateImageCredits('1536:1920')).toEqual({ credits: 8 });
     expect(R.estimateImageCredits('1088:1920')).toEqual({ credits: 5 });
