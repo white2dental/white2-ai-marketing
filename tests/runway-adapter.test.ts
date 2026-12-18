@@ -49,14 +49,14 @@ describe('Runway 어댑터 — 승인 전 전송 차단', () => {
   });
 });
 
-describe('이미지 실행기 — 승인 전 게이트', () => {
-  it('게이트 OFF: start·check 모두 provider·RPC·fetch 0회(어댑터 차단에 의존 안 함)', async () => {
+describe('ImageExecutor gate', () => {
+  it('OFF: start/check 0 calls', async () => {
     const { ImageExecutor } = await import('../netlify/lib/production/imageExecutor');
     const f = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
     vi.stubGlobal('fetch', f[0]);
     const ex = new ImageExecutor({ rpc: { call: f[1] }, provider: { submitImage: f[2], getTask: f[3] } });
-    expect(await ex.start('c', IMG)).toMatchObject({ status: 'blocked', sent: false });
-    expect(await ex.check({ reservationId: 'r1', requestKey: 'k', taskId: TASK, imageCount: 1, maxKrw: 40 })).toMatchObject({ status: 'blocked' });
+    const job = { reservationId: 'r1', requestKey: 'k', taskId: TASK, ratio: '1536:1920', imageCount: 1, maxCents: 1 };
+    expect([await ex.start('c', IMG), await ex.check(job)]).toMatchObject([{ status: 'blocked', sent: false }, { status: 'blocked' }]);
     expect(f.map((x) => x.mock.calls.length)).toEqual([0, 0, 0, 0]);
   });
 });

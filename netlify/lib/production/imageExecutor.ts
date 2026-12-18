@@ -1,92 +1,89 @@
-/**
- * 서버 이미지 실행기(2B): 게이트 → reserve → dispatch(원자적 점유) → 제출 1회 → 상태 1회 → settle.
- * 제출은 이번 dispatch 가 reserved→dispatched 로 바꾼 때만. storable = settle 반환 committed·금액 일치. Storage 는 별도.
- */
+/** Image executor 2B: gate, reserve, dispatch claim, submit once, status, settle */
 import type { Rpc } from '../worker/engine.ts';
-import { RUNWAY_IMAGE_MODEL, RUNWAY_LIVE_ENABLED, IMAGE_QUALITY, IMAGE_OUTPUT_COUNT, buildImageBody, type ImageInput, type RunwayAdapter } from './runway.ts';
+import { RUNWAY_IMAGE_MODEL, RUNWAY_LIVE_ENABLED, IMAGE_QUALITY, IMAGE_OUTPUT_COUNT, IMAGE_RATIO_CREDITS, buildImageBody, type ImageInput, type RunwayAdapter } from './runway.ts';
 
-export const IMAGE_PROVIDER = 'runway';
 export type ImageProvider = Pick<RunwayAdapter, 'submitImage' | 'getTask'>;
 
-interface CostState { reservation_id: string; status: string; max_krw: number | string; actual_krw: number | string | null }
-interface CostResult { ok: boolean; error: string | null; state?: CostState; reused?: boolean; applied?: boolean }
+/**
+ * Pricing contract, checked 2026-12-18: https://docs.dev.runwayml.com/guides/pricing/#gpt-image-26-flare-and-sunburst
+ * cost = outputCount x (per image + refs); 1 credit = USD 0.01; 1K high, 0 refs, 1 output, PNG/JPEG/WebP.
+ * Ledger row (runway, model, size, high) per_image = credits x 0.01 USD, reserved with count 1 -> committed = max_krw.
+ * Anything else (auto, GIF/SVG, refs, multi, other model/options) -> uncertain.
+ */
+export const IMAGE_PRICING = { model: 'gpt_image_2_6_flare', quality: 'high', count: 1, credits: { '1536:1920': 8, '1088:1920': 5 } as Record<string, number> };
+const P = IMAGE_PRICING;
+const priced = (ratio: string, n: number) => RUNWAY_IMAGE_MODEL === P.model && IMAGE_QUALITY === P.quality && IMAGE_OUTPUT_COUNT === P.count
+  && n === P.count && Object.hasOwn(P.credits, ratio) && P.credits[ratio] === IMAGE_RATIO_CREDITS[ratio];
 
-export interface ImageJob { reservationId: string; requestKey: string; taskId: string; imageCount: number; maxKrw: number }
-export type StartResult =
-  | { ok: true; status: 'submitted'; job: ImageJob }
-  | { ok: false; status: 'blocked' | 'invalid' | 'denied' | 'duplicate' | 'rpc_error' | 'released' | 'uncertain' | 'settle_unknown'; sent: boolean; code: string };
-export type CheckResult =
-  | { status: 'pending' | 'check_failed' | 'blocked'; storable: false; code?: string }
-  | { status: 'committed'; storable: true; outputs: string[]; actualKrw: number; firstSettle: boolean }
-  | { status: 'uncertain' | 'settle_mismatch' | 'settle_unknown'; storable: false; code: string };
+interface CostResult { ok: boolean; error: string | null; applied?: boolean; state?: { reservation_id: string; status: string; max_krw: unknown; actual_krw: unknown } }
+export interface ImageJob { reservationId: string; requestKey: string; taskId: string; ratio: string; imageCount: number; maxCents: number }
+type Fail = { ok: false; status: string; sent: boolean; code: string };
+export type StartResult = { ok: true; status: 'submitted'; job: ImageJob } | Fail;
+export type CheckResult = { status: 'committed'; storable: true; outputs: string[]; actualKrw: number; firstSettle: boolean } | { status: string; storable: false; code?: string };
 
-/** 명백 미전송(요청 전 거부)만 release. 그 밖의 제출 실패는 공급사 수신 여부 불명 → uncertain */
+const no = (status: string, code: string, sent = false): Fail => ({ ok: false, status, sent, code });
+// release only when clearly not sent
 const NOT_SENT_CODES = new Set(['INVALID_REQUEST', 'RUNWAY_LIVE_BLOCKED']);
-const cents = (v: unknown) => Math.round(Number(v) * 100);
+/** numeric(14,2) -> integer cents, else null */
+export function cents(v: unknown): number | null {
+  const m = /^(\d{1,12})(?:\.(\d{1,2}))?$/.exec(typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)) ? String(v) : '');
+  return m ? Number(m[1]) * 100 + Number((m[2] ?? '').padEnd(2, '0')) : null;
+}
 
 export class ImageExecutor {
   constructor(private readonly o: { rpc: Rpc; provider: ImageProvider }) {}
 
-  /** RPC 오류 = 처리 여부 불명 → null(호출자 fail-closed) */
   private cost(fn: string, args: Record<string, unknown>): Promise<CostResult | null> {
     return this.o.rpc.call<CostResult>(fn, args, { timeoutMs: 10_000 }).then((r) => (r && typeof r === 'object' ? r : null), () => null);
   }
 
-  private settle(s: CostState, key: string, outcome: string, actual: number | null, code: string | null) {
-    return this.cost('svc_image_settle', { p_id: s.reservation_id, p_key: key, p_outcome: outcome, p_actual: actual, p_code: code });
+  private settle(id: string, key: string, outcome: string, actual: number | null, code: string | null) {
+    return this.cost('svc_image_settle', { p_id: id, p_key: key, p_outcome: outcome, p_actual: actual, p_code: code });
   }
 
-  /** 예약·dispatch·제출. 성공이면 job(호출자가 영속 저장) 반환 */
   async start(contentId: string, input: ImageInput): Promise<StartResult> {
-    if (!RUNWAY_LIVE_ENABLED) return { ok: false, status: 'blocked', sent: false, code: 'RUNWAY_LIVE_BLOCKED' };
+    if (!RUNWAY_LIVE_ENABLED) return no('blocked', 'RUNWAY_LIVE_BLOCKED');
     const built = buildImageBody(input);
-    if (!built.ok) return { ok: false, status: 'invalid', sent: false, code: built.code };
-    const key = input.requestKey;
+    if (!built.ok) return no('invalid', built.code);
+    const n = built.body.outputCount, key = input.requestKey;
+    if (!priced(input.ratio, n)) return no('invalid', 'PRICING_UNPROVEN');
     const res = await this.cost('svc_image_reserve', {
-      p_key: key, p_content: contentId, p_provider: IMAGE_PROVIDER, p_model: RUNWAY_IMAGE_MODEL,
-      p_size: input.ratio.replace(':', 'x'), p_quality: IMAGE_QUALITY, p_count: built.body.outputCount,
+      p_key: key, p_content: contentId, p_provider: 'runway', p_model: RUNWAY_IMAGE_MODEL, p_size: input.ratio.replace(':', 'x'), p_quality: IMAGE_QUALITY, p_count: n,
     });
-    if (!res) return { ok: false, status: 'rpc_error', sent: false, code: 'RESERVE_UNKNOWN' };
-    if (res.error === 'REQUEST_KEY_USED') return { ok: false, status: 'duplicate', sent: false, code: 'REQUEST_KEY_USED' };
-    if (!res.ok || res.state?.status !== 'reserved') return { ok: false, status: 'denied', sent: false, code: res.error ?? 'NOT_RESERVED' };
-
-    const d = await this.cost('svc_image_dispatch', { p_id: res.state.reservation_id, p_key: key });
-    if (!d) return { ok: false, status: 'rpc_error', sent: false, code: 'DISPATCH_UNKNOWN' };
-    if (!d.ok || d.state?.status !== 'dispatched') {
-      return { ok: false, status: d.error === 'NOT_RESERVED' ? 'duplicate' : 'denied', sent: false, code: d.error ?? 'NOT_DISPATCHED' };
-    }
-    const st = d.state;
+    if (!res) return no('rpc_error', 'RESERVE_UNKNOWN');
+    if (res.error === 'REQUEST_KEY_USED') return no('duplicate', 'REQUEST_KEY_USED');
+    if (!res.ok || res.state?.status !== 'reserved') return no('denied', res.error ?? 'NOT_RESERVED');
+    const id = res.state.reservation_id;
+    const d = await this.cost('svc_image_dispatch', { p_id: id, p_key: key });
+    if (!d) return no('rpc_error', 'DISPATCH_UNKNOWN');
+    if (!d.ok || d.state?.status !== 'dispatched') return no(d.error === 'NOT_RESERVED' ? 'duplicate' : 'denied', d.error ?? 'NOT_DISPATCHED');
+    const maxCents = cents(d.state.max_krw);
+    if (d.state.reservation_id !== id || !maxCents) return no('denied', 'DISPATCH_STATE_INVALID'); // DB expiry -> uncertain
     const sub = await this.o.provider.submitImage(input);
-    if (sub.ok) {
-      const job = { reservationId: st.reservation_id, requestKey: key, taskId: sub.taskId, imageCount: built.body.outputCount, maxKrw: Number(st.max_krw) };
-      return { ok: true, status: 'submitted', job };
-    }
-    const notSent = sub.billing === 'not_sent' && NOT_SENT_CODES.has(sub.code);
-    const s = await this.settle(st, key, notSent ? 'released' : 'uncertain', null, notSent ? 'NOT_SENT' : sub.code);
-    const want = notSent ? 'released' : 'uncertain';
-    if (s?.state?.status !== want) return { ok: false, status: 'settle_unknown', sent: !notSent, code: sub.code };
-    return { ok: false, status: want, sent: !notSent, code: sub.code };
+    if (sub.ok) return { ok: true, status: 'submitted', job: { reservationId: id, requestKey: key, taskId: sub.taskId, ratio: input.ratio, imageCount: n, maxCents } };
+    const want = sub.billing === 'not_sent' && NOT_SENT_CODES.has(sub.code) ? 'released' : 'uncertain';
+    const s = await this.settle(id, key, want, null, want === 'released' ? 'NOT_SENT' : sub.code);
+    return no(s?.state?.reservation_id === id && s.state.status === want ? want : 'settle_unknown', sub.code, want === 'uncertain');
   }
 
-  /** 상태 1회 조회 후 정산. 저장 가능(storable)은 settle 실제 반환이 committed·금액 일치일 때만 */
+  /** storable only when settle returns this reservation, committed, exact cents equal */
   async check(job: ImageJob): Promise<CheckResult> {
-    // 실행기 자체 게이트(어댑터 내부 차단에 의존 안 함)
     if (!RUNWAY_LIVE_ENABLED) return { status: 'blocked', storable: false, code: 'RUNWAY_LIVE_BLOCKED' };
     const t = await this.o.provider.getTask(job.taskId);
-    if (!t.ok) return { status: 'check_failed', storable: false, code: t.code }; // 조회 실패 ≠ 결과. 만료 시 DB 가 uncertain 처리
+    if (!t.ok) return { status: 'check_failed', storable: false, code: t.code };
     if (t.state === 'in_progress') return { status: 'pending', storable: false };
-    const st: CostState = { reservation_id: job.reservationId, status: 'dispatched', max_krw: job.maxKrw, actual_krw: null };
-    // 과금 수량 근거: 단가(IMAGE_RATIO_CREDITS)는 outputCount=IMAGE_OUTPUT_COUNT(1) 요청 1건 기준(runway.ts).
-    // https 출력 수 = 요청 장수일 때만 committed. 실패·취소·불명·빈 출력·수량 불일치는 요금 근거 없음 → 0원 정산 금지, uncertain
-    const ok = t.state === 'succeeded' && job.imageCount === IMAGE_OUTPUT_COUNT && t.outputs.length === job.imageCount;
-    const code = ok ? 'SETTLE' : t.state === 'succeeded' ? 'OUTPUT_COUNT_UNPROVEN' : t.state === 'failed' ? `FAILED:${t.failureCode ?? '-'}` : t.state.toUpperCase();
-    const s = await this.settle(st, job.requestKey, ok ? 'committed' : 'uncertain', ok ? job.imageCount : null, ok ? null : code);
-    if (!s?.state) return { status: 'settle_unknown', storable: false, code };
-    const r = s.state; // 실제 반환 상태·금액으로만 판정
-    if (!ok) return r.status === 'uncertain' ? { status: 'uncertain', storable: false, code } : { status: 'settle_mismatch', storable: false, code: `${code}|STATUS_${r.status.toUpperCase()}` };
-    if (r.status !== 'committed' || r.actual_krw === null || cents(r.actual_krw) !== cents(job.maxKrw)) {
-      return { status: 'settle_mismatch', storable: false, code: s.error ?? `STATUS_${r.status.toUpperCase()}` };
-    }
-    return { status: 'committed', storable: true, outputs: t.outputs, actualKrw: cents(r.actual_krw) / 100, firstSettle: s.applied === true };
+    // committed only for contract request + count + format; else uncertain (never 0 KRW)
+    const shape = t.state === 'succeeded' && t.outputs.length === job.imageCount && !t.outputs.some((u) => /\.(gif|svg)$/i.test(u.split(/[?#]/)[0]));
+    const ok = shape && priced(job.ratio, job.imageCount);
+    const code = ok ? 'SETTLE' : shape ? 'PRICING_UNPROVEN' : t.state === 'succeeded' ? 'OUTPUT_UNPROVEN' : t.state === 'failed' ? `FAILED:${t.failureCode ?? '-'}` : t.state.toUpperCase();
+    const s = await this.settle(job.reservationId, job.requestKey, ok ? 'committed' : 'uncertain', ok ? job.imageCount : null, ok ? null : code);
+    const r = s?.state;
+    if (!r) return { status: 'settle_unknown', storable: false, code };
+    const bad = (c: string) => ({ status: 'settle_mismatch', storable: false, code: `${code}|${c}` }) as const;
+    if (r.reservation_id !== job.reservationId) return bad('RESERVATION_MISMATCH');
+    if (!ok) return r.status === 'uncertain' ? { status: 'uncertain', storable: false, code } : bad(`STATUS_${r.status.toUpperCase()}`);
+    const actual = cents(r.actual_krw);
+    if (r.status !== 'committed' || actual === null || actual !== job.maxCents) return bad(`STATUS_${r.status.toUpperCase()}`);
+    return { status: 'committed', storable: true, outputs: t.outputs, actualKrw: actual / 100, firstSettle: s.applied === true };
   }
 }
