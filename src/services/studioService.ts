@@ -128,6 +128,22 @@ export async function verifyAssetOnServer(assetId: string): Promise<{ sha256_sou
   return { sha256_source: body.sha256_source ?? 'unknown' };
 }
 
+export async function fetchPlanLinks(contentId: string) {
+  const sb = requireSupabase();
+  const [p, m] = await Promise.all([
+    sb.from('studio_publish_plans').select('id, manifest_id, snapshot').eq('content_id', contentId),
+    sb.from('studio_release_manifests').select('id, manifest').eq('content_id', contentId),
+  ]);
+  if (!p.data || !m.data) throw new DataError('forbidden', '발행 준비 조회 실패');
+  return Object.fromEntries(p.data.map((r) => [r.id, { ...r, assets: m.data.find((x) => x.id === r.manifest_id)?.manifest?.assets }]));
+}
+
+export async function downloadAsset(path: string) {
+  const { data } = await requireSupabase().storage.from(BUCKET).download(path);
+  if (!data) throw new DataError('forbidden', '파일 조회 실패');
+  return data;
+}
+
 export const addMockBackground = (contentId: string, prompt: string, seed: number) =>
   rpc<{ asset_id: string }>('studio_add_mock_background', { p_content_id: contentId, p_prompt: prompt, p_seed: seed });
 
