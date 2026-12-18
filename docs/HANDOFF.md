@@ -26,10 +26,11 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 3차) · review
-- 신규 `20261218000100_image_price_admin.sql` 만(seed·설정 변경 없음). owner helper+invoker wrapper(등록·조회·폐기), 등록은 공식 가격표 2 SKU(4:5 USD 0.08, 9:16 0.05)·구조화 증빙 정확 일치·교체 id 지정
-- 2차(87점) 반영: diff 축소(SKU 고정 인자 제거), 증빙 4행 전체·NULL 단언, 같은 현재 id 동시 교체 복원, 테이블 타입 의존 제거로 기존 회귀 전부 신규 RPC 설치 상태 실행. DB 전체·check·build 통과, 운영 미적용. 위험: 가격 변경 시 새 마이그레이션, 롤백은 베이스보다 먼저
-
+### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 4차) · review
+- 3차 반영: diff 축소, base 롤백 별도 DB, admin·editor 폐기 거부, 감사 정리 한정. 운영 미적용
+### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
+- 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
+- 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 
