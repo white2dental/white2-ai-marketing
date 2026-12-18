@@ -8,13 +8,12 @@ import { downloadAsset, fetchPlanLinks, getStudio } from '../../services/studioS
 export function PostPackagePanel({ d }: { d: StudioDetail }) {
   const [st, setSt] = useState<{ d?: StudioDetail; x?: ReturnType<typeof derive>; built?: Blob | Error }>({});
   const seq = useRef(0);
-  // 열기·다시 확인·ZIP 마다 즉시 해제 → 서버 상세(승인·판정·현 버전)·스냅샷 재조회·원본 재검증, 최신 실행·마운트 중만 적용
   const run = useCallback(async (zip?: boolean) => {
     const n = ++seq.current, live = () => n === seq.current, id = d.content.id;
-    const check = () => Promise.all([getStudio(id), fetchPlanLinks(id)]).then(([s, l]) => derive(s, l, d.content.current_version_id), () => derive(d, null));
+    const check = () => fetchPlanLinks(id).then(async (l) => derive(await getStudio(id), l, d.content.current_version_id)).catch(() => derive(d, null));
     const x = await check();
     const built = !live() || x.reasons.length ? undefined : await packageZip(x, downloadAsset).catch((e: Error) => e);
-    const y = zip && built instanceof Blob && live() ? await check() : x; // 다운로드 직전 같은 상태인지 재확인
+    const y = zip && built instanceof Blob && live() ? await check() : x;
     if (!live()) return;
     const ok = y.key === x.key && !y.reasons.length;
     setSt({ d, x: ok || y.reasons.length ? y : { ...y, reasons: ['확인 중 상태 변경'] }, built: ok ? built : undefined });

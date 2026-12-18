@@ -140,7 +140,7 @@ export async function fetchPlanLinks(contentId: string) {
 
 export async function downloadAsset(path: string) {
   const { data } = await requireSupabase().storage.from(BUCKET).download(path);
-  if (!data) throw new DataError('forbidden', '파일을 불러올 수 없습니다.');
+  if (!data) throw new DataError('forbidden', '파일 조회 실패');
   return data;
 }
 

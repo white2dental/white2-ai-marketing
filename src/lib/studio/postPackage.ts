@@ -1,4 +1,3 @@
-/** 게시용 패키지: 실패 시 닫힘 */
 import { rasterize, safeName, sha256Hex } from './export';
 import { renderPage } from './render';
 import type { PublishPlan, StudioDetail } from './types';
@@ -25,7 +24,6 @@ export function derive(d: StudioDetail, links: Record<string, PlanLink> | null |
   return { key: JSON.stringify([vid, m, plan, link]), cur, link, p, order, base, reasons, text, files: [...order.map((x, k) => `${base}_${String(k + 1).padStart(2, '0')}_p${x + 1}.png`), `${base}_post.txt`] };
 }
 
-/** 새로 받은 원본을 승인 매니페스트 SHA-256 과 대조, 그 바이트로만 PNG(원본을 빼면 달라야 함) → ZIP */
 export async function packageZip(x: ReturnType<typeof derive>, get: (path: string) => Promise<Blob>) {
   const doc = x.cur!.body, urls: Record<string, string> = {};
   for (const id of new Set([...doc.pages.flatMap((p) => [p.background?.asset_id, p.photo?.asset_id]), doc.brand.logo_asset_id])) {
@@ -47,15 +45,11 @@ export async function packageZip(x: ReturnType<typeof derive>, get: (path: strin
   }
   const { p: q, files } = x, enc = new TextEncoder();
   out.push(enc.encode([`[최종본] 승인된 현 버전 · ${q!.channel} · 계정 ${q!.account_ref ?? '-'} · 예정 ${q!.scheduled_at ?? '-'}`, ...files.slice(0, -1).map((f, i) => `${i + 1}. ${f}`), '', x.text].join('\n')));
-  const h = (...f: number[]) => { // 16비트 LE 필드열(32비트 값은 w 로 분할)
-    const v = new DataView(new ArrayBuffer(f.length * 2));
-    f.forEach((x, i) => v.setUint16(i * 2, x, true));
-    return new Uint8Array(v.buffer);
-  }, w = (x: number) => [x & 0xffff, x >>> 16];
+  const h = (...f: number[]) => new Uint8Array(f.flatMap((x) => [x & 255, x >> 8])), w = (x: number) => [x & 0xffff, x >>> 16];
   const T = Array.from({ length: 256 }, (_, n) => [...Array(8)].reduce((c) => (c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1), n) >>> 0);
   const loc: Uint8Array[] = [], dir: Uint8Array[] = [];
   let off = 0;
-  out.forEach((data, i) => { // 무압축·UTF-8 이름
+  out.forEach((data, i) => {
     const n = enc.encode(files[i]), c = [20, 0x800, 0, 0, 0x21, ...w(~data.reduce((c, b) => T[(c ^ b) & 255] ^ (c >>> 8), ~0) >>> 0), ...w(data.length), ...w(data.length), n.length, 0];
     loc.push(h(0x4b50, 0x403, ...c), n, data);
     dir.push(h(0x4b50, 0x201, 20, ...c, 0, 0, 0, 0, 0, ...w(off)), n);
