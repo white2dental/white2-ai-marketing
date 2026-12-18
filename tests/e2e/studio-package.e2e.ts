@@ -80,26 +80,43 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
   }, b.toString('base64'));
   expect([await green(p2), await green(p1)]).toEqual([false, true]); // p1 배경만 녹색 원본
   // 오래된 응답 역전: 이전 요청(정상)을 붙잡고 새 요청(변조)을 먼저 응답, 타이머 경합 없음
-  let got = () => {}, release = () => {};
-  const gotP = new Promise<void>((r) => (got = r)), hold = new Promise<void>((r) => (release = r));
-  plans = async (s) => (s.includes(V1) ? ((plans = async (x) => x.replaceAll(V1, 'old')), got(), await hold) : 0, s);
+  const hold = (f = (s: string) => s) => { // 다음 발행 준비 응답 보류(이후 f) → [도착, 해제 후 늦은 처리 대기]
+    let go = () => {}, seen = () => {};
+    const g = new Promise<void>((r) => (go = r)), at = new Promise<void>((r) => (seen = r));
+    plans = async (s) => (s.includes(V1) ? ((plans = async (x) => f(x)), seen(), await g) : 0, s);
+    return [at, async () => { const r = po.waitForResponse((r: any) => r.url().includes('_plans')); go(); await r; await po.waitForTimeout(300); plans = async (s) => s; }] as const;
+  };
+  let [at, late] = hold((x) => x.replaceAll(V1, 'old'));
   await again.click();
   await see('검증 중');
-  await gotP;
+  await at;
   await again.click();
   await see('현 승인본이 아닌 발행 준비');
-  release();
-  await po.waitForResponse((r: any) => r.url().includes('_plans'));
-  await po.waitForTimeout(300); // 늦은 응답 처리 후에도 유지
+  await late();
   expect(await st.textContent()).toContain('현 승인본이 아닌 발행 준비');
-  plans = async (s) => s;
   await again.click();
   await see('최종본 · 승인된 v1');
   // 열어 둔 화면에서 같은 경로의 다른 정상 PNG → ZIP 직전 재검증으로 차단
-  const key = [...store.keys()][0];
+  const key = [...store.keys()][0], orig = store.get(key)!;
   store.set(key, png('ElEQVR4nGPYzcAAAAI1ALxJOPP+'));
   await zip.click();
   await see('PNG 검증 실패: 원본이 승인본과 다름(SHA-256 불일치)');
   expect(await zip.isDisabled()).toBe(true);
+  store.set(key, orig);
+  await again.click();
+  await see('최종본 · 승인된 v1');
+  let n = 0;
+  po.on('download', () => n++);
+  [at, late] = hold(); // 화면 이탈: ZIP 확인 중 탭 이동 → 늦은 응답이 다운로드하지 않음
+  await zip.click();
+  await at;
+  await po.getByRole('tab', { name: '이력' }).click();
+  await late();
+  await po.getByRole('tab', { name: '검수·승인' }).click();
+  await see('최종본 · 승인된 v1');
+  q(O, `select public.studio_withdraw('${cid}', '철회'); select 1;`); // 열어 둔 화면, 다른 세션에서 승인 철회
+  await zip.click();
+  await see('승인·발행 판정 미통과');
+  expect([n, await zip.isDisabled()]).toEqual([0, true]);
   await Promise.all([br.close(), vite.close()]);
 });
