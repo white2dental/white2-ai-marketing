@@ -26,10 +26,10 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-18 · Claude · SNS 발행 관리 실데이터 큐(fc378876, 2차) · review
-- `/publishing`(partial): 기존 RLS 조회 전용, 준비(미게시)·승인 확인 불가·승인 철회·취소, 필터, 미연동 표시, 어댑터 타입만. 마이그레이션·Studio 무변경
-- 2차(84점) 반영: 매니페스트 null·철회 키 누락=확인 불가(철회>취소>준비), 로컬 DB `publishing_read_test.sql`(서비스 조인을 viewer·editor·owner·미승인·비활성으로 실행, 상태 기준값 일치·직접 쓰기 거부), 200건 단위 더 불러오기+"최근 N건 기준" 표시
-- 위험: PostgREST 임베드는 SQL 등가 조인으로 검증(실 PostgREST 미실행), 상태 필터는 불러온 범위 내
+### 2026-12-18 · Claude · SNS 발행 관리 큐(fc378876, 3차) · review
+- `/publishing`(partial): 기존 RLS 조회 전용, 준비·확인 불가·철회·취소(모두 미게시), 채널·상태 필터, 미연동, 어댑터 타입만. 마이그레이션·Studio 무변경
+- 3차: 더 불러오기·집계 제거 → 최근 200건 고정·범위 명시. 임베드 대신 평면 SELECT 4개, 같은 SELECT 를 로컬 DB 에서 5개 역할로 실행. 1,000/200/0건·동일 시각 회귀
+- 위험: 실 PostgREST 바이너리는 실행 환경 정책으로 다운로드 차단 — 미실행
 
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용

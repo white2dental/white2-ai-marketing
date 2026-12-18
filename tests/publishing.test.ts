@@ -1,62 +1,65 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import * as Q from '../src/lib/publishing/queue';
 import { MODULES } from '../src/modules/registry';
-import { PUBLISH_PLAN_SELECT } from '../src/services/publishingService';
+import { listPublishQueue, QUERIES } from '../src/services/publishingService';
 
 const read = (p: string) => readFileSync(p, 'utf8');
-// 가상 시험 데이터
-const row = (p: Partial<Q.PublishPlanRow>): Q.PublishPlanRow => ({
-  id: 'p', content_id: 'c', channel: 'instagram_feed', account_ref: '시험 계정', branch: null, scheduled_at: null,
-  status: 'draft', created_at: '2026-12-01T00:00:00Z', content: { title: '시험' }, manifest: { revocation: null }, ...p,
-});
-const rev = { revoked_at: '2026-12-02T00:00:00Z' };
-const st = (p: Partial<Q.PublishPlanRow>) => Q.queueState(row(p));
+const plan = (p: Partial<Q.PlanRow> = {}): Q.PlanRow => ({ id: 'p', content_id: 'c', manifest_id: 'm', channel: 'threads',
+  account_ref: null, scheduled_at: null, status: 'draft', created_at: '2026-12-01T00:00:00Z', ...p }); // 가상 값
+const C = [{ id: 'c', title: '시험' }];
 
-describe('발행 준비 상태 — 게시됨과 혼동 금지', () => {
-  it('철회 > 취소 > 준비, 객체·배열 임베드', () => {
-    expect([st({}), st({ manifest: { revocation: [] } }), st({ status: 'cancelled' })]).toEqual(['ready', 'ready', 'cancelled']);
-    expect([st({ manifest: { revocation: rev } }), st({ manifest: { revocation: [rev] } }),
-      st({ status: 'cancelled', manifest: { revocation: rev } })]).toEqual(['withdrawn', 'withdrawn', 'withdrawn']);
-  });
-  it('매니페스트 null·revocation 누락은 준비가 아닌 확인 불가', () => {
-    expect([st({ manifest: null }), st({ manifest: {} }), st({ status: 'cancelled', manifest: null })])
-      .toEqual(['unverified', 'unverified', 'cancelled']);
-  });
-  it('라벨에 게시 완료 표현 없음, 범위 문구', () => {
-    for (const l of Object.values(Q.QUEUE_STATE_LABELS)) expect(l).toMatch(/미게시/);
-    expect(Q.scopeNote(200, true)).toMatch(/^최근 200건 기준.*미포함/);
-    expect(Q.scopeNote(3, false)).toBe('전체 3건');
-  });
-});
+/** supabase-js 체인 흉내: 호출 기록, limit·in 적용, 오류 주입. 계획은 모두 같은 작성 시각 */
+function fakeDb(n: number, error?: object) {
+  const data: Record<string, object[]> = { studio_publish_plans: Array.from({ length: n }, (_, i) => plan({ id: `p${i}` })),
+    contents: C, studio_release_manifests: [{ id: 'm' }], studio_release_revocations: [] };
+  const calls: string[] = [];
+  const from = (t: string) => {
+    let rows = data[t];
+    const log = [t];
+    const b = {
+      select: (c: string) => (log.push(c), b),
+      order: (c: string, o: object) => (log.push(c + JSON.stringify(o)), b),
+      limit: (k: number) => (log.push(`limit ${k}`), (rows = rows.slice(0, k)), b),
+      in: (c: string, ids: string[]) => (log.push(`in ${c}`), (rows = rows.filter((r) => ids.includes((r as never)[c]))), b),
+      then: (ok: (v: unknown) => unknown) => (calls.push(log.join('|')), Promise.resolve({ data: error ? null : rows, error }).then(ok)),
+    };
+    return b;
+  };
+  return { db: { from } as never, calls };
+}
 
-describe('필터·정렬·집계', () => {
-  const items = [
-    row({ id: 'a', channel: 'threads', scheduled_at: '2026-12-20T00:00:00Z' }),
-    row({ id: 'b', channel: 'youtube_community' }),
-    row({ id: 'c', scheduled_at: '2026-12-19T00:00:00Z' }),
-    row({ id: 'd', status: 'cancelled' }),
-    row({ id: 'e', channel: 'facebook_page', manifest: { revocation: rev } }),
-    row({ id: 'f', channel: 'threads', manifest: null }),
-  ].map(Q.toQueueItem);
-  const ids = (channel: Q.QueueFilter['channel'], state: Q.QueueFilter['state']) =>
-    Q.filterQueue(items, { channel, state }).map((i) => i.id);
-  it('우선 채널 → 예정 빠른 순, 조건부 채널은 뒤', () => expect(ids('all', 'all')).toEqual(['c', 'a', 'd', 'e', 'f', 'b']));
-  it('채널·상태 필터와 집계', () => {
-    expect([ids('instagram_feed', 'cancelled'), ids('all', 'withdrawn'), ids('all', 'unverified')]).toEqual([['d'], ['e'], ['f']]);
-    expect(Q.countByState(items)).toEqual({ ready: 3, unverified: 1, withdrawn: 1, cancelled: 1 });
-  });
+it('1,000건·동일 시각: 최근 200건 + 더 오래된 항목 표시, id 보조 정렬, 평면 SELECT 4개', async () => {
+  const { db, calls } = fakeDb(1000);
+  const r = await listPublishQueue(db);
+  expect([r.items.length, r.older, r.items[0].state, r.items[0].title]).toEqual([200, true, 'ready', '시험']);
+  expect(calls).toEqual([`studio_publish_plans|${QUERIES[0][1]}|created_at{"ascending":false}|id{"ascending":false}|limit 201`,
+    ...QUERIES.slice(1).map(([t, c]) => `${t}|${c}|in ${t.endsWith('revocations') ? 'manifest_id' : 'id'}`)]);
+  expect(Q.scopeNote(200, true)).toBe('최근 200건 범위 기준(200건) — 더 오래된 항목은 목록·필터에 미포함');
+  expect((await listPublishQueue(fakeDb(200).db)).older).toBe(false);
+  const e = fakeDb(0);
+  expect([(await listPublishQueue(e.db)).items, e.calls.length]).toEqual([[], 1]);
+  await expect(listPublishQueue(fakeDb(1, { code: '42501' }).db)).rejects.toMatchObject({ kind: 'forbidden' });
 });
 
-describe('미연동·읽기 전용·역할별 조회', () => {
-  it('모든 채널 미연동, 서비스는 조회만, 게시 버튼·Studio 코드 의존 없음', () => {
-    expect(Object.values(Q.CHANNEL_CONNECTED).every((c) => c === false)).toBe(true);
-    expect(read('src/services/publishingService.ts')).not.toMatch(/\.(insert|update|upsert|delete|rpc)\(|fetch\(/);
-    expect(read('src/modules/publishing/PublishingPage.tsx')).not.toMatch(/게시하기|지금 발행|modules\/studio|studioService/);
-  });
-  it('역할별 조회는 로컬 DB 시험(같은 조인)으로 검증, 레지스트리 partial', () => {
-    expect(read('supabase/tests/publishing_read_test.sql')).toContain(`-- PUBLISH_PLAN_SELECT: ${PUBLISH_PLAN_SELECT}\n`);
-    expect(read('scripts/test-db.sh')).toMatch(/studio_test publishing_read_test/);
-    expect(MODULES.find((x) => x.id === 'publishing')?.status).toBe('partial');
-  });
+it('상태: 철회 > 취소 > 확인 불가 > 준비(게시됨 없음), 필터', () => {
+  const st = (p: Partial<Q.PlanRow>, m = [{ id: 'm' }], r: { manifest_id: string }[] = []) => Q.joinQueue([plan(p)], C, m, r)[0].state;
+  const rev = [{ manifest_id: 'm' }];
+  expect([st({}), st({ status: 'cancelled' }), st({}, []), st({ status: 'cancelled' }, []), st({}, undefined, rev),
+    st({ status: 'cancelled' }, [], rev)]).toEqual(['ready', 'cancelled', 'unverified', 'cancelled', 'withdrawn', 'withdrawn']);
+  expect(Q.joinQueue([plan({ content_id: 'x' })], C, [], [])[0].title).toBeNull();
+  for (const l of Object.values(Q.STATE_LABELS)) expect(l).toMatch(/미게시/);
+  const items = Q.joinQueue([plan(), plan({ manifest_id: 'h' }), plan({ status: 'cancelled', channel: 'facebook_page' })], C, [{ id: 'm' }], []);
+  const f = (ch: string, s: string) => Q.filterQueue(items, ch, s).length;
+  expect([f('', ''), f('threads', ''), f('', 'unverified'), f('facebook_page', 'ready'), f('facebook_page', 'cancelled')]).toEqual([3, 2, 1, 0, 1]);
+});
+
+it('미연동·조회 전용, 서비스 SELECT = 로컬 DB 역할별 시험 SELECT, partial', () => {
+  expect(Q.ADAPTERS).toEqual({});
+  expect(read('src/services/publishingService.ts')).not.toMatch(/\.(insert|update|upsert|delete|rpc)\(|fetch\(/);
+  expect(read('src/modules/publishing/PublishingPage.tsx')).not.toMatch(/게시하기|지금 발행|더 불러오기|modules\/studio|studioService/);
+  const sql = read('supabase/tests/publishing_read_test.sql');
+  for (const [t, cols] of QUERIES) expect(sql).toContain(`select ${cols} from public.${t}`);
+  expect(read('scripts/test-db.sh')).toMatch(/studio_test publishing_read_test/);
+  expect(MODULES.find((x) => x.id === 'publishing')?.status).toBe('partial');
 });
