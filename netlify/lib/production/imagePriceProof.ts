@@ -39,8 +39,8 @@ export function verifyPriceProof(res: unknown, e: ProofExpect): ProofResult {
   if (!p || !pr || !snap) return no('PROOF_SHAPE');
   if (p.reservation_id !== e.reservationId) return no('RESERVATION_MISMATCH');
   if (p.content_id !== e.contentId) return no('CONTENT_MISMATCH');
-  const status = String(p.status);
-  if (!e.states.includes(status)) return no('STATUS_NOT_ALLOWED');
+  const status = p.status; // 변환 없이 문자열 정확 일치(배열 ['reserved'] 등 거부)
+  if (typeof status !== 'string' || !e.states.includes(status)) return no('STATUS_NOT_ALLOWED');
   if (p.image_count !== 1) return no('IMAGE_COUNT');
   if (!Object.hasOwn(IMAGE_RATIO_CREDITS, e.ratio)) return no('RATIO_UNSUPPORTED');
   if (pr.provider !== 'runway' || pr.model_code !== RUNWAY_IMAGE_MODEL || pr.size !== e.ratio.replace(':', 'x')

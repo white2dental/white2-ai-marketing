@@ -26,6 +26,8 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · 이미지 2B 축소(a886e18f, 6번째 시도) · review
+- 5차(89점) 차단 1건만 수정: 증빙 상태를 `String()` 변환 없이 `typeof === 'string'` 후 허용 상태 정확 비교. 다른 증빙이 모두 유효한 `['reserved']`·`['committed']`(및 toString 객체·null) → `STATUS_NOT_ALLOWED` 회귀. 기존 단가·FX·원장·PNG 고정 시험 유지, 실행기 36a6b30 보존. check·build 통과, DB 변경 없음. 남은 위험: 실행기 연결은 후속 PR 전 실사용 불가, 게이트 OFF·운영 미적용
 ### 2026-12-18 · Claude · 이미지 2B 축소(a886e18f, 5번째 시도) · review
 - 18시 지시로 축소: `imagePriceProof.ts`(증빙 RPC 계약+순수 검증: ID·content·상태·1장·조건·공식 단가·FX 금액·정산 일치) + 어댑터 POST png·high·1장·참조 없음 고정 시험. 실행기 start/check·경합 시험은 커밋 36a6b30 에 보존(후속 독립 PR에서 재사용·재검증, 그 전 실사용 금지). 게이트 OFF·운영 미적용
 ### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review

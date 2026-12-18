@@ -38,6 +38,10 @@ describe('예약 단가 증빙 검증', () => {
     expect(code(proof({ reservation_id: '33333333-3333-4333-8333-333333333333' }))).toBe('RESERVATION_MISMATCH');
     expect(code(proof({ content_id: ID }))).toBe('CONTENT_MISMATCH');
     expect(code(proof({ status: 'dispatched' }))).toBe('STATUS_NOT_ALLOWED');
+    expect(code(proof({ status: ['reserved'] }))).toBe('STATUS_NOT_ALLOWED');
+    for (const status of [['committed'], { toString: () => 'committed' }, null]) {
+      expect(code(proof({ status, actual_krw: '117.00', actual_images: 1 }), { ...E, states: ['committed'] })).toBe('STATUS_NOT_ALLOWED');
+    }
     expect(code(proof({ image_count: 2, max_krw: 233 }))).toBe('IMAGE_COUNT');
     expect(code(proof(), { ...E, ratio: '9:16' })).toBe('RATIO_UNSUPPORTED');
   });
