@@ -35,12 +35,12 @@ export function estimateImageCredits(ratio: string): { credits: number } | null 
   return Object.hasOwn(IMAGE_RATIO_CREDITS, ratio) ? { credits: IMAGE_RATIO_CREDITS[ratio] } : null;
 }
 
-export type ImageBody = { model: string; promptText: string; ratio: string; quality: typeof IMAGE_QUALITY; outputCount: number };
+export type ImageBody = { model: string; promptText: string; ratio: string; quality: typeof IMAGE_QUALITY; outputCount: number; outputFormat: 'png' };
 export function buildImageBody(input: ImageInput): { ok: true; body: ImageBody } | RunwayFailure {
   const p = input.promptText;
   if (typeof p !== 'string' || !p.trim() || p.length > 1000) return fail('INVALID_REQUEST', 'not_sent', '프롬프트는 1~1000자');
   if (!Object.hasOwn(IMAGE_RATIO_CREDITS, input.ratio)) return fail('INVALID_REQUEST', 'not_sent', `허용 비율 아님: ${String(input.ratio)}`);
-  return { ok: true, body: { model: RUNWAY_IMAGE_MODEL, promptText: p, ratio: input.ratio, quality: IMAGE_QUALITY, outputCount: IMAGE_OUTPUT_COUNT } };
+  return { ok: true, body: { model: RUNWAY_IMAGE_MODEL, promptText: p, ratio: input.ratio, quality: IMAGE_QUALITY, outputCount: IMAGE_OUTPUT_COUNT, outputFormat: 'png' } };
 }
 
 /** 중복 제출 원장. acquire 는 비었을 때만 잡고 true(원자적). 운영 전 DB 원장으로 대체 */

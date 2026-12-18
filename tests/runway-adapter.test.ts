@@ -25,7 +25,7 @@ describe('Runway 어댑터 — 승인 전 전송 차단', () => {
   it('요청 본문 계약: quality high·outputCount 1 명시, 정확 1K 규격만', () => {
     expect(R.buildImageBody(IMG)).toEqual({
       ok: true,
-      body: { model: 'gpt_image_2_6_flare', promptText: IMG.promptText, ratio: '1536:1920', quality: 'high', outputCount: 1 },
+      body: { model: 'gpt_image_2_6_flare', promptText: IMG.promptText, ratio: '1536:1920', quality: 'high', outputCount: 1, outputFormat: 'png' },
     });
     expect(R.estimateImageCredits('1536:1920')).toEqual({ credits: 8 });
     expect(R.estimateImageCredits('1088:1920')).toEqual({ credits: 5 });
@@ -52,11 +52,10 @@ describe('Runway 어댑터 — 승인 전 전송 차단', () => {
 describe('ImageExecutor gate', () => {
   it('OFF: start/check 0 calls', async () => {
     const { ImageExecutor } = await import('../netlify/lib/production/imageExecutor');
-    const f = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
-    vi.stubGlobal('fetch', f[0]);
-    const ex = new ImageExecutor({ rpc: { call: f[1] }, provider: { submitImage: f[2], getTask: f[3] } });
-    const job = { reservationId: 'r1', requestKey: 'k', taskId: TASK, ratio: '1536:1920', imageCount: 1, maxCents: 1 };
-    expect([await ex.start('c', IMG), await ex.check(job)]).toMatchObject([{ status: 'blocked', sent: false }, { status: 'blocked' }]);
-    expect(f.map((x) => x.mock.calls.length)).toEqual([0, 0, 0, 0]);
+    const f = vi.fn();
+    vi.stubGlobal('fetch', f);
+    const ex = new ImageExecutor({ rpc: { call: f }, provider: { submitImage: f, getTask: f } });
+    expect([await ex.start('c', IMG), await ex.check({ taskId: TASK } as never)]).toMatchObject([{ status: 'blocked', sent: false }, { status: 'blocked' }]);
+    expect(f).not.toHaveBeenCalled();
   });
 });

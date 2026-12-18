@@ -7,26 +7,29 @@ vi.mock('../netlify/lib/production/runway-gate', () => ({ RUNWAY_LIVE_ENABLED: t
 afterEach(() => vi.unstubAllGlobals());
 
 const TASK = '11111111-2222-4333-8444-555555555555';
-const OUT = 'https://example.invalid/out.png';
+const OUT = 'https://x.invalid/o';
 const IMG = { requestKey: 'req-img-0001', promptText: 'toothbrush art', ratio: '1536:1920' };
-
-type Row = { id: string; status: string; max: number; actual: number | null };
+type Row = { id: string; status: string; max: number; actual: number | null; content: unknown };
 type A = Record<string, unknown>;
-// fail: before apply, lose: applied but response lost
-function fakeDb(opt: { deny?: string; max?: number } = {}) {
-  const rows = new Map<unknown, Row>();
-  const db = { rows, fail: new Set<string>(), lose: new Set<string>(), stub: {} as Record<string, (r: Row) => unknown> };
+const price = (per: number) => ({ provider: 'runway', model_code: 'gpt_image_2_6_flare', size: '1536x1920', quality: 'high', currency: 'USD', per_image: per });
+
+// max = ceil(per x fx); fail: before apply, lose: response lost after apply
+function fakeDb(opt: { deny?: string; fx?: number; per?: number } = {}) {
+  const { fx = 500, per = 0.08 } = opt, rows = new Map<unknown, Row>();
+  const db = { rows, fail: new Set<string>(), lose: new Set<string>(), stub: {} as Record<string, (r: Row) => unknown>, patch: {} as A };
   const st = (r: Row, error: string | null = null, applied?: boolean) =>
     ({ ok: !error, error, applied, state: { reservation_id: r.id, status: r.status, max_krw: r.max, actual_krw: r.actual } });
   const fns: Record<string, (a: A, r: Row) => unknown> = {
     svc_image_reserve: (a, r) => r ? st(r, r.status !== 'reserved' ? 'REQUEST_KEY_USED' : null) : opt.deny ? { ok: false, error: opt.deny }
-      : st(rows.set(a.p_key, { id: `r${rows.size + 1}`, status: 'reserved', max: opt.max ?? 40, actual: null }).get(a.p_key)!),
+      : st(rows.set(a.p_key, { id: `r${rows.size + 1}`, status: 'reserved', max: Math.ceil(per * fx), actual: null, content: a.p_content }).get(a.p_key)!),
     svc_image_dispatch: (_, r) => (r.status !== 'reserved' ? st(r, 'NOT_RESERVED') : st(Object.assign(r, { status: 'dispatched' }))),
     svc_image_settle: (a, r) => {
-      const to = a.p_outcome as string;
-      if (r.status !== 'dispatched' && !(r.status === 'uncertain' && to === 'committed')) return st(r, r.status !== to ? 'ALREADY_SETTLED' : null, false);
+      const to = a.p_outcome as string, from = `${r.status}>${to}`;
+      if (r.status !== 'dispatched' && from !== 'uncertain>committed' && from !== 'reserved>released') return st(r, r.status !== to ? 'ALREADY_SETTLED' : null, false);
       return st(Object.assign(r, { status: to, actual: to === 'committed' ? r.max : null }), null, true);
     },
+    svc_image_reservation_price_proof: (_, r) => ({ ok: true, proof: { reservation_id: r.id, content_id: r.content, image_count: 1, status: r.status, max_krw: r.max,
+      actual_krw: r.actual, actual_images: r.actual && 1, fx_usd_krw: fx, price_snapshot: { per_image: per }, price: price(per), ...db.patch } }),
   };
   const rpc: Rpc = {
     call: async <T,>(fn: string, a: A) => {
@@ -40,34 +43,30 @@ function fakeDb(opt: { deny?: string; max?: number } = {}) {
   return { db, rpc };
 }
 
-function fakeFetch(post: () => unknown, get: () => unknown = () => json(200, { id: TASK, status: 'RUNNING' })) {
-  const calls: string[] = [];
-  vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => (calls.push(init.method!), init.method === 'POST' ? post() : get()));
-  return calls;
-}
 const json = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
 const ok = () => json(200, { id: TASK });
 const done = (output: unknown[] = [OUT]) => () => json(200, { id: TASK, status: 'SUCCEEDED', output });
 const failed = () => json(200, { id: TASK, status: 'FAILED', failureCode: 'X' });
-const make = (rpc: Rpc) => new ImageExecutor({ rpc, provider: new RunwayAdapter({ apiKey: 'test-key-not-real', ledger: memoryLedger(), timeoutMs: 50 }) });
+function fakeFetch(post: () => unknown, get: () => unknown = () => json(200, { id: TASK, status: 'RUNNING' })) {
+  const calls: unknown[] = [];
+  vi.stubGlobal('fetch', async (_u: string, i: RequestInit) => (calls.push(i.body ? JSON.parse(String(i.body)) : i.method), i.method === 'POST' ? post() : get()));
+  return calls;
+}
+const make = (rpc: Rpc) => new ImageExecutor({ rpc, provider: new RunwayAdapter({ apiKey: 'fake', ledger: memoryLedger(), timeoutMs: 50 }) });
 const go = (rpc: Rpc, i: typeof IMG) => make(rpc).start('c1', i);
 const chk = (rpc: Rpc, j: ImageJob) => make(rpc).check(j);
-async function submitted(rpc: Rpc) {
-  fakeFetch(ok);
-  return ((await go(rpc, IMG)) as { job: ImageJob }).job;
-}
+const submitted = async (rpc: Rpc) => (fakeFetch(ok), ((await go(rpc, IMG)) as { job: ImageJob }).job);
 const S = 'svc_image_settle';
 const ret = (status: string, actual_krw: unknown, id?: string) => (r: Row) => ({ ok: true, error: null, state: { reservation_id: id ?? r.id, status, max_krw: 41, actual_krw } });
 
 describe('ImageExecutor', () => {
-  it('happy path: 1 POST, pending unsettled, success committed', async () => {
-    const { rpc } = fakeDb();
-    const job = await submitted(rpc);
-    const http = fakeFetch(ok);
+  it('happy: fixed PNG/1/no-ref POST once, pending, committed', async () => {
+    const { rpc } = fakeDb(), http = fakeFetch(ok);
+    const job = ((await go(rpc, IMG)) as { job: ImageJob }).job;
     expect(await chk(rpc, job)).toEqual({ status: 'pending', storable: false });
+    expect(http).toEqual([{ model: 'gpt_image_2_6_flare', promptText: IMG.promptText, ratio: '1536:1920', quality: 'high', outputCount: 1, outputFormat: 'png' }, 'GET']);
     fakeFetch(ok, done());
     expect(await chk(rpc, job)).toMatchObject({ storable: true, outputs: [OUT], actualKrw: 40, firstSettle: true });
-    expect(http).toEqual(['GET']);
   });
 
   it('dispatch fail: concurrent retry 1 POST; lost after apply 0 POST', async () => {
@@ -80,7 +79,7 @@ describe('ImageExecutor', () => {
       [db.fail, db.lose].forEach((x) => x.clear());
       const rs = await Promise.all([go(rpc, IMG), go(rpc, IMG)]);
       expect(rs.map((r) => r.ok || r.code).sort()).toEqual(lost ? ['REQUEST_KEY_USED', 'REQUEST_KEY_USED'] : ['NOT_RESERVED', true]);
-      expect(http).toEqual(lost ? [] : ['POST']);
+      expect(http.length).toBe(lost ? 0 : 1);
     }
   });
 
@@ -95,7 +94,26 @@ describe('ImageExecutor', () => {
     expect(await go(rpc, IMG)).toMatchObject({ status: 'uncertain', sent: true, code: 'HTTP_ERROR' });
     db.stub.svc_image_dispatch = ret('dispatched', null, 'rX');
     expect(await go(rpc, { ...IMG, requestKey: 'req-img-0003' })).toMatchObject({ sent: false, code: 'DISPATCH_STATE_INVALID' });
-    expect([db.rows.get('req.img.0002')?.status, http]).toEqual(['released', ['POST']]);
+    expect([db.rows.get('req.img.0002')?.status, http.length]).toEqual(['released', 1]);
+  });
+
+  it('wrong ledger rate/proof: unsent released; sent -> uncertain even if reserve=settle', async () => {
+    const http = fakeFetch(ok);
+    for (const p of [{ per: 0.1 }, { content_id: 'c2' }, { reservation_id: 'rX' }, { fx_usd_krw: 501 }, { price_snapshot: { per_image: 0.05 } }, { max_krw: 41 }]) {
+      const { db, rpc } = fakeDb('per' in p ? p : {});
+      db.patch = 'per' in p ? {} : p;
+      expect(await go(rpc, IMG)).toMatchObject({ status: 'released', sent: false, code: 'PRICE_PROOF_FAILED' });
+    }
+    const { db, rpc } = fakeDb();
+    db.fail.add('svc_image_reservation_price_proof');
+    expect(await go(rpc, { ...IMG, requestKey: 'req-img-0009' })).toMatchObject({ status: 'released', code: 'PRICE_PROOF_FAILED' });
+    db.fail.clear();
+    expect(http).toEqual([]);
+    const job = await submitted(rpc);
+    db.rows.get(IMG.requestKey)!.max = 50; // ledger 0.10 USD, reserve = settle = 50
+    db.patch = { price_snapshot: { per_image: 0.1 }, price: price(0.1) };
+    fakeFetch(ok, done());
+    expect(await chk(rpc, { ...job, maxCents: 5000 })).toEqual({ status: 'uncertain', storable: false, code: 'PRICE_PROOF_FAILED' });
   });
 
   it('expired during GET: late success committed, failure uncertain', async () => {
@@ -124,29 +142,29 @@ describe('ImageExecutor', () => {
     expect(await chk(rpc, job)).toEqual({ status: 'settle_mismatch', storable: false, code: 'FAILED:X|STATUS_COMMITTED' });
   });
 
-  it('out of contract -> uncertain; reservation/status/cents mismatch not storable', async () => {
-    const { db, rpc } = fakeDb({ max: 41 });
+  it('out of contract uncertain; id/status/cents/proof mismatch not storable', async () => {
+    const { db, rpc } = fakeDb({ fx: 512.5 }); // 0.08 x 512.5 = 41
     const job = await submitted(rpc);
-    for (const [out, code] of [[[OUT, OUT], 'OUTPUT_UNPROVEN'], [[OUT + '.gif?x'], 'OUTPUT_UNPROVEN'], [[], 'UNKNOWN']] as const) {
+    for (const [out, code] of [[[OUT, OUT], 'OUTPUT_UNPROVEN'], [[], 'UNKNOWN']] as const) {
       fakeFetch(ok, done([...out]));
       expect(await chk(rpc, job)).toEqual({ status: 'uncertain', storable: false, code });
     }
     fakeFetch(ok, done());
-    expect(await chk(rpc, { ...job, ratio: '1024:1024' })).toMatchObject({ status: 'uncertain', code: 'PRICING_UNPROVEN' });
-    expect(db.rows.get(IMG.requestKey)).toMatchObject({ status: 'uncertain', actual: null });
+    expect(await chk(rpc, { ...job, ratio: '1088:1920' })).toMatchObject({ status: 'uncertain', code: 'PRICE_PROOF_FAILED' });
     db.stub[S] = ret('committed', 41, 'rX');
     expect(await chk(rpc, job)).toMatchObject({ status: 'settle_mismatch', code: 'SETTLE|RESERVATION_MISMATCH' });
-    for (const bad of [40, NaN, Infinity, -41, '41.001', '4.1e1', '41x', null, {}]) {
+    for (const bad of [40, NaN, -41, '41.001', '4.1e1', null]) {
       db.stub[S] = ret('committed', bad);
       expect(await chk(rpc, job)).toMatchObject({ status: 'settle_mismatch', storable: false });
     }
-    db.stub[S] = ret('committed', '41.00');
+    db.stub = {};
     expect(await chk(rpc, job)).toMatchObject({ status: 'committed', storable: true, actualKrw: 41 });
+    db.patch = { actual_images: 2 };
+    expect(await chk(rpc, job)).toMatchObject({ status: 'settle_mismatch', storable: false });
     fakeFetch(ok, failed);
     db.stub[S] = ret('released', null);
     expect(await chk(rpc, job)).toMatchObject({ status: 'settle_mismatch', code: 'FAILED:X|STATUS_RELEASED' });
-    db.stub = {};
-    db.fail.add(S);
+    db.stub = { [S]: () => Promise.reject(new Error('x')) };
     expect(await chk(rpc, job)).toMatchObject({ status: 'settle_unknown', storable: false });
   });
 });

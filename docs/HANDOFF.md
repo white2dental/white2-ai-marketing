@@ -26,8 +26,8 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-18 · Claude · 이미지 실행기 2B(a886e18f, 3번째 시도) · review
-- 과금 계약(12-18) 맞는 성공만 committed, storable=같은 예약·정확 센트. 위험: 원장 단가 확인, job 영속화·Storage 후속. 운영 미적용
+### 2026-12-18 · Claude · 이미지 실행기 2B(a886e18f, 4번째 시도) · review
+- 3차(87점) 반영: main 828ed18 의 `svc_image_reservation_price_proof` 로 예약 ID·content·1장·상태·runway/모델/규격/high/USD·장당=공식 크레딧×0.01·max=ceil(장당×FX) 검증. 전송 전 실패→released(POST 0), 전송 후 실패→uncertain, committed 뒤 증빙 재확인. 요청 outputFormat png·참조 없음·1장 고정(확장자 추정 제거). 잘못된 원장 단가로 예약=정산 일치해도 저장 불가 회귀. 위험: job 영속화·Storage 후속, 게이트 OFF·운영 미적용
 ### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
 - 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
 - 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)

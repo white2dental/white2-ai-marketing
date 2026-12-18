@@ -28,7 +28,7 @@ describe('Runway 이미지 어댑터(mock 전송)', () => {
     const { url, init } = calls[0];
     expect([url, init.method]).toEqual(['https://api.dev.runwayml.com/v1/text_to_image', 'POST']);
     expect(init.headers).toMatchObject({ authorization: `Bearer ${KEY}`, 'x-runway-version': '2024-11-06' });
-    expect(JSON.parse(String(init.body))).toEqual({ model: 'gpt_image_2_6_flare', promptText: IMG.promptText, ratio: '1536:1920', quality: 'high', outputCount: 1 });
+    expect(JSON.parse(String(init.body))).toEqual({ model: 'gpt_image_2_6_flare', promptText: IMG.promptText, ratio: '1536:1920', quality: 'high', outputCount: 1, outputFormat: 'png' });
   });
 
   it('중복·동시 제출은 1회만 POST', async () => {
