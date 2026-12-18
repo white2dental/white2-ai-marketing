@@ -26,8 +26,8 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-18 · Claude · 이미지 실행기 2B(a886e18f, 4번째 시도) · review
-- 3차(87점) 반영: main 828ed18 의 `svc_image_reservation_price_proof` 로 예약 ID·content·1장·상태·runway/모델/규격/high/USD·장당=공식 크레딧×0.01·max=ceil(장당×FX) 검증. 전송 전 실패→released(POST 0), 전송 후 실패→uncertain, committed 뒤 증빙 재확인. 요청 outputFormat png·참조 없음·1장 고정(확장자 추정 제거). 잘못된 원장 단가로 예약=정산 일치해도 저장 불가 회귀. 위험: job 영속화·Storage 후속, 게이트 OFF·운영 미적용
+### 2026-12-18 · Claude · 이미지 2B 축소(a886e18f, 5번째 시도) · review
+- 18시 지시로 축소: `imagePriceProof.ts`(증빙 RPC 계약+순수 검증: ID·content·상태·1장·조건·공식 단가·FX 금액·정산 일치) + 어댑터 POST png·high·1장·참조 없음 고정 시험. 실행기 start/check·경합 시험은 커밋 36a6b30 에 보존(후속 독립 PR에서 재사용·재검증, 그 전 실사용 금지). 게이트 OFF·운영 미적용
 ### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
 - 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
 - 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)

@@ -48,14 +48,3 @@ describe('Runway 어댑터 — 승인 전 전송 차단', () => {
     expect([p({ status: 'WEIRD' }).state, p(null).state]).toEqual(['unknown', 'unknown']);
   });
 });
-
-describe('ImageExecutor gate', () => {
-  it('OFF: start/check 0 calls', async () => {
-    const { ImageExecutor } = await import('../netlify/lib/production/imageExecutor');
-    const f = vi.fn();
-    vi.stubGlobal('fetch', f);
-    const ex = new ImageExecutor({ rpc: { call: f }, provider: { submitImage: f, getTask: f } });
-    expect([await ex.start('c', IMG), await ex.check({ taskId: TASK } as never)]).toMatchObject([{ status: 'blocked', sent: false }, { status: 'blocked' }]);
-    expect(f).not.toHaveBeenCalled();
-  });
-});
