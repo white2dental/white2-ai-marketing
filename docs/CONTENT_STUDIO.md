@@ -103,11 +103,11 @@ brief → plan → copy_concept → production → review ─┬→ approved ─
 
 ### 예약 단가 증빙 조회 `svc_image_price_evidence(p_id uuid, p_key text)` (마이그레이션 `20261218000100`, 운영 미적용)
 
-- service_role 전용·읽기 전용(`stable` — 쓰기·감사 로그·잠금·만료 처리 없음), SECURITY DEFINER·빈 search_path. anon/authenticated/public 실행 회수, 표 직접 권한 회수 유지. 2A 함수(reserve/dispatch/settle) 무변경.
-- 예약 ID + request_key 가 모두 일치하는 행과 그 행의 `price_id` 가 가리키는 단가표 원행을 조인한다. 예약 `price_version`·`price_snapshot` 이 원행과 정확히 같아야 한다.
+- service_role 전용·읽기 전용(`stable`, 쓰기·감사·잠금 없음), SECURITY DEFINER·빈 search_path, 표 직접 권한 회수 유지, 2A 함수 무변경.
+- 예약 ID+request_key 일치 행과 그 `price_id` 단가표 원행을 조인, 예약 `price_version`·`price_snapshot` 이 원행과 정확히 같아야 한다.
 - 실패는 닫힘: 인자 null·키 형식 위반 `22023`, ID·키 불일치/없음 `P0002`, 스냅샷·원행 불일치 `{"ok":false,"error":"SNAPSHOT_MISMATCH"}`, 출력 이상(값 누락·형식·범위·NaN) `{"ok":false,"error":"EVIDENCE_INVALID"}`. 실패 시 `evidence` 없음.
 - 성공: `{"ok":true,"error":null,"evidence":{...}}`, evidence 는 정확히 15개 키 — `reservation_id, status(reserved|dispatched|committed|released|uncertain), price_id, provider, model_code, size("WxH"), quality, currency(USD|KRW), per_image(숫자), price_version, source_url(https), source_checked_on("YYYY-MM-DD"), image_count(1~4), max_krw(숫자, 소수 2자리), price_retired(불리언)`. 폐기된 단가도 예약 당시 원행이면 증빙을 돌려주고 `price_retired:true` 로 표시한다(호출 허용 판단은 dispatch 가 함).
-- PR #11 실행기 대조(추후, 이 단계에서 연결 없음): `ok=true`·`model_code="gpt_image_2_6_flare"`·`quality="high"`·`currency="USD"`·`image_count=1`·`price_retired=false`, 그리고 `size`/`per_image` 가 `1536x1920`/`0.08` 또는 `1088x1920`/`0.05` 중 하나와 정확히 같을 때만 요청. 숫자는 문자열 변환 없이 값으로 비교. 다르면 요청하지 않고 예약을 `released`(NOT_SENT)로 정산.
+- PR #11 실행기 대조(추후, 이 단계에서 연결 없음): `ok=true`·`model_code="gpt_image_2_6_flare"`·`quality="high"`·`currency="USD"`·`image_count=1`·`price_retired=false`, 그리고 `size`/`per_image` 가 `1536x1920`/`0.08` 또는 `1088x1920`/`0.05` 중 하나와 정확히 같을 때만 요청. 다르면 요청하지 않는다.
 - 단가 등록·활성화·운영 적용은 관리자 승인 후. 롤백은 이 함수 2개를 먼저 drop(2A·분할 1 롤백보다 앞).
 
 ### 도구 비교 (참고용 — **공식 페이지 미확인**)

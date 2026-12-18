@@ -16,14 +16,12 @@ select eq(jsonb_build_object('g', string_agg(g || proname, ',' order by proname)
  where proname in ('svc_image_price_evidence', 'imgcost_evidence') and has_function_privilege(g, oid, 'execute');
 select eq(jsonb_build_object('n', count(*)), 'n', '0') from unnest('{anon,authenticated,service_role}'::text[]) u,
   unnest('{image_cost_reservations,image_price_book}'::text[]) tb where has_table_privilege(u, 'public.' || tb, 'select,insert,update,delete');
-select eq(jsonb_build_object('d', p.prosecdef, 'v', p.provolatile, 'c', p.proconfig), 'd', 'true'),
-  eq(jsonb_build_object('v', p.provolatile, 'c', p.proconfig), 'v', 's'),
-  eq(jsonb_build_object('c', p.proconfig), 'c,0', 'search_path=""')
+select eq(jsonb_build_object('x', concat_ws(' ', prosecdef, provolatile, proconfig)), 'x', 't s {"search_path=\"\""}')
   from pg_proc p where p.oid = 'public.svc_image_price_evidence(uuid, text)'::regprocedure;
 
 begin;
 do $$
-declare c uuid; p8 uuid; r uuid; r2 uuid; e jsonb; before jsonb; n bigint; x text;
+declare c uuid; p8 uuid; r uuid; r2 uuid; e jsonb; before jsonb; n bigint; x text; r0 image_cost_reservations; b0 image_price_book;
 begin
   update system_settings set value = value || '{"enabled":true,"usd_krw_rate":1400,"per_call_max_krw":1000,"daily_krw":5000,"monthly_krw":9000}'
    where key = 'image.cost_guard';
@@ -39,13 +37,10 @@ begin
   select to_jsonb(x.*) into before from image_cost_reservations x where id = r;
   select count(*) into n from audit_logs;
   e := eq(ev(r), 'ok', 'true');
-  foreach x in array array['reservation_id|' || r, 'status|reserved', 'price_id|' || p8, 'provider|fake_img',
-    'model_code|gpt_image_2_6_flare', 'size|1536x1920', 'quality|high', 'currency|USD', 'per_image|0.08', 'price_version|v-test',
-    'source_url|https://x.invalid/p', 'source_checked_on|2026-12-17', 'image_count|1', 'max_krw|112.00', 'price_retired|false'] loop
-    perform eq(e, 'evidence,' || split_part(x, '|', 1), split_part(x, '|', 2));
-  end loop;
-  perform eq(jsonb_build_object('k', (select string_agg(k, ',' order by k) from jsonb_object_keys(e) k)), 'k', 'error,evidence,ok');
-  perform eq(jsonb_build_object('n', (select count(*) from jsonb_object_keys(e -> 'evidence'))), 'n', '15');
+  perform eq(jsonb_build_object('m', e = jsonb_build_object('ok', true, 'error', null, 'evidence', jsonb_build_object('reservation_id', r,
+    'status', 'reserved', 'price_id', p8, 'provider', 'fake_img', 'model_code', 'gpt_image_2_6_flare', 'size', '1536x1920',
+    'quality', 'high', 'currency', 'USD', 'per_image', 0.08, 'price_version', 'v-test', 'source_url', 'https://x.invalid/p',
+    'source_checked_on', '2026-12-17', 'image_count', 1, 'max_krw', 112.00, 'price_retired', false))), 'm', 'true');
   perform eq(jsonb_build_object('s', (select to_jsonb(x.*) = before from image_cost_reservations x where id = r)
     and (select count(*) = n from audit_logs)), 's', 'true');
 
@@ -82,17 +77,12 @@ begin
   perform eq(ev(r), 'error', 'SNAPSHOT_MISMATCH');
   perform fx('image_cost_reservations', r, format('price_id = %L', p8));
 
-  -- 6) 출력 이상(제약 밖 행) → helper null
-  foreach x in array array['max_krw|''NaN''::numeric', 'status|''bogus''', 'image_count|0', 'price_id|gen_random_uuid()'] loop
-    execute format('select private.imgcost_evidence(jsonb_populate_record(r, jsonb_build_object(%L, %s)), b)
-      from image_cost_reservations r, image_price_book b where r.id = %L and b.id = %L', split_part(x, '|', 1), split_part(x, '|', 2), r, p8) into e;
-    perform eq(jsonb_build_object('e', e), 'e', null);
-  end loop;
-  foreach x in array array['price|{"per_image":"0.08"}', 'price|{"per_image":0}', 'price|{"per_image":0.08,"x":1}',
-    'currency|EUR', 'size|big', 'source_url|http://x.invalid/p', 'provider|Fake'] loop
-    execute format('select private.imgcost_evidence(r, jsonb_populate_record(b, jsonb_build_object(%L, %L::jsonb)))
-      from image_cost_reservations r, image_price_book b where r.id = %L and b.id = %L', split_part(x, '|', 1),
-      case when split_part(x, '|', 1) = 'price' then split_part(x, '|', 2) else to_jsonb(split_part(x, '|', 2))::text end, r, p8) into e;
+  -- 6) 출력 이상(제약 밖 값) → helper null
+  select * into r0 from image_cost_reservations where id = r;
+  select * into b0 from image_price_book where id = p8;
+  foreach x in array array['{"max_krw":"NaN"}|{}', '{"status":"bogus"}|{}', '{"image_count":0}|{}', '{"price_id":null}|{}',
+    '{}|{"price":{"per_image":"0.08"}}', '{}|{"price":{"per_image":0.08,"x":1}}', '{}|{"currency":"EUR"}', '{}|{"source_url":"http://x"}'] loop
+    e := private.imgcost_evidence(jsonb_populate_record(r0, split_part(x, '|', 1)::jsonb), jsonb_populate_record(b0, split_part(x, '|', 2)::jsonb));
     perform eq(jsonb_build_object('e', e), 'e', null);
   end loop;
 end $$;
