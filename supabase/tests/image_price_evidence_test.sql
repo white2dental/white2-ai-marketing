@@ -83,14 +83,29 @@ begin
 
   -- 5b) 표 제약은 통과하지만 출력 계약 밖인 값(트리거 우회) → 공개 RPC 가 EVIDENCE_INVALID, evidence 키 없음
   foreach x in array array['source_checked_on = ''infinity''', 'source_checked_on = ''-infinity''',
-    'source_checked_on = ''2019-12-31''', 'source_checked_on = ''2100-01-01''', 'source_url = ''https://????''',
-    'source_url = ''https://abcd''', 'source_url = ''https://-x.io/p''', 'source_url = ''https://x.io:/p'''] loop
+    'source_checked_on = ''1999-12-31''', 'source_checked_on = ''2100-01-01''', 'source_url = ''https://????''',
+    'source_url = ''https://abcd''', 'source_url = ''https://-x.io/p''', 'source_url = ''https://x.io:/p''',
+    'source_url = ''https://x.io:99999/p''', 'source_url = ''https://x.io:65536/p''', 'source_url = ''https://x.io:0/p''',
+    'source_url = ''https://x.io:00443/p''', 'source_url = ''https://10.0.0.1/p''', 'source_url = ''https://1.2.3.4:443'''] loop
     perform fx('image_price_book', p8, x);
     perform closed(ev(r), 'EVIDENCE_INVALID');
     perform fx('image_price_book', p8, 'source_checked_on = ''2026-12-17'', source_url = ''https://x.invalid/p''');
     perform eq(ev(r), 'ok', 'true');
   end loop;
   perform eq(eq(ev(r), 'evidence,source_checked_on', '2026-12-17'), 'evidence,source_url', 'https://x.invalid/p');
+  -- 5c) 허용 경계: 포트 1·443·65535, 숫자 포함 도메인 → 저장 값 그대로
+  foreach x in array array['https://x.io:1/p', 'https://x.io:443', 'https://a.x.io:65535/p?q=1', 'https://1.2.3.x4/p'] loop
+    perform fx('image_price_book', p8, format('source_url = %L', x));
+    perform eq(ev(r), 'evidence,source_url', x);
+  end loop;
+  perform fx('image_price_book', p8, 'source_url = ''https://x.invalid/p''');
+  -- 5d) 세션 TimeZone 무관: 하루가 통째로 없는 시간대(Pacific/Apia 2011-12-30)에서도 저장 날짜 그대로
+  set local timezone = 'Pacific/Apia';
+  foreach x in array array['2011-12-30', '2000-01-01', '2099-12-31', '2026-12-17'] loop
+    perform fx('image_price_book', p8, format('source_checked_on = %L', x));
+    perform eq(ev(r), 'evidence,source_checked_on', x);
+  end loop;
+  reset timezone;
 
   -- 6) 출력 이상(제약 밖 값) → helper null
   select * into r0 from image_cost_reservations where id = r;

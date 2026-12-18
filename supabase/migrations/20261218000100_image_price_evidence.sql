@@ -10,16 +10,19 @@ language sql stable set search_path = '' as $$
     case when (b.price ->> 'per_image')::numeric > 0 and r.image_count between 1 and 4
       and r.max_krw > 0 and r.max_krw <> 'NaN' and b.currency in ('USD', 'KRW') and b.size ~ '^[0-9]{2,5}x[0-9]{2,5}$'
       -- 표 제약(https://+비공백 4자, date)은 호스트 없는 URL·infinity·먼 연도를 허용하므로 여기서 다시 좁힌다
-      and length(b.source_url) <= 500 and b.source_url ~ ('^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?'
-        '(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?([/?#][^[:space:]]*)?$')
-      and isfinite(b.source_checked_on) and b.source_checked_on between '2020-01-01' and '2099-12-31'
+      -- 호스트: 점 포함 라벨, 마지막 라벨은 영문자 시작(IPv4 거부). 포트 1~65535
+      and length(b.source_url) <= 500 and b.source_url ~ ('^https://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+'
+        '[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}'
+        '|655[0-2][0-9]|6553[0-5]))?([/?#][^[:space:]]*)?$')
+      and isfinite(b.source_checked_on) and b.source_checked_on between '2000-01-01' and '2099-12-31'
       and b.provider ~ '^[a-z0-9_]{2,40}$'
       and r.status in ('reserved', 'dispatched', 'committed', 'released', 'uncertain') then
       jsonb_build_object('reservation_id', r.id, 'status', r.status, 'price_id', b.id, 'provider', b.provider,
         'model_code', b.model_code, 'size', b.size, 'quality', b.quality, 'currency', b.currency,
         'per_image', (b.price ->> 'per_image')::numeric, 'price_version', b.price_version, 'source_url', b.source_url,
-        'source_checked_on', to_char(b.source_checked_on, 'YYYY-MM-DD'), 'image_count', r.image_count, 'max_krw', r.max_krw,
+        'source_checked_on', to_char(b.source_checked_on::timestamp, 'YYYY-MM-DD'), 'image_count', r.image_count, 'max_krw', r.max_krw,
         'price_retired', b.retired_at is not null)
+      -- ::timestamp 명시: date 그대로면 timestamptz 로 암시 변환되어 세션 TimeZone 에 따라 날짜가 바뀔 수 있음
     end
   end;
 $$;
