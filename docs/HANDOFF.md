@@ -26,11 +26,9 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-18 · Claude · SNS 발행 관리 큐(fc378876, 3차) · review
-- `/publishing`(partial): 기존 RLS 조회 전용, 준비·확인 불가·철회·취소(모두 미게시), 채널·상태 필터, 미연동, 어댑터 타입만. 마이그레이션·Studio 무변경
-- 3차: 더 불러오기·집계 제거 → 최근 200건 고정·범위 명시. 임베드 대신 평면 SELECT 4개, 같은 SELECT 를 로컬 DB 에서 5개 역할로 실행. 1,000/200/0건·동일 시각 회귀
-- 위험: 실 PostgREST 바이너리는 실행 환경 정책으로 다운로드 차단 — 미실행
-
+### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
+- 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
+- 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 
