@@ -26,6 +26,11 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · 이미지 단가 owner 등록·조회·폐기 RPC(3e45c50b, 1차) · review
+- 신규 `20261218000100_image_price_admin.sql` 만(기존 마이그레이션·설정 무변경, seed 없음). owner 검사 private helper + invoker wrapper 3개, 통화·가격 상한·공식 출처·확인일 31일·증빙(감사 기록)·버전 중복·유효 1개(현재 id 지정 교체, 예약과 같은 잠금 순서) 검증
+- 시험 `image_price_admin_test.sql`(권한·입력·불변·감사·설정 무변경·2세션). DB 9종·check·build 통과. 운영 미적용, UI 후속
+- 남은 위험: 가격 근거는 지시 전달값 — 실제 등록 시 owner 가 문서 재확인
+
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 
