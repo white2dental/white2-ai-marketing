@@ -26,6 +26,18 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · 예약 원장 단가 증빙 조회 RPC(a6db53a4, 3차) · review
+- 2차 89점 반영: `source_checked_on` 을 `to_char(date::timestamp)` 로 명시 변환(세션 TimeZone 무관) — Pacific/Apia 에서 2011-12-30 등 저장 날짜 그대로 반환하는 공개 RPC 시험 추가(수정 전 코드로 되돌리면 2011-12-31 반환으로 실패 확인). 허용 연도 2000~2099 로 넓혀 이 경계를 실제로 시험. URL 포트 1~65535 만 허용(99999·65536·0·선행 0 거부), 마지막 라벨 영문자 시작으로 IPv4 거부 — 공개 RPC `EVIDENCE_INVALID`·evidence 키 없음 회귀시험과 허용 경계(포트 1·443·65535) 시험 추가. 2차 기록의 'IP 거부' 설명은 이번 변경으로 실제 동작과 일치. check/build/test-db 통과, 운영 미적용
+- 남은 위험: IPv6·국제화 도메인(비 ASCII) 출처는 거부(의도). 실제 공급사 가격 확인은 별도
+
+### 2026-12-18 · Claude · 예약 원장 단가 증빙 조회 RPC(a6db53a4, 2차) · review
+- 1차 87점 반영: helper 가 `source_checked_on` 유한·2020~2099, `source_url` 비어 있지 않은 HTTPS 호스트를 재검사(표 제약은 `infinity`·`https://????` 허용 — 근거 문서화), 날짜는 to_char YYYY-MM-DD. 공개 RPC 회귀시험: 트리거 우회 변조 9종 → `ok:false`·`EVIDENCE_INVALID`·키 정확히 {ok,error}, SNAPSHOT_MISMATCH 도 같은 키 검사. 문서에 단일 PNG 는 증빙 범위 밖(실행기 요청 설정에서 별도 확인) 명시. check/build/test-db 통과, 운영 미적용
+- 남은 위험: 호스트 형식은 점 포함 도메인만 허용(IP·localhost 거부, 의도). 실제 공급사 가격 확인은 별도
+
+### 2026-12-18 · Claude · 예약 원장 단가 증빙 조회 RPC(a6db53a4, 1차) · review
+- 신규 마이그레이션 `20261218000100_image_price_evidence.sql`: service_role 전용 읽기 전용 `svc_image_price_evidence(p_id, p_key)` + private helper. 예약 ID+키·불변 스냅샷·단가표 원행 조인, 불일치·출력 이상 fail closed. 형식·PR #11 대조 규칙 docs/CONTENT_STUDIO.md 7절. 시험 `image_price_evidence_test.sql`(권한·불일치 변조·읽기 전용·역할별 호출·롤백), test-db.sh 순서에 추가
+- 남은 위험: 증빙은 DB 값 기준이라 실제 공급사 가격 확인은 별도. 운영 미적용·단가 미등록, PR #11 연결은 후속
+
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 
