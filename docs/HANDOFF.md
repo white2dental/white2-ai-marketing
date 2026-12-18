@@ -26,6 +26,10 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · [실전 제작 병렬] Runway 이미지 결과 안전 수신·내부 저장(f0cfc0cb, 1번째 시도) · review
+- `netlify/lib/production/runwayResult.ts`: 승인 task id 일치·성공·출력 1건만 수신. HTTPS·허용 호스트 정확 일치·IP/사용자정보/포트 금지·DNS 사설망·리다이렉트 거부·인증 헤더 미전송·15MB 스트리밍·전체 deadline·헤더 MIME=바이트 MIME·SHA-256. 저장은 기존 계약 재사용(사용자 토큰 업로드 upsert 금지·경로 `<content>/<task>.<ext>` 로 중복 차단 → studio_register_asset → verifyAsset), server_verified 일 때만 completed. 비용 RPC·adapter·UI·DB 무변경, 모의 저장/전송 시험만
+- **허용 호스트 `RUNWAY_RESULT_HOSTS` 는 비어 있음 = 전부 차단**(공식 문서 호스트 이 세션 접근 불가). 후속: 공식 문서 근거로 호스트 확정·관리자 승인
+- 남은 위험: DNS 확인~연결 사이 재바인딩(IP 고정 미구현), 등록 실패 시 미등록 고아 객체(admin 정리), 폭·높이 미기록(null), 호출 함수(엔드포인트) 미연결
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 
