@@ -55,18 +55,40 @@ reset role; set local role service_role;
 select eq(public.svc_image_reservation_price_proof(i, 'key-prf-01'), 'ok', 'true') from k where tag = 'usd';
 reset role;
 
--- 3) 정산 금액: 2장 중 1장 = round(924/2), 변조 시 실패
+-- 3) 정산 금액: 같은 예약의 settle 감사(수량 1장) 대조. 2장분 924 등 다른 가능 금액·근거 누락은 실패
 select svc_image_dispatch(i, 'key-prf-03') from k where tag = 'com';
 select svc_image_settle(i, 'key-prf-03', 'committed', 1) from k where tag = 'com';
-select eq(eq(pf(i), 'proof,status', 'committed'), 'proof,actual_krw', '462.00') from k where tag = 'com';
-select tamper(format('update image_cost_reservations set actual_krw = 461 where id = %L', i)) from k where tag = 'com';
-select eq(eq(pf(i), 'error', 'AMOUNT_MISMATCH'), 'proof', null) from k where tag = 'com';
+select eq(eq(eq(pf(i), 'proof,status', 'committed'), 'proof,actual_krw', '462.00'), 'proof,actual_images', '1') from k where tag = 'com';
+do $$
+declare x text; v uuid := (select i from k where tag = 'com');
+  au text := format('where action = ''image_cost.settle'' and entity_id = %L', v);
+begin
+  foreach x in array array[
+    'update image_cost_reservations set actual_krw = 924 where id = $1#AMOUNT_MISMATCH',
+    'update image_cost_reservations set actual_krw = 461 where id = $1#AMOUNT_MISMATCH',
+    'update audit_logs set details = details || ''{"actual_images":2}'' ' || au || '#AMOUNT_MISMATCH',
+    'update audit_logs set details = details || ''{"actual_krw":924}'' ' || au || '#AMOUNT_MISMATCH',
+    'update audit_logs set details = details || ''{"actual_images":3}'' ' || au || '#SETTLE_EVIDENCE_MISSING',
+    'update audit_logs set details = details || ''{"actual_images":"1"}'' ' || au || '#SETTLE_EVIDENCE_MISSING',
+    'update audit_logs set details = details - ''actual_krw'' ' || au || '#SETTLE_EVIDENCE_MISSING',
+    'delete from audit_logs ' || au || '#SETTLE_EVIDENCE_MISSING',
+    'insert into audit_logs (actor_type, action, entity_table, entity_id, details) select actor_type, action, entity_table, entity_id, details from audit_logs '
+      || au || '#SETTLE_EVIDENCE_MISSING'] loop
+    begin
+      perform tamper(replace(split_part(x, '#', 1), '$1', quote_literal(v)));
+      perform eq(eq(pf(v), 'error', split_part(x, '#', 2)), 'proof', null);
+      raise exception using errcode = 'W2RB1';
+    exception when sqlstate 'W2RB1' then null;
+    end;
+  end loop;
+  perform eq(pf(v), 'ok', 'true');
+end $$;
 
--- 4) 단가 폐기·교체 + 환율 변경 후에도 예약 당시 행·FX 로 증명, 새 예약은 새 단가
-update image_price_book set retired_at = now(), retired_by = gen_random_uuid() where model_code = 'm';
+-- 4) 예약 이후 단가 폐기·교체 + 환율 변경 후에도 예약 당시 행·FX 로 증명, 새 예약은 새 단가
+update image_price_book set retired_at = clock_timestamp(), retired_by = gen_random_uuid() where model_code = 'm';
 select price('m', 'USD', 0.5, 'u2');
 update system_settings set value = value || '{"usd_krw_rate":1500}' where key = 'image.cost_guard';
-select eq(eq(eq(pf(i), 'proof,price_version', 'u1'), 'proof,price,per_image', '0.33'), 'proof,fx_usd_krw', '1400') from k where tag = 'usd';
+select eq(eq(eq(eq(pf(i), 'ok', 'true'), 'proof,price_version', 'u1'), 'proof,price,per_image', '0.33'), 'proof,fx_usd_krw', '1400') from k where tag = 'usd';
 insert into k values (rs('key-prf-04', 'm', 1), 'new');
 select eq(eq(eq(pf(i), 'proof,max_krw', '750.00'), 'proof,price_version', 'u2'), 'proof,fx_usd_krw', '1500') from k where tag = 'new';
 
@@ -81,6 +103,7 @@ begin
     'update image_cost_reservations set price_id = (select id from image_price_book where price_version = ''u2'') where id = $1#PRICE_VERSION_MISMATCH',
     'update image_price_book set price = ''{"per_image":0.34}'' where price_version = ''u1''#PRICE_SNAPSHOT_MISMATCH',
     'update image_price_book set registered_at = now() + interval ''1 day'' where price_version = ''u1''#PRICE_NOT_EFFECTIVE',
+    'update image_price_book set retired_at = (select reserved_at - interval ''1 second'' from image_cost_reservations where id = $1) where price_version = ''u1''#PRICE_RETIRED_BEFORE_RESERVATION',
     'update image_price_book set currency = ''KRW'' where price_version = ''u1''#AMOUNT_MISMATCH',
     'update image_cost_reservations set max_krw = 1387 where id = $1#AMOUNT_MISMATCH',
     'update image_cost_reservations set image_count = 2 where id = $1#AMOUNT_MISMATCH',

@@ -26,9 +26,9 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 1차) · review
-- main 135f869 기준 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(stable·security definer·search_path='', service_role 만 EXECUTE, 테이블 GRANT 없음). ID+키 일치 시에만 예약 값·예약 당시 단가 행(폐기 후에도)·같은 예약 reserve 감사 FX 를 반환하고 버전/스냅샷/단가/유효 시점/감사(정확히 1건·FX>0·max_krw)/ceil 금액/정산 금액 불일치 시 증빙 없이 실패. 시험 `image_proof_test.sql`(권한·역할·키·단가 교체/환율 변경·KRW·변조 15종·조회 전후 불변), 기존 rpc 시험 권한 목록에 새 함수 1줄 추가. 기존 마이그레이션·RPC 무변경, PR #14 무관. 운영 미적용
-- 남은 위험: 감사 로그(audit_logs) 가 FX 근거이므로 감사 행 정리·변조 시 증명 실패(의도된 fail closed). diff 약 12k자(목표 10k 초과, 대부분 시험)
+### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
+- 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
+- 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 
