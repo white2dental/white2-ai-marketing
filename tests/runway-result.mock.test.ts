@@ -9,7 +9,7 @@ const st = vi.hoisted(() => ({ addrs: ['8.8.8.8'], at: '', skew: 0, jump: (at: s
 const realNow = performance.now.bind(performance);
 vi.spyOn(performance, 'now').mockImplementation(() => realNow() + st.skew);
 vi.mock('node:dns/promises', () => ({
-  lookup: async () => (st.jump('dns'), st.addrs.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }))),
+  lookup: async () => (st.jump('dns'), st.addrs.map((ip) => ({ get address() { return (st.jump('addr'), ip); }, family: ip.includes(':') ? 6 : 4 }))),
 }));
 vi.mock('node:zlib', async (o) => {
   const z = await o<typeof import('node:zlib')>();
@@ -55,7 +55,7 @@ it('URL 규칙 위반·비전역 DNS 는 연결 0회', async () => {
   expect(t.calls).toHaveLength(0);
 });
 
-it('정상: 검증 IP 연결·SHA-256 / 단조 기한: DNS 후 연결 0회, 검증 중 초과 실패', async () => {
+it('정상: 검증 IP 연결·SHA-256 / 단조 기한: DNS 후·주소 검사 중 초과 시 연결 0회, 검증 중 초과는 성공·실패 무관 DEADLINE', async () => {
   const t = tp();
   const r = await fetchResult(OUT, 1000, t);
   expect(r).toMatchObject({ ok: true, mime: 'image/png', width: 2, height: 2, sha256: createHash('sha256').update(PNG).digest('hex') });
@@ -64,8 +64,12 @@ it('정상: 검증 IP 연결·SHA-256 / 단조 기한: DNS 후 연결 0회, 검�
   st.at = 'dns';
   expect(await fetchResult(OUT, 1000, t)).toEqual(DL);
   expect(t.calls).toHaveLength(1);
+  st.at = 'addr';
+  expect(await fetchResult(OUT, 1000, t)).toEqual(DL);
+  expect(t.calls).toHaveLength(1);
   st.at = 'inflate';
   expect(await fetchResult(OUT, 1000, t)).toEqual(DL);
+  expect(await fetchResult(OUT, 1000, tp({ body: () => gen(png(IH, set(RAW, 7, 5))) }))).toEqual(DL);
   expect(t.calls).toHaveLength(2);
 });
 
@@ -84,21 +88,26 @@ it('조기 거부(리다이렉트·HTTP·MIME·크기)·본문 기한 초과는 
   expect(slow.cancelled).toBe(1);
 });
 
-it('PNG: 잘림·손상·IHDR·해제 크기·행 필터(Adam7)·PLTE·IDAT 연속·필수 청크', async () => {
+it('PNG: 잘림·손상·IHDR·해제 크기·행 필터(Adam7)·PLTE·팔레트 인덱스(복원·1비트 패딩)·IDAT 연속·필수 청크', async () => {
   const A7 = [0, 0, 0, 3, 0, 0, 0, 3, 8, 6, 0, 0, 1]; // 3x3 RGBA8 Adam7
   const P8 = [0, 0, 0, 2, 0, 0, 0, 2, 8, 3, 0, 0, 0]; // 2x2 팔레트
-  const raw3 = rows(2, 3);
+  const raw3 = Buffer.alloc(6); // 인덱스 0
+  const P1A7 = [0, 0, 0, 3, 0, 0, 0, 3, 1, 3, 0, 0, 1]; // 3x3 1비트 팔레트 Adam7, 6행 x 2바이트
+  const rawP = (...b: number[]) => Buffer.from(b);
+  const paeth = (v: number) => rawP(0, 0, 1, 4, 0, v); // Paeth 복원: 0xff→0, 1→2
   const pl = (n: number) => chunk('PLTE', Buffer.alloc(n, 1));
   const z = deflateSync(RAW);
   const tx = chunk('teXt', Buffer.from('a'));
-  for (const b of [PNG, png(A7, Buffer.alloc(42)), png(P8, raw3, [pl(3)]), png(IH, RAW, [pl(6), tx]), mk(IH, idat(z.subarray(0, 5)), idat(z.subarray(5)))])
+  for (const b of [PNG, png(A7, Buffer.alloc(42)), png(P8, raw3, [pl(3)]), png(P8, paeth(0xff), [pl(6)]), png(P8, rawP(1, 1, 0xff, 0, 1, 1), [pl(6)]),
+    png(P1A7, set(Buffer.alloc(12), 11, 0x1f), [pl(3)]), png(IH, RAW, [pl(6), tx]), mk(IH, idat(z.subarray(0, 5)), idat(z.subarray(5)))])
     expect(inspectPng(b)).toEqual({ width: b[19], height: b[23] });
   for (const b of [PNG.subarray(0, PNG.length - 12), set(PNG, 40, PNG[40] ^ 0xff), new Uint8Array([...PNG, 0]),
     png(IH, RAW.subarray(1)), png(IH, Buffer.concat([RAW, Buffer.alloc(1)])), png(IH, set(RAW, 7, 5)),
     ...[[9, 7], [0, 0x80], [8, 4], [10, 1], [11, 1], [12, 2], [3, 0]].map(([i, v]) => png(set(IH, i, v), RAW)),
     png(A7, Buffer.alloc(39)), png(A7, set(Buffer.alloc(42), 29, 7)),
     ...[[], [4], [0], [771], [3, 3]].map((n) => png(P8, raw3, n.map(pl))),
-    mk(P8, idat(deflateSync(raw3)), pl(3)), png(set(P8, 8, 1), rows(2, 2), [pl(9)]), png(set(IH, 9, 0), raw3, [pl(3)]),
+    mk(P8, idat(deflateSync(raw3)), pl(3)), ...[rawP(0, 0, 1, 0, 0, 0), rawP(2, 0, 0, 1, 1, 0)].map((x) => png(P8, x, [pl(3)])), png(P8, paeth(1), [pl(6)]),
+    png(P1A7, set(Buffer.alloc(12), 11, 0x20), [pl(3)]), png(P8, rawP(0, 0, 1, 0, 0, 2), [pl(6)]), png(set(P8, 8, 1), rows(2, 2), [pl(9)]), png(set(IH, 9, 0), raw3, [pl(3)]),
     mk(IH, idat(z.subarray(0, 5)), tx, idat(z.subarray(5))), ...['ABCD', 'ab1d'].map((c) => png(IH, RAW, [chunk(c, tx)])),
     new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, ...new Array(60).fill(0)])]) {
     expect(inspectPng(b)).toBeNull();
