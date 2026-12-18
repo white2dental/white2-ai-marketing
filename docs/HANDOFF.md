@@ -26,6 +26,10 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · 예약 원장 단가 증빙 조회 RPC(a6db53a4, 1차) · review
+- 신규 마이그레이션 `20261218000100_image_price_evidence.sql`: service_role 전용 읽기 전용 `svc_image_price_evidence(p_id, p_key)` + private helper. 예약 ID+키·불변 스냅샷·단가표 원행 조인, 불일치·출력 이상 fail closed. 형식·PR #11 대조 규칙 docs/CONTENT_STUDIO.md 7절. 시험 `image_price_evidence_test.sql`(권한·불일치 변조·읽기 전용·역할별 호출·롤백), test-db.sh 순서에 추가
+- 남은 위험: 증빙은 DB 값 기준이라 실제 공급사 가격 확인은 별도. 운영 미적용·단가 미등록, PR #11 연결은 후속
+
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 
