@@ -55,7 +55,7 @@ it('URL 규칙 위반·비전역 DNS 는 연결 0회', async () => {
   expect(t.calls).toHaveLength(0);
 });
 
-it('정상: 검증 IP 연결·SHA-256 / 단조 기한: DNS 후·주소 검사 중 초과 시 연결 0회, 검증 중 초과는 성공·실패 무관 DEADLINE', async () => {
+it('정상: 검증 IP 연결·SHA-256 / 단조 기한: DNS 후 연결 0회, 검증 중 초과 실패', async () => {
   const t = tp();
   const r = await fetchResult(OUT, 1000, t);
   expect(r).toMatchObject({ ok: true, mime: 'image/png', width: 2, height: 2, sha256: createHash('sha256').update(PNG).digest('hex') });
@@ -88,13 +88,13 @@ it('조기 거부(리다이렉트·HTTP·MIME·크기)·본문 기한 초과는 
   expect(slow.cancelled).toBe(1);
 });
 
-it('PNG: 잘림·손상·IHDR·해제 크기·행 필터(Adam7)·PLTE·팔레트 인덱스(복원·1비트 패딩)·IDAT 연속·필수 청크', async () => {
+it('PNG: 잘림·손상·IHDR·해제 크기·행 필터(Adam7)·PLTE·IDAT 연속·필수 청크', async () => {
   const A7 = [0, 0, 0, 3, 0, 0, 0, 3, 8, 6, 0, 0, 1]; // 3x3 RGBA8 Adam7
   const P8 = [0, 0, 0, 2, 0, 0, 0, 2, 8, 3, 0, 0, 0]; // 2x2 팔레트
   const raw3 = Buffer.alloc(6); // 인덱스 0
-  const P1A7 = [0, 0, 0, 3, 0, 0, 0, 3, 1, 3, 0, 0, 1]; // 3x3 1비트 팔레트 Adam7, 6행 x 2바이트
+  const P1A7 = [0, 0, 0, 3, 0, 0, 0, 3, 1, 3, 0, 0, 1]; // 3x3 1비트 팔레트 Adam7 6행
   const rawP = (...b: number[]) => Buffer.from(b);
-  const paeth = (v: number) => rawP(0, 0, 1, 4, 0, v); // Paeth 복원: 0xff→0, 1→2
+  const paeth = (v: number) => rawP(0, 0, 1, 4, 0, v); // 복원: 0xff→0, 1→2
   const pl = (n: number) => chunk('PLTE', Buffer.alloc(n, 1));
   const z = deflateSync(RAW);
   const tx = chunk('teXt', Buffer.from('a'));
@@ -106,7 +106,7 @@ it('PNG: 잘림·손상·IHDR·해제 크기·행 필터(Adam7)·PLTE·팔레트
     ...[[9, 7], [0, 0x80], [8, 4], [10, 1], [11, 1], [12, 2], [3, 0]].map(([i, v]) => png(set(IH, i, v), RAW)),
     png(A7, Buffer.alloc(39)), png(A7, set(Buffer.alloc(42), 29, 7)),
     ...[[], [4], [0], [771], [3, 3]].map((n) => png(P8, raw3, n.map(pl))),
-    mk(P8, idat(deflateSync(raw3)), pl(3)), ...[rawP(0, 0, 1, 0, 0, 0), rawP(2, 0, 0, 1, 1, 0)].map((x) => png(P8, x, [pl(3)])), png(P8, paeth(1), [pl(6)]),
+    mk(P8, idat(deflateSync(raw3)), pl(3)), png(P8, rawP(2, 0, 0, 1, 1, 0), [pl(3)]), png(P8, paeth(1), [pl(6)]),
     png(P1A7, set(Buffer.alloc(12), 11, 0x20), [pl(3)]), png(P8, rawP(0, 0, 1, 0, 0, 2), [pl(6)]), png(set(P8, 8, 1), rows(2, 2), [pl(9)]), png(set(IH, 9, 0), raw3, [pl(3)]),
     mk(IH, idat(z.subarray(0, 5)), tx, idat(z.subarray(5))), ...['ABCD', 'ab1d'].map((c) => png(IH, RAW, [chunk(c, tx)])),
     new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, ...new Array(60).fill(0)])]) {

@@ -82,11 +82,10 @@ export function inspectPng(b: Uint8Array): { width: number; height: number } | n
   for (const [pw, ph] of passes) {
     const n = stride(pw) - 1;
     let up: Uint8Array = new Uint8Array(n);
-    for (let r = 0; pw && r < ph; r++, p += n + 1) {
-      const f = raw[p];
-      if (f > 4) return null;
+    for (let r = 0, f; pw && r < ph; r++, p += n + 1) {
+      if ((f = raw[p]) > 4) return null;
       if (ct !== 3) continue;
-      const cur = raw.subarray(p + 1, p + 1 + n); // 팔레트: 필터 복원(바이트 단위) 후 인덱스 < PLTE 항목 수, 패딩 비트 제외
+      const cur = raw.subarray(p + 1, p + 1 + n); // 팔레트: 필터 복원 후 인덱스 < PLTE 수(패딩 제외)
       for (let i = 0; f && i < n; i++) {
         const [a, b, c] = [i ? cur[i - 1] : 0, up[i], i ? up[i - 1] : 0];
         const [pa, pb, pc] = [Math.abs(b - c), Math.abs(a - c), Math.abs(a + b - 2 * c)];
@@ -129,11 +128,9 @@ export async function fetchResult(raw: unknown, deadlineMs = 30_000, transport: 
   const run = async (): Promise<Fetched | Fail> => {
     const addrs = await lookup(c.url.hostname, { all: true }).catch(() => null);
     if (!addrs) return no('DNS_FAILED');
-    if (late()) return no('DEADLINE'); // 기한 후 연결 금지
     if (!addrs.length || !addrs.every((a) => isGlobalAddress(a.address))) return no('PRIVATE_NETWORK');
-    const [{ address, family }] = addrs;
-    if (late()) return no('DEADLINE'); // 주소 검사 뒤 연결 직전 재확인
-    const res = await transport(c.url, address, family, ctrl.signal).catch(() => null);
+    if (late()) return no('DEADLINE'); // DNS·주소 검사 뒤 연결 직전
+    const res = await transport(c.url, addrs[0].address, addrs[0].family, ctrl.signal).catch(() => null);
     if (!res || late()) return (res?.cancel(), no(late() ? 'DEADLINE' : 'NETWORK_ERROR'));
     ctrl.signal.addEventListener('abort', () => res.cancel(), { once: true });
     const stop = (code: string) => (res.cancel(), no(code));
@@ -156,7 +153,7 @@ export async function fetchResult(raw: unknown, deadlineMs = 30_000, transport: 
     if (late()) return no('DEADLINE');
     const bytes = new Uint8Array(Buffer.concat(chunks));
     const img = inspectPng(bytes);
-    if (late()) return no('DEADLINE'); // 검증 성공·실패보다 기한 우선
+    if (late()) return no('DEADLINE'); // 검증 결과보다 우선
     if (!img) return no('IMAGE_INVALID');
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     return late() ? no('DEADLINE') : { ok: true, bytes, mime: 'image/png', ...img, sha256 };
