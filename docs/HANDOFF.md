@@ -26,6 +26,13 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · 이미지 단가 owner 등록·조회·폐기 RPC(3e45c50b, 2차) · review
+- 1차(83점) 반영: 등록을 공식 가격표 2개 SKU(runway gpt_image_2_6_flare 1K high PNG 참조0 출력1 — 4:5 1536x1920 8cr=USD 0.08, 9:16 1088x1920 5cr=USD 0.05)와 정확한 문서 경로 2개(`/guides/pricing/`, `#gpt-image-26-flare-and-sunburst`)로 제한, 증빙을 구조화 jsonb(SKU·크레딧·USD/credit·환산)로 받아 기대값과 정확히 일치해야 등록, 단가는 기대값으로 저장, 감사 기록 증빙↔등록 행 대조 시험
+- ACL: 신규 8개 함수 스키마·시그니처 명시 revoke/grant(proname 루프 제거), private helper 이름 `imgprice_*`(기존 `imgcost_*` 권한 회귀 시험과 분리)
+- 동시성: 빈 SKU 동시 최초 등록(패자 CURRENT_PRICE_EXISTS), 동시 교체(STALE_CURRENT), 실제 `svc_image_reserve` 선행 대 폐기(폐기 대기 후 성공·dispatch PRICING_CHANGED), 폐기 선행 대 예약(PRICE_NOT_CONFIGURED·예약 0행), dblink 결과 정확히 1행 단언·최종 유효 행 수 단언
+- 시험 순서: 신규 시험 끝에 롤백 파일 적용·재적용 지문 일치 → 기존 `image_cost_rpc_test` 는 신규 RPC 설치 상태에서 실행, 그 뒤 `rollback/20261218000100_image_price_admin_rollback.sql` 후 `image_cost_test`(분할 1 롤백 검사)
+- 검증: npm ci/check/build, DB 시험 전체 통과. 운영 미적용·seed 없음·설정 OFF/0 유지, UI 후속. 남은 위험: 가격 근거는 지시 전달값(이 세션 문서 미접속) — 실제 등록 전 owner 재확인, 가격 변경 시 새 마이그레이션으로 허용표 갱신 필요
+
 ### 2026-12-18 · Claude · 이미지 단가 owner 등록·조회·폐기 RPC(3e45c50b, 1차) · review
 - 신규 `20261218000100_image_price_admin.sql` 만(기존 마이그레이션·설정 무변경, seed 없음). owner 검사 private helper + invoker wrapper 3개, 통화·가격 상한·공식 출처·확인일 31일·증빙(감사 기록)·버전 중복·유효 1개(현재 id 지정 교체, 예약과 같은 잠금 순서) 검증
 - 시험 `image_price_admin_test.sql`(권한·입력·불변·감사·설정 무변경·2세션). DB 9종·check·build 통과. 운영 미적용, UI 후속
