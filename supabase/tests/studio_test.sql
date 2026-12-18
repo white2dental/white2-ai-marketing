@@ -422,6 +422,12 @@ begin
   r := public.studio_register_asset(c, p, 'image/png', 4096, 1080, 1350, 'facility_photo', false, 'none', null, repeat('d', 64), 'lobby.png');
   perform set_config('w2test.a3', r ->> 'asset_id', false);
   perform set_config('w2test.p3', p, false);
+  -- 같은 콘텐츠·같은 작업(파일 이름) 결과를 다른 확장자로 재등록 → 유니크 위반(원자적 중복 방지)
+  insert into storage.objects (bucket_id, name, metadata)
+  values ('content-studio', replace(p, '.png', '.jpg'), '{"size":4096,"mimetype":"image/jpeg","eTag":"\"f9\""}');
+  begin perform public.studio_register_asset(c, replace(p, '.png', '.jpg'), 'image/jpeg', 4096, 1080, 1350, 'other', false, 'none', null, repeat('d', 64));
+    raise exception 'FAIL same stem other extension';
+  exception when unique_violation then raise notice 'ok: same content/file stem blocked regardless of extension'; end;
   begin perform public.svc_studio_asset_verified((r ->> 'asset_id')::uuid, auth.uid(), null, null, 4096, repeat('d', 64), 'image/png');
     raise exception 'FAIL editor called svc';
   exception when insufficient_privilege then raise notice 'ok: svc_studio_* not callable by users'; end;
@@ -451,6 +457,7 @@ begin
   if r ->> 'sha256_source' <> 'mismatch' or not (private.studio_gate(v) -> 'reasons') ? 'ASSET_INTEGRITY:ASSET_HASH_MISMATCH' then
     raise exception 'FAIL hash mismatch %', r;
   end if;
+  raise notice 'ok: verification-failed (mismatch) asset excluded from final gate';
   r := public.svc_studio_asset_verified(a, '00000000-0000-0000-0000-000000000004', oid, '"f1"', 4096, repeat('d', 64), 'image/jpeg');
   if r ->> 'sha256_source' <> 'mismatch' then raise exception 'FAIL sniffed mime mismatch %', r; end if;
   r := public.svc_studio_asset_verified(a, '00000000-0000-0000-0000-000000000004', oid, '"f1"', 4096, repeat('d', 64), 'image/png');
