@@ -28,8 +28,12 @@
 ## 작업 기록
 ### 2026-12-18 · Claude · 이미지 실행기 2B(a886e18f, 3번째 시도) · review
 - 과금 계약(12-18) 맞는 성공만 committed, storable=같은 예약·정확 센트. 위험: 원장 단가 확인, job 영속화·Storage 후속. 운영 미적용
+### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
+- 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
+- 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
+### 2026-12-18 · Claude · 게시용 패키지(3b3821f3, 9차) · review — 마지막 확인 스냅샷→상세 순차, 2차 확인 중 철회·버전 변경 E2E 0건. 경로 `/content-studio`→상세→`검수·승인`→`게시용 패키지`
 
 ### 2026-12-17 · Claude · [제작 플랫폼 연동] Runway 최소 어댑터(작업 8a07a4f0, 4번째 시도) · review (GPT 검수 대기)
 - 범위: 첫 실증용 이미지(text_to_image, gpt_image_2_6_flare) 요청·상태 판정만, 영상·출력 안전 저장은 후속. 1K 정확 규격 1536:1920(8)·1088:1920(5)만 허용. 원장 중복·동시 POST 차단, 불명 잠금, deadline abort, 상태 GET 1회·5종 분리
