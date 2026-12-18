@@ -26,6 +26,10 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-18 · Claude · SNS 발행 관리 실데이터 큐(fc378876, 1차) · review
+- `/publishing`(partial): 기존 RLS 조회 전용, 준비(미게시)·승인 철회·취소, 필터, 미연동 표시, 어댑터 타입만. DB·Studio 무변경. check/build 통과
+- 위험: 매니페스트→철회 임베드 실DB 미확인(객체·배열 처리), 최대 200건
+
 ### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
 - 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 

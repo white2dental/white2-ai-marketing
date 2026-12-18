@@ -20,6 +20,7 @@ const IMPLEMENTED: Record<string, ComponentType> = {
     import('./modules/collaboration/CollaborationPage').then((m) => ({ default: m.CollaborationPage })),
   ),
   'content-studio': lazy(() => import('./modules/studio/StudioListPage').then((m) => ({ default: m.StudioListPage }))),
+  publishing: lazy(() => import('./modules/publishing/PublishingPage').then((m) => ({ default: m.PublishingPage }))),
   settings: lazy(() => import('./modules/settings/SettingsPage').then((m) => ({ default: m.SettingsPage }))),
 };
 
