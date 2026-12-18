@@ -26,6 +26,8 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-17 · Claude · 이미지 비용 2A RPC(2c8e0e08, 5차) · review
+- 기존 키 인자 불일치 → 감사 후 즉시 REQUEST_KEY_CONFLICT(단가 잠금 미대기 시험). 운영 미적용
 
 ### 2026-12-17 · Claude · 게시용 패키지(3b3821f3, 6차) · review — 매 실행 스냅샷 재조회·승인 지문 대조 바이트로만 PNG·ZIP, 최신 실행만 적용. E2E 간헐 실패(json_agg 줄바꿈) 수정. 운영 미실증
 
