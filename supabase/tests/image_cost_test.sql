@@ -137,7 +137,6 @@ reset session_replication_role;
 -- 3) 롤백 범위·재적용 지문
 \if :{?base_rollback}
 \else
-\echo 'image_cost_test PASSED'
 \q
 \endif
 create temp table t_fp as select pg_temp.fp(true) as excl, pg_temp.fp(false) as fullv;

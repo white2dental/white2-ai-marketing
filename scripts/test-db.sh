@@ -16,11 +16,8 @@ for t in rls_test collab_test collab_auto_test collab_sched_test studio_test dev
   echo "test: $t"
   psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/$t.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
 done
-# base 롤백은 base 까지만 적용한 별도 DB
-dropdb "$DB"; createdb "$DB"
-for f in "$ROOT"/supabase/tests/local_supabase_stub.sql "$ROOT"/supabase/migrations/202612{0,1[0-6]}*.sql; do
-  psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$f"
+dropdb "$DB"; createdb "$DB"; echo "test: base rollback(별도 DB)"
+for f in "$ROOT"/supabase/{tests/local_supabase_stub,migrations/202612{0,1[0-6]}*,tests/image_cost_test}.sql; do
+  psql -q -v ON_ERROR_STOP=1 -v base_rollback=1 -d "$DB" -f "$f"
 done
-echo "test: base rollback"
-psql -q -v ON_ERROR_STOP=1 -v base_rollback=1 -d "$DB" -f "$ROOT/supabase/tests/image_cost_test.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
 dropdb "$DB"
