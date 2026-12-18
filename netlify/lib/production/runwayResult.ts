@@ -1,9 +1,4 @@
-/**
- * Runway 이미지 결과 1건 안전 다운로드·PNG 검증(서버 전용, 사용자 URL 입력 없음). 저장·등록·권한 연동은 후속 PR.
- * HTTPS·허용 호스트 정확 일치(비면 전부 차단)·IP/사용자정보/포트 금지 → DNS 결과 전부 전역 주소일 때만 검증된 IP 로
- * 직접 연결(TLS 인증서·SNI 는 원래 호스트명) · 리다이렉트 거부 · 15MB · DNS 포함 전체 deadline · 조기 거부·기한 초과 시
- * 본문 취소 · 단일 PNG 완전 검증(IHDR·CRC·IDAT 해제 크기·IEND 끝) · SHA-256. URL·키는 기록하지 않는다.
- */
+/** Runway 이미지 결과 1건 안전 다운로드·PNG 검증(서버 전용, 사용자 URL 입력 없음, URL·키 미기록). 저장·권한 연동은 후속 */
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
@@ -48,8 +43,7 @@ const CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 const DEPTHS: Record<number, number[]> = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
 const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
 
-/** 완전한 PNG 1장만 통과: 시그니처·첫 청크 IHDR(13B, 규격 조합·압축/필터 0·인터레이스 0|1)·모든 CRC·팔레트형 PLTE·
- *  IDAT 압축 해제 크기 = 폭·높이·형식 계산값·IEND 로 정확히 끝(꼬리 바이트 거부). 실패 null */
+/** 완전한 PNG 만: IHDR 규격·모든 CRC·PLTE·IDAT 해제 크기=계산값·IEND 로 정확히 끝. 실패 null */
 export function inspectPng(b: Uint8Array): { width: number; height: number } | null {
   if (b.length < 57) return null;
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -85,7 +79,7 @@ export function inspectPng(b: Uint8Array): { width: number; height: number } | n
 }
 
 export interface Resp { status: number; header(name: string): string; body: AsyncIterable<Uint8Array>; cancel(): void }
-/** 검증된 IP 로만 연결하는 GET(시험은 대역 주입). url 의 호스트명은 TLS SNI·인증서 검증·Host 헤더에만 쓰인다 */
+/** 검증된 IP 로만 연결. 호스트명은 TLS SNI·인증서 검증·Host 헤더에만 */
 export type Transport = (url: URL, ip: string, family: number, signal: AbortSignal) => Promise<Resp>;
 
 export const pinnedGet: Transport = (url, ip, family, signal) => new Promise((resolve, reject) => {
@@ -101,7 +95,7 @@ export const pinnedGet: Transport = (url, ip, family, signal) => new Promise((re
 
 export type Fetched = { ok: true; bytes: Uint8Array<ArrayBuffer>; mime: 'image/png'; width: number; height: number; sha256: string };
 
-/** 결과 1건 다운로드(전송 1회). DNS·헤더·본문·검증 전체가 하나의 deadline. ok 는 PNG 완전 검증 성공일 때만 */
+/** 결과 1건 다운로드. DNS~검증 전체가 하나의 deadline, ok 는 PNG 검증 성공일 때만 */
 export async function fetchResult(raw: unknown, deadlineMs = 30_000, transport: Transport = pinnedGet): Promise<Fetched | Fail> {
   const c = checkResultUrl(raw);
   if (!c.ok) return c;

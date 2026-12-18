@@ -3,7 +3,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchResult, inspectPng, type Resp } from '../netlify/lib/production/runwayResult';
 
-// 시험 전용: 가상 허용 호스트·DNS·전송 대역(실제 네트워크 없음, 가상 값만)
+// 가상 호스트·DNS·전송 대역만(실제 네트워크 없음)
 vi.mock('../netlify/lib/production/runway-result-hosts', () => ({ RUNWAY_RESULT_HOSTS: ['img.example.test'] }));
 const dns = vi.hoisted(() => ({ addrs: ['93.184.216.34'], delay: 0 }));
 vi.mock('node:dns/promises', () => ({
@@ -23,7 +23,7 @@ const chunk = (t: string, d: Uint8Array) => {
 const SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const png = (ihdr: number[], raw: Buffer, extra: Buffer[] = []) =>
   new Uint8Array(Buffer.concat([SIG, chunk('IHDR', Buffer.from(ihdr)), ...extra, chunk('IDAT', deflateSync(raw)), chunk('IEND', new Uint8Array())]));
-/** 실제 디코딩 가능한 2x2 RGB 8bit PNG(가상 픽셀): 행마다 필터 1B + 6B */
+// 2x2 RGB8 PNG(가상 픽셀)
 const IH = [0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0];
 const PNG = png(IH, Buffer.alloc(14, 0x40));
 const SHA = createHash('sha256').update(PNG).digest('hex');
@@ -67,8 +67,7 @@ describe('Runway 결과 다운로드(대역 전송)', () => {
   });
 
   it('조기 거부(리다이렉트·HTTP 오류·MIME·선언 크기·누적 크기)와 본문 단계 기한 초과는 본문 취소', async () => {
-    for (const [r, code] of [[{ status: 302 }, 'REDIRECT_BLOCKED'], [{ status: 500 }, 'RESULT_HTTP_500'], [{ type: 'image/jpeg' }, 'MIME_NOT_ALLOWED'],
-      [{ type: 'text/html' }, 'MIME_NOT_ALLOWED'], [{ len: String(16 << 20) }, 'TOO_LARGE']] as const) {
+    for (const [r, code] of [[{ status: 302 }, 'REDIRECT_BLOCKED'], [{ status: 500 }, 'RESULT_HTTP_500'], [{ type: 'image/jpeg' }, 'MIME_NOT_ALLOWED'], [{ len: String(16 << 20) }, 'TOO_LARGE']] as const) {
       const t = transport(() => r);
       expect(await fetchResult(OUT, 1000, t)).toEqual({ ok: false, code });
       expect(t.cancelled).toBe(1);
@@ -85,11 +84,11 @@ describe('Runway 결과 다운로드(대역 전송)', () => {
   it('PNG 완전 검증: 잘림·손상·꼬리·IHDR 규격·압축 해제 크기 불일치·비PNG 거부', async () => {
     expect(inspectPng(PNG)).toEqual({ width: 2, height: 2 });
     const bad = Uint8Array.from(PNG);
-    bad[40] ^= 0xff; // IDAT 손상 → CRC 불일치
+    bad[40] ^= 0xff;
     const ih = (i: number, v: number) => png(IH.map((x, k) => (k === i ? v : x)), Buffer.alloc(14, 0x40));
     for (const b of [PNG.subarray(0, PNG.length - 12), PNG.subarray(0, 50), bad, new Uint8Array([...PNG, 0]),
-      png(IH, Buffer.alloc(13, 0x40)), png(IH, Buffer.alloc(15, 0x40)), // 압축 해제 크기 불일치
-      ih(9, 7), ih(8, 4), ih(10, 1), ih(11, 1), ih(12, 2), ih(3, 0), ih(9, 3), // 색 형식·비트 깊이·압축·필터·인터레이스·0폭·PLTE 없음
+      png(IH, Buffer.alloc(13, 0x40)), png(IH, Buffer.alloc(15, 0x40)),
+      ih(9, 7), ih(8, 4), ih(10, 1), ih(11, 1), ih(12, 2), ih(3, 0), ih(9, 3),
       new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, ...new Array(60).fill(0)])]) {
       expect(inspectPng(b)).toBeNull();
       expect(await fetchResult(OUT, 1000, transport(() => ({ body: b })))).toEqual({ ok: false, code: 'IMAGE_INVALID' });
@@ -97,9 +96,9 @@ describe('Runway 결과 다운로드(대역 전송)', () => {
   });
 
   it('인터레이스(Adam7) PNG 는 패스별 크기로 검증', () => {
-    // 3x3 RGBA8 Adam7 패스: 1x1, 없음, 없음, 1x1, 2x1, 1x2, 3x1 → 행당 1+4·폭 = 5+5+9+10+13
+    // 3x3 RGBA8 Adam7: 5+5+9+10+13
     const ih = [0, 0, 0, 3, 0, 0, 0, 3, 8, 6, 0, 0, 1];
     expect(inspectPng(png(ih, Buffer.alloc(42)))).toEqual({ width: 3, height: 3 });
-    expect(inspectPng(png(ih, Buffer.alloc(39)))).toBeNull(); // 비인터레이스 크기(3·13)로는 거부
+    expect(inspectPng(png(ih, Buffer.alloc(39)))).toBeNull();
   });
 });

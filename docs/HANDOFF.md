@@ -27,8 +27,8 @@
 
 ## 작업 기록
 ### 2026-12-18 · Claude · Runway 결과 안전 수신 분할 1(f0cfc0cb, 4번째 시도) · review
-- 최신 지시(18시)대로 PR #12(66a96c7)·기존 커밋은 그대로 보존(강제 push 없음)하고, main 기준 새 브랜치 `claude/devloop-f0cfc0cb-png-fetch` 에 **다운로드·PNG 검증만** 분리. `netlify/lib/production/runwayResult.ts`: HTTPS·허용 호스트 정확 일치(`RUNWAY_RESULT_HOSTS` 비어 있음 = 전부 차단)·IP/사용자정보/포트 금지 → DNS 결과 전부 전역 유니캐스트일 때만 검증된 IP 로 직접 연결(TLS SNI·인증서는 원래 호스트명) · 리다이렉트 거부 · 15MB · DNS 포함 전체 deadline(DNS 단계 소진 시 연결 안 함, 조기 거부·기한 초과 시 본문 취소) · `image/png` 만 · PNG 완전 검증(IHDR 규격 조합·압축/필터 0·인터레이스·PLTE·전 청크 CRC·IDAT 해제 크기=계산값·IEND 끝) · SHA-256. 모의 대역 시험만, 실제 네트워크·DB·저장·배포·유료 호출 없음
-- 후속(PR #12 커밋 재사용): Storage 업로드·studio_register_asset·verifyAsset 연결, 서버 권한·승인 작업 매핑, 확장자 무관 유니크 마이그레이션, JPEG/WebP. 허용 호스트는 공식 근거로 정확 호스트 확인·관리자 승인 전까지 비움 유지
+- PR #12(66a96c7) 보존(강제 push 없음), main 기준 새 브랜치에 다운로드·PNG 검증만 분리: 허용 호스트 정확 일치(비어 있음=전부 차단)·전역 IP 고정 연결(TLS 는 원래 호스트명)·리다이렉트 거부·15MB·DNS 포함 deadline·본문 취소·PNG 완전 검증·SHA-256. 모의 시험만
+- 후속(PR #12 커밋 재사용): 저장·등록·verifyAsset, 서버 권한·작업 매핑, 유니크 마이그레이션, JPEG/WebP. 호스트는 공식 근거·관리자 승인 전까지 비움
 ### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
 - 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
 - 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)
