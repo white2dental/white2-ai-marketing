@@ -4,6 +4,6 @@ drop function if exists public.owner_image_price_register(text, text, text, text
   public.owner_image_price_retire(uuid, text), public.owner_image_price_list(boolean),
   private.imgprice_register(text, text, text, text, text, numeric, text, text, date, jsonb, uuid),
   private.imgprice_retire(uuid, text), private.imgprice_list(boolean),
-  private.imgprice_row(public.image_price_book), private.imgprice_expected(text);
+  private.imgprice_row(public.image_price_book);
 do $$ begin raise notice 'image_price_admin rollback applied'; end $$;
 commit;
