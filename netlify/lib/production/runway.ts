@@ -134,7 +134,8 @@ export class RunwayAdapter {
   }
 }
 
-const isHttps = (v: unknown) => {
+/** 공급사 출력 계약: https URL 문자열(check 확정 조건에도 사용) */
+export const isHttps = (v: unknown) => {
   try {
     return typeof v === 'string' && new URL(v).protocol === 'https:';
   } catch {
