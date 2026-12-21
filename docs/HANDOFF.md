@@ -26,8 +26,13 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-21 · Claude · Runway 결과 수신(f0cfc0cb 7차, PR #17) · review — 시험 압축
+### 2026-12-21 · Claude · Runway 결과 수신(f0cfc0cb 9차, PR #17) · review — 보조 청크 gAMA·sRGB·pHYs·tEXt 만 구조 검사 후 허용(그 외 거부, 실패 위험)
+### 2026-12-21 · Claude · PR #11 병합 충돌 해소(147f47cf, 1번째 시도) · review — 최신 main(690fac6)에 #11 승인본(cee5fc0)을 병합 커밋으로 재현. 유일한 충돌은 HANDOFF 작업 기록(양쪽 기록 모두 보존). 코드·시험 파일은 자동 병합되었고 승인본과 내용이 같음(새 구현 없음). check·build 통과, DB 변경 없음. 운영 미적용·게이트 OFF. 이 PR이 #11을 대체함
 ### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 6차) · review — 감사 예상↔실제 양방향 대조·수집 id 삭제. 운영 미적용
+### 2026-12-18 · Claude · 이미지 2B 축소(a886e18f, 6번째 시도) · review
+- 5차(89점) 차단 1건만 수정: 증빙 상태를 `String()` 변환 없이 `typeof === 'string'` 후 허용 상태 정확 비교. 다른 증빙이 모두 유효한 `['reserved']`·`['committed']`(및 toString 객체·null) → `STATUS_NOT_ALLOWED` 회귀. 기존 단가·FX·원장·PNG 고정 시험 유지, 실행기 36a6b30 보존. check·build 통과, DB 변경 없음. 남은 위험: 실행기 연결은 후속 PR 전 실사용 불가, 게이트 OFF·운영 미적용
+### 2026-12-18 · Claude · 이미지 2B 축소(a886e18f, 5번째 시도) · review
+- 18시 지시로 축소: `imagePriceProof.ts`(증빙 RPC 계약+순수 검증: ID·content·상태·1장·조건·공식 단가·FX 금액·정산 일치) + 어댑터 POST png·high·1장·참조 없음 고정 시험. 실행기 start/check·경합 시험은 커밋 36a6b30 에 보존(후속 독립 PR에서 재사용·재검증, 그 전 실사용 금지). 게이트 OFF·운영 미적용
 ### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
 - 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
 - 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)
