@@ -26,6 +26,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 이미지 check·정산 코어(309d41bc, 2차) · review — 1차(84점) 지적 반영: 성공 출력은 공급사 계약(`isHttps`, runway.ts export)과 같은 https URL 만 인정, `''`·공백·http·비문자열은 `OUTPUT_INVALID` 로 uncertain 유지(확정 없음). committed 응답 `applied` 누락·비불리언은 `conflict/SETTLE_APPLIED_INVALID`(duplicate 는 `applied:false` 만), uncertain 응답은 `actual_krw` null·`applied` 불리언 아니면 conflict. RPC 대역을 비 async 로 바꿔 호출 기록 후 실제 동기 throw → settle 정확히 1회·재시도 없음 검증. check·build 통과, DB 변경 없음. 남은 위험: 1차와 동일(durable job 저장·endpoint 없음, 다운로드·Storage 는 #17/#21). 이 세션은 점유 응답의 run_id 를 출력 절단으로 놓쳐 submit 불가 — 커밋만 push, 재발사 필요. 운영 미적용
 ### 2026-12-21 · Claude · 이미지 실행기 check·최종 정산 코어(309d41bc, 1차) · review — `imageCheck.ts` 순수 코어(job 계약 검증→공급사 상태 1회→증빙→svc_image_settle). pending·unknown·task id 불일치·조회 throw/reject 는 RPC 0회, 성공 1장+증빙 금액 일치만 committed(늦은 uncertain→committed 포함), 실패·취소·출력 수 불일치·증빙 실패는 uncertain 유지(해제·0원 확정 없음), 경합·중복은 applied:false→duplicate, 응답 불일치 conflict, 게이트 OFF RPC·조회 0회. check·build 통과, DB 변경 없음. 남은 위험(후속 최소 범위): durable job 저장소·endpoint 연결 없음(기존 기반에 job 테이블 없어 pure core 까지), commit 후 저장 전 재시작 시 출력 복구는 다운로드·Storage(#17/#21) 범위. 운영 미적용
 ### 2026-12-21 · Claude · 이미지 실행기 start(9149b74f, 4차) · review — 동기 throw 불확실 정산 회귀
 ### 2026-12-21 · Claude · PR #11 병합 충돌 해소(147f47cf, 1번째 시도) · review — 최신 main(690fac6)에 #11 승인본(cee5fc0)을 병합 커밋으로 재현. 유일한 충돌은 HANDOFF 작업 기록(양쪽 기록 모두 보존). 코드·시험 파일은 자동 병합되었고 승인본과 내용이 같음(새 구현 없음). check·build 통과, DB 변경 없음. 운영 미적용·게이트 OFF. 이 PR이 #11을 대체함

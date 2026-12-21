@@ -6,7 +6,7 @@
 import type { Rpc } from '../worker/engine.ts';
 import type { ImageJob } from './imageExecutor.ts';
 import { cents, fetchPriceProof } from './imagePriceProof.ts';
-import { IMAGE_RATIO_CREDITS, RUNWAY_LIVE_ENABLED, type RunwayAdapter } from './runway.ts';
+import { IMAGE_RATIO_CREDITS, RUNWAY_LIVE_ENABLED, isHttps, type RunwayAdapter } from './runway.ts';
 
 export type CheckProvider = Pick<RunwayAdapter, 'getTask'>;
 export type CheckFail = { ok: false; status: string; code: string };
@@ -38,11 +38,14 @@ export class ImageChecker {
     try { return obj(await this.o.rpc.call<unknown>('svc_image_settle', args, { timeoutMs: 10_000 })); } catch { return null; }
   }
 
-  /** 근거 없음 → uncertain 유지. 이미 uncertain 이면 applied:false·error null 도 유지로 인정 */
+  /** 근거 없음 → uncertain 유지. 이미 uncertain 이면 applied:false·error null 도 유지로 인정.
+   * RPC 계약상 uncertain 은 actual_krw null, applied 는 불리언 — 위반은 conflict */
   private async keepUncertain(j: ImageJob, code: string): Promise<CheckFail> {
     const s = await this.settle(j, 'uncertain', code), st = obj(s?.state);
-    const ok = s?.ok === true && s.error === null && st?.reservation_id === j.reservationId && st.status === 'uncertain' && typeof s.applied === 'boolean';
-    return no(ok ? 'uncertain' : typeof s?.error === 'string' ? 'conflict' : 'settle_unknown', code);
+    if (!s) return no('settle_unknown', code);
+    const ok = s.ok === true && s.error === null && st?.reservation_id === j.reservationId && st.status === 'uncertain'
+      && st.actual_krw === null && typeof s.applied === 'boolean';
+    return no(ok ? 'uncertain' : 'conflict', code);
   }
 
   async check(job: ImageJob): Promise<CheckResult> {
@@ -58,7 +61,8 @@ export class ImageChecker {
     if (tk.state === 'failed' || tk.state === 'cancelled') return this.keepUncertain(j, `PROVIDER_${String(tk.state).toUpperCase()}`);
     if (tk.state !== 'succeeded') return no('unknown', 'STATUS_UNKNOWN');
     const out = tk.outputs;
-    if (!Array.isArray(out) || out.length !== 1 || typeof out[0] !== 'string') return this.keepUncertain(j, 'OUTPUT_COUNT_MISMATCH');
+    if (!Array.isArray(out) || out.length !== 1) return this.keepUncertain(j, 'OUTPUT_COUNT_MISMATCH');
+    if (!isHttps(out[0])) return this.keepUncertain(j, 'OUTPUT_INVALID'); // '', 공백, 비 https 는 확정 근거 아님
     const outputs = [out[0]];
 
     const p = await fetchPriceProof(this.o.rpc, { ...j, states: ['dispatched', 'uncertain', 'committed'] }); // committed=중복 check(정산 감사 대조)
@@ -71,7 +75,8 @@ export class ImageChecker {
     // 다른 확정(ALREADY_SETTLED·ACTUAL_EXCEEDS_RESERVED 등) 또는 이미 같은 확정(경합·중복 check) → 이 호출 비소유
     if (s.ok !== true || s.error !== null) return no('conflict', typeof s.error === 'string' ? s.error : 'NOT_COMMITTED');
     if (st.status !== 'committed' || cents(st.max_krw) !== j.maxCents || cents(st.actual_krw) !== j.maxCents) return no('conflict', 'SETTLE_STATE_INVALID');
-    if (s.applied !== true) return no('duplicate', 'ALREADY_COMMITTED');
+    if (typeof s.applied !== 'boolean') return no('conflict', 'SETTLE_APPLIED_INVALID'); // 누락·타입 불일치
+    if (!s.applied) return no('duplicate', 'ALREADY_COMMITTED');
     return { ok: true, status: 'committed', outputs, actualCents: j.maxCents };
   }
 }
