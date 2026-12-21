@@ -71,7 +71,6 @@ async function send(url: string, init: RequestInit, ms: number): Promise<{ body:
   try {
     const text = await Promise.race([
       (async () => {
-        // redirect 재전송 차단
         const res = await globalThis.fetch(url, { ...init, redirect: 'error', signal: ctrl.signal });
         if (res.redirected || res.type === 'opaqueredirect') throw new Error('redirect');
         const t = await res.text();
