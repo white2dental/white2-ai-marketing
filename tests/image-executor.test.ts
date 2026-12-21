@@ -17,7 +17,7 @@ type Row = { id: string; status: string; max: number };
 
 function fakeDb() {
   const rows = new Map<unknown, Row>(), patch: A = {};
-  const db = { rows, patch, calls: [] as string[], settles: [] as A[], fail: new Set<string>(), lose: new Set<string>(), stub: {} as Record<string, (r: Row) => unknown> };
+  const db = { rows, patch, jobs: new Map<string, A>(), job: {} as A, regs: [] as A[], calls: [] as string[], settles: [] as A[], fail: new Set<string>(), lose: new Set<string>(), stub: {} as Record<string, (r: Row) => unknown> };
   const st = (r: Row, error: string | null = null) => ({ ok: !error, error, state: { reservation_id: r.id, status: r.status, max_krw: r.max } });
   const fns: Record<string, (a: A, r: Row) => unknown> = {
     svc_image_reserve: (a, r) => (r ? { ...st(r, r.status !== 'reserved' ? 'REQUEST_KEY_USED' : null), reused: true } : st(rows.set(a.p_key, { id: `a0000000-0000-4000-8000-00000000000${rows.size + 1}`, status: 'reserved', max: 40 }).get(a.p_key)!)),
@@ -26,6 +26,16 @@ function fakeDb() {
       ? { ...st(r, 'INVALID_TRANSITION'), applied: false } : { ...st(Object.assign(r, { status: a.p_outcome })), applied: true },
     svc_image_reservation_price_proof: (_, r) => ({ ok: true, error: null, proof: { reservation_id: r.id, content_id: C1, image_count: 1, status: r.status, max_krw: r.max,
       actual_krw: null, fx_usd_krw: 500, price_snapshot: { per_image: PRICE.per_image }, price: PRICE, ...patch } }),
+    // 원장 계약(20261221000100) 축약: 같은 예약·인자 재호출은 저장값, task 중복은 거부
+    svc_imgjob_register: (a, r) => {
+      const prev = db.jobs.get(r.id), dup = [...db.jobs.values()].some((j) => j.provider_task_id === a.p_task);
+      if (prev) return prev.provider_task_id === a.p_task ? { ok: true, error: null, job: prev } : { ok: false, error: 'JOB_ALREADY_REGISTERED' };
+      if (dup || r.status !== 'dispatched') return { ok: false, error: dup ? 'TASK_ID_CONFLICT' : 'NOT_DISPATCHED' };
+      const job = { reservation_id: r.id, content_id: a.p_content, provider_task_id: a.p_task, provider: a.p_provider, model_code: a.p_model,
+        size: a.p_size, quality: a.p_quality, image_count: a.p_count, max_krw: Number(a.p_max_krw), late: false, ...db.job };
+      db.jobs.set(r.id, job);
+      return { ok: true, error: null, job };
+    },
   };
   const call = async <T,>(fn: string, a: A) => {
     await Promise.resolve();
@@ -36,7 +46,7 @@ function fakeDb() {
     if (db.lose.has(fn)) throw new Error('lost');
     return out;
   };
-  const rpc: Rpc = { call: <T,>(fn: string, a: A) => { if (db.fail.has(`sync:${fn}`)) throw new Error('sync'); return call<T>(fn, a); } };
+  const rpc: Rpc = { call: <T,>(fn: string, a: A) => { if (fn === 'svc_imgjob_register') db.regs.push(a); if (db.fail.has(`sync:${fn}`)) throw new Error('sync'); return call<T>(fn, a); } };
   return { db, rpc };
 }
 const json = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
@@ -53,11 +63,13 @@ it('정상 1회·스냅샷·중복', async () => {
   Object.assign(i, { promptText: 'x', ratio: '1920:1080', requestKey: 'req-img-zz' });
   expect(await pr).toEqual({ ok: true, status: 'submitted',
     job: { reservationId: db.rows.get(IMG.requestKey)!.id, requestKey: IMG.requestKey, contentId: C1, taskId: TASK, ratio: IMG.ratio, maxCents: 4000 } });
-  expect(db.calls.join()).toBe('svc_image_reserve,svc_image_reservation_price_proof,svc_image_dispatch');
+  expect(db.calls.join()).toBe('svc_image_reserve,svc_image_reservation_price_proof,svc_image_dispatch,svc_imgjob_register');
+  expect(db.regs).toEqual([{ p_id: db.rows.get(IMG.requestKey)!.id, p_key: IMG.requestKey, p_content: C1, p_task: TASK, p_provider: 'runway',
+    p_model: PRICE.model_code, p_size: PRICE.size, p_quality: 'high', p_count: 1, p_max_krw: '40.00' }]);
   expect(http[0].body).toBe(`{"model":"${PRICE.model_code}","promptText":"${IMG.promptText}","ratio":"${IMG.ratio}","quality":"high","outputCount":1,"outputFormat":"png"}`);
   expect(http[0].redirect).toBe('error');
   expect(await go(rpc, IMG)).toMatchObject({ status: 'duplicate', code: 'REQUEST_KEY_USED' });
-  expect(http).toHaveLength(1);
+  expect([http.length, db.regs.length, db.settles.length]).toEqual([1, 1, 0]);
 });
 
 it('검증 실패 RPC·fetch 0', async () => {
@@ -122,3 +134,50 @@ it('미전송만 해제', async () => {
   expect([...db.rows.values()].map((r) => r.status).join()).toBe('uncertain,uncertain,released,uncertain,uncertain,uncertain,uncertain,dispatched');
 });
 
+
+it('원장 등록: 대문자 task 정규화·동일 재등록 안전', async () => {
+  const { db, rpc } = fakeDb(), up: ImageProvider = { submitImage: async () => ({ ok: true, taskId: TASK.toUpperCase() }) as never };
+  const r = await go(rpc, IMG, up);
+  expect(r).toMatchObject({ ok: true, status: 'submitted', job: { taskId: TASK } });
+  const again = await rpc.call<A>('svc_imgjob_register', db.regs[0]); // 재시작 시 같은 인자 = 저장 결과 그대로
+  expect([again.ok, again.job]).toEqual([true, db.jobs.get(db.rows.get(IMG.requestKey)!.id)]);
+  const sub = vi.fn(up.submitImage);
+  expect(await go(rpc, IMG, { submitImage: sub })).toMatchObject({ status: 'duplicate', sent: false });
+  expect([sub.mock.calls.length, db.regs.length, db.settles.length]).toEqual([0, 2, 0]);
+});
+
+it('원장 등록 실패·불명·late·불일치: submitted 금지, 재POST 없이 uncertain', async () => {
+  type D = ReturnType<typeof fakeDb>['db'];
+  const bad = (m: A) => (d: D) => { d.stub.svc_imgjob_register = (r) => ({ ok: true, error: null, job: { reservation_id: r.id, content_id: C1,
+    provider_task_id: TASK, provider: 'runway', model_code: PRICE.model_code, size: PRICE.size, quality: 'high', image_count: 1, max_krw: 40, late: false, ...m } }); };
+  const deny = (v: unknown) => (d: D) => { d.stub.svc_imgjob_register = () => v; };
+  const cases: [(d: D) => void, string][] = [
+    [(d) => d.fail.add('svc_imgjob_register'), 'JOB_REGISTER_UNKNOWN'],
+    [(d) => d.fail.add('sync:svc_imgjob_register'), 'JOB_REGISTER_UNKNOWN'],
+    [(d) => d.lose.add('svc_imgjob_register'), 'JOB_REGISTER_UNKNOWN'],
+    [(d) => { d.job.late = true; }, 'JOB_LATE'], [bad({ late: 'false' }), 'JOB_LATE'],
+    [deny({ ok: false, error: 'TASK_ID_CONFLICT' }), 'TASK_ID_CONFLICT'], [deny({ ok: false, error: 'bad code!' }), 'JOB_REGISTER_DENIED'],
+    [deny({ ok: true, error: null }), 'JOB_STATE_INVALID'], [deny({ ok: true, error: 'X', job: {} }), 'X'],
+    ...[{ reservation_id: 'a0000000-0000-4000-8000-000000000099' }, { content_id: TASK }, { provider_task_id: C1 }, { provider: 'x' },
+      { model_code: 'x' }, { size: '1088x1920' }, { quality: 'low' }, { image_count: '1' }, { max_krw: 41 }, { max_krw: '40.001' }]
+      .map((m) => [bad(m), 'JOB_STATE_INVALID'] as [(d: D) => void, string]),
+  ];
+  for (const [set, code] of cases) {
+    const http = fakeFetch(), { db, rpc } = fakeDb();
+    set(db);
+    expect(await go(rpc, IMG)).toEqual({ ok: false, status: 'uncertain', sent: true, code });
+    [db.fail, db.lose].forEach((x) => x.clear());
+    db.stub = {}; db.job = {};
+    expect(await go(rpc, IMG)).toMatchObject({ status: 'duplicate', sent: false }); // 재시작해도 재POST·재등록 없음
+    expect([http.length, db.regs.length, db.settles.map((x) => `${x.p_outcome}:${x.p_code}`).join(), db.rows.get(IMG.requestKey)!.status])
+      .toEqual([1, 1, `uncertain:${code}`, 'uncertain']);
+  }
+});
+
+it('원장 등록 실패 후 정산 불명 → settle_unknown', async () => {
+  fakeFetch();
+  const { db, rpc } = fakeDb();
+  db.fail.add('svc_imgjob_register').add('sync:svc_image_settle');
+  expect(await go(rpc, IMG)).toEqual({ ok: false, status: 'settle_unknown', sent: true, code: 'JOB_REGISTER_UNKNOWN' });
+  expect(db.rows.get(IMG.requestKey)!.status).toBe('dispatched');
+});
