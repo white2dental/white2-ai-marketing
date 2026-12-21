@@ -21,6 +21,7 @@
 2. 브랜치 `claude/funny-fermi-952vxd` 의 확인 SQL·문서 보정(실행 코드 변경 없음) main 반영 — 자동 게시 잠금 유지 상태에서 병합 가능
 3. 시험 건(0622a621) 취소·객체 정리 여부 결정(현재 유지 지시)
 4. (별도 승인) 이미지 비용 가드 → 공급사 선정·키 등록 → 실제 생성 → 제작·검수 자동 파이프라인
+   - 12-21 Claude #25 재현(9c8286fc) review: 4e957f0 blob 동일, HANDOFF만 해소
 5. (별도 승인) 발행 연동: Instagram → Facebook Pages → Threads 공식 API
 6. 과금 불확실 35원 대사 — Anthropic 콘솔 사용량과 비교 후 owner 가 화면에서 확정
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
