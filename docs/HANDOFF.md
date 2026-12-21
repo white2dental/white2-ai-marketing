@@ -27,6 +27,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 시험 의뢰 표식·공백 제목 거부(b340d78b, 1차) · review — #35(ae4090f) 이식 + 제목 앞뒤 [[:space:]] 제거를 접두어 전후 적용, 탭·개행만이면 22023·생성 0건 회귀. check·build·test-db 통과, 운영 미적용. 위험: DB 적용 전 적재 502
 ### 2026-12-21 · Claude · #29 main 정합(a62dc999, 2차) · review — 최신 main(a752259, #27/#28 병합 후)에 #29 검수본(010444f, GPT 95·CI 통과)을 병합 커밋으로 재현. 구현 2개·시험 1개 전체 blob 이 010444f 와 동일(0b92357b512c·72af4e8eabfa·b885dca6ccda). 1차 검수(88점) 지적대로 #29 에서 딸려온 #24 충돌 해소 1줄을 제거해 HANDOFF 는 이 기록 한 단락만 추가. 새 구현 없음, check·build 통과, DB·운영 변경 없음. 실행기 브랜치 제약으로 #29 대신 PR #32 사용(#29 는 이력 보존). 남은 위험: 병합 직전 main 재변경 시 재확인 필요
 ### 2026-12-21 · Claude · PNG 내부 업로드 인증 진입점(276767d4, 2차) · review — `/api/studio-asset-ingest`가 #26 코어(무수정)+verifyAsset 연결, 비환자 근거는 서버 fixture 허용 목록(미승인 PNG 403·Storage 0회). check·build 통과, 미배포. 남은 위험: 실제 작업물 PNG 는 목록 추가 전 불가, 실제 라우팅·RLS 미입증
 ### 2026-12-21 · Claude · PNG 적재 코어(acf93e4a, 3차) · review — 409·검증 후 단계 조회 회귀, 23505 재조회 복원
