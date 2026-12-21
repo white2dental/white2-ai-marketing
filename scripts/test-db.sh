@@ -12,8 +12,11 @@ for f in "$ROOT"/supabase/migrations/*.sql; do
   echo "apply: $(basename "$f")"
   psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$f"
 done
+psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/image_price_admin_test.sql" | grep PASSED
 for t in rls_test collab_test collab_auto_test collab_sched_test studio_test devloop_test image_proof_test image_cost_rpc_test image_cost_test; do
   echo "test: $t"
   psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/$t.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
 done
+dropdb "$DB"; createdb "$DB"
+for f in "$ROOT"/supabase/{tests/local_supabase_stub,migrations/202612{0,1[0-6]}*,tests/image_cost_test}.sql; do psql -q -v ON_ERROR_STOP=1 -v base_rollback=1 -d "$DB" -f "$f"; done
 dropdb "$DB"
