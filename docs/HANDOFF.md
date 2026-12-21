@@ -26,11 +26,10 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-21 · Claude · [실전 제작 병렬] 검증 이미지 내부 Storage 업로드·자산 등록(c11a77ac, 1차) · review
-- 신규 `netlify/lib/studio/assetIngest.ts`(downloader 와 분리된 입력 계약 `IngestInput`: bytes·sha256·source·nonPatient) + `ingestEnv.ts`(환경변수 조립). PNG 서명·IHDR·IEND·8192px·15MB·SHA-256 재검사 → `<content_id>/<content_id+SHA 결정적 uuid>.png` 에 사용자 토큰으로 업로드(x-upsert:false, 기존 Storage 정책) → 기존 `studio_register_asset`(사용자 토큰, RLS·건 상태·메타 대조) → 기존 `verifyAsset`(서비스 키는 클로저 안에만) → server_verified 일 때만 성공. 재시도·중복은 같은 경로 재사용(409 객체·23505 등록·기존 자산), 다른 SHA·mismatch 는 거부. 실패하면 server_verified 가 아니므로 승인·내보내기(postPackage) 계속 불가. 미리보기(AssetsPanel)·내보내기는 기존 경로 그대로 사용. 역할은 reference/final_artwork/other 만. #17/#18 코드 미사용, 마이그레이션·DB·배포 변경 없음
-- 검증: npm ci/check(단위 240, 신규 20 — **모의 HTTP**)/build 통과. 실제 Storage HTTP·DB 자산 검증은 이 세션에서 미실행(Supabase CLI·로컬 Storage 스택 없음, 운영 접근 금지). Netlify 함수 경로는 추가하지 않음(동기 함수 본문 6MB 제한 — 서버 생성 흐름이 라이브러리를 직접 호출)
-- 운영 실증: 이 세션은 관리자 로그인 토큰이 없어 미실행. 재현: 운영 `/content-studio` → 진행 중 시험 건 상세 → 자산 → 비환자 시험 PNG 1개 업로드 → `서버 검증` → 배지 "서버 검증됨" 확인(기존 배포의 업로드·`/api/studio-asset-verify` 경로, 새 배포 불필요). 서버 적재 경로 자체의 운영 실증은 이 브랜치 배포 승인 후
-- 남은 위험: 결정적 경로라 같은 건·같은 바이트는 한 자산만 생성(의도), 고아 객체 정리는 기존 admin 삭제 정책에 의존
+### 2026-12-21 · Claude · [실전 제작 병렬] 검증 이미지 Storage 적재·자산 등록(c11a77ac, 1차) · review
+- 신규 `netlify/lib/studio/assetIngest.ts`·`ingestEnv.ts`: downloader 와 분리된 입력 계약 → PNG·SHA 재검사 → 결정적 불변 경로 사용자 토큰 업로드 → 기존 `studio_register_asset` → 기존 `verifyAsset`, server_verified 만 성공(재시도·중복 재사용, 실패 시 발행 차단). DB·배포 변경 없음
+- 검증: check(신규 12 — **모의 HTTP**)/build 통과. 실제 Storage HTTP·DB 자산 검증 미실행(Supabase CLI·로컬 Storage 스택 없음). Netlify 함수는 미추가(동기 본문 6MB 제한, 서버 생성 흐름이 직접 호출)
+- 운영 실증 미실행(관리자 토큰 없음). 재현: `/content-studio` → 진행 중 시험 건 → 자산 → 비환자 PNG 1개 업로드 → `서버 검증` → "서버 검증됨"
 ### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 6차) · review — 감사 예상↔실제 양방향 대조·수집 id 삭제. 운영 미적용
 ### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
 - 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용

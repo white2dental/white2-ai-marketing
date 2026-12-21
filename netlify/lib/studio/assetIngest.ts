@@ -1,19 +1,7 @@
 /**
- * Content Studio 서버 자산 적재 — 검증된 PNG 바이트 → 내부 Storage(새 불변 경로) → 자산 등록 → 서버 지문 확인.
- *
- * 입력 계약(IngestInput)은 내려받기(downloader)와 분리된 별도 계약이다. 내려받기 쪽은 바이트·SHA-256·출처만
- * 넘기고, 이 모듈은 그 바이트를 다시 검사(PNG 서명·IHDR·IEND·크기·SHA-256)한 뒤에만 저장한다.
- *
- * 권한 경계(기존 계약 재사용, 새 DB 객체 없음):
- *  - 업로드·등록·조회는 **요청 사용자 토큰**으로 호출 → 기존 Storage 정책(studio_object_insertable: editor 이상·
- *    진행 중 제작 건·미등록 경로)·studio_register_asset(collab_require editor·건 상태·저장소 메타 대조)·RLS 그대로 적용.
- *  - 서버 SHA 확인은 기존 verifyAsset(서비스 키는 호출자 클로저 안에만, 이 모듈 deps 에 없음)을 주입받아 호출.
- *  - 저장 경로는 <content_id>/<결정적 uuid>.png (content_id+SHA-256 에서 유도) → 같은 바이트 재시도는 같은 경로,
- *    덮어쓰기 없음(x-upsert:false, update 정책 없음). 중복·재시도는 기존 객체/자산을 재사용하고, 경로에 다른 바이트가
- *    있으면 서버 검증이 mismatch 로 남겨 발행 게이트(ASSET_NOT_VERIFIED)가 막는다.
- *  - 어느 단계든 실패하면 server_verified 가 되지 않으므로 승인·내보내기(postPackage)는 계속 불가(실패 시 닫힘).
- *
- * 환경변수를 읽지 않는다(설정은 호출자 주입). 외부 AI·유료 API 호출 없음.
+ * 검증 PNG 바이트 → Storage 새 불변 경로 → 자산 등록 → 서버 SHA 확인. 입력 계약은 downloader 와 분리, 바이트 재검사.
+ * 업로드·등록은 사용자 토큰(기존 Storage 정책·RLS), 검증은 주입된 verifyAsset(서비스 키는 이 모듈에 없음).
+ * 경로는 content_id+SHA 결정적(재시도·중복 재사용, 덮어쓰기 없음). server_verified 가 아니면 실패 → 발행 차단.
  */
 import { createHash } from 'node:crypto';
 import { MAX_ASSET_BYTES, STUDIO_BUCKET, type VerifyResult } from './assetVerify.ts';
@@ -22,7 +10,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SHA_RE = /^[0-9a-f]{64}$/;
 const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const IEND_TAIL = [0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
-/** 서버 적재로 등록 가능한 역할(잠금 원본·인물·임상 역할은 제외 — 생성·시험 이미지 전용) */
+/** 인물·임상·로고 역할 제외 */
 export const INGEST_ROLES = ['reference', 'final_artwork', 'other'] as const;
 export const MAX_DIMENSION = 8192;
 
@@ -30,23 +18,20 @@ export const MAX_DIMENSION = 8192;
 export type IngestInput = {
   contentId: string;
   bytes: Uint8Array;
-  /** 내려받기 쪽이 계산한 SHA-256(소문자 hex). 바이트와 다르면 거부 */
   sha256: string;
   role?: (typeof INGEST_ROLES)[number];
-  /** 출처 표시(예: fixture, mock, 공급사 코드) — 원본 파일명에만 쓰고 식별 정보는 넣지 않는다 */
+  /** 출처 코드(fixture·mock·공급사), 파일명에만 */
   source: string;
-  /** 비환자·비식별 이미지임을 호출자가 명시해야 한다(아니면 거부) */
+  /** 비환자·비식별 명시(필수) */
   nonPatient: true;
 };
 
 export type IngestDeps = {
   fetchFn: typeof fetch;
   supabaseUrl: string;
-  /** 공개(anon/publishable) 키 */
   anonKey: string;
-  /** 요청 사용자 access token — RLS·Storage 정책이 이 사용자 기준으로 적용된다 */
+  /** 요청 사용자 토큰(RLS 적용) */
   userToken: string;
-  /** 기존 서버 검증(verifyAsset 를 서비스 키로 감싼 클로저) */
   verify: (assetId: string) => Promise<VerifyResult>;
   timeoutMs?: number;
 };
@@ -56,7 +41,7 @@ export type IngestResult =
   | { ok: true; asset_id: string; storage_path: string; sha256: string; width: number; height: number; reused: boolean }
   | { ok: false; stage: IngestStage; error: string; asset_id?: string };
 
-/** PNG 서명·첫 청크 IHDR·끝 IEND 를 확인하고 크기를 읽는다. 아니면 null */
+/** PNG 서명·IHDR·IEND 확인 후 크기, 아니면 null */
 export function readPngSize(b: Uint8Array): { width: number; height: number } | null {
   if (b.length < 8 + 25 + 12) return null;
   if (!PNG_SIG.every((v, i) => b[i] === v)) return null;
@@ -70,7 +55,7 @@ export function readPngSize(b: Uint8Array): { width: number; height: number } | 
   return { width, height };
 }
 
-/** content_id + SHA-256 에서 유도한 결정적 uuid(형식 v5 비트) — 같은 바이트 재시도는 같은 경로 */
+/** content_id+SHA-256 결정적 경로 */
 export function ingestPath(contentId: string, sha256: string): string {
   const h = createHash('sha256').update(`w2-studio-ingest:v1:${contentId}:${sha256}`).digest();
   h[6] = (h[6] & 0x0f) | 0x50;
@@ -85,7 +70,7 @@ export async function ingestVerifiedPng(deps: IngestDeps, input: IngestInput): P
   const fail = (stage: IngestStage, error: string, asset_id?: string): IngestResult =>
     ({ ok: false, stage, error, ...(asset_id ? { asset_id } : {}) });
 
-  // 1) 입력 재검사 — 내려받기 결과를 그대로 믿지 않는다
+  // 1) 입력 재검사
   if (input.nonPatient !== true) return fail('input', 'NON_PATIENT_REQUIRED');
   if (!UUID_RE.test(input.contentId)) return fail('input', 'INVALID_CONTENT_ID');
   if (!(input.bytes instanceof Uint8Array) || input.bytes.length === 0) return fail('input', 'EMPTY');
@@ -113,7 +98,7 @@ export async function ingestVerifiedPng(deps: IngestDeps, input: IngestInput): P
   };
   const httpErr = (r: Response) => (r.status === 401 || r.status === 403 ? 'FORBIDDEN' : `HTTP_${r.status}`);
 
-  // 2) 이미 등록된 같은 경로(재시도·중복)인지 — 사용자 토큰·RLS 로 조회
+  // 2) 같은 경로 기존 자산(재시도·중복)
   const lookup = async (): Promise<Existing | null | 'error'> => {
     const r = await call(`${base}/rest/v1/content_assets?select=id,sha256,sha256_source&storage_path=eq.${encodeURIComponent(path)}`,
       { method: 'GET', headers: { ...auth, accept: 'application/json' } });
@@ -126,7 +111,7 @@ export async function ingestVerifiedPng(deps: IngestDeps, input: IngestInput): P
   let reused = false;
 
   if (!existing) {
-    // 3) 새 불변 경로에 업로드(덮어쓰기 금지). 이미 객체가 있으면(이전 시도 중단) 재사용하고 서버 검증이 바이트를 판정
+    // 3) 업로드(덮어쓰기 금지). 객체가 이미 있으면 재사용, 바이트는 서버 검증이 판정
     const up = await call(`${base}/storage/v1/object/${STUDIO_BUCKET}/${path}`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'image/png', 'x-upsert': 'false', 'cache-control': 'no-store' },
@@ -140,7 +125,7 @@ export async function ingestVerifiedPng(deps: IngestDeps, input: IngestInput): P
       reused = true;
     }
 
-    // 4) 기존 등록 RPC(사용자 토큰) — 건 상태·경로 형식·저장소 메타(크기·MIME) 대조는 DB 가 한다
+    // 4) 기존 등록 RPC — 건 상태·경로·저장소 메타 대조는 DB
     const reg = await call(`${base}/rest/v1/rpc/studio_register_asset`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json' },
@@ -154,7 +139,7 @@ export async function ingestVerifiedPng(deps: IngestDeps, input: IngestInput): P
     if (!reg.ok) {
       const b = (await reg.json().catch(() => null)) as { code?: string } | null;
       if (b?.code !== '23505') return fail('register', b?.code ? `DB_${b.code}` : httpErr(reg));
-      // 동시 적재가 먼저 등록함 → 그 자산을 재사용
+      // 동시 등록 → 재사용
       existing = await lookup();
       if (!existing || existing === 'error') return fail('register', 'REGISTER_RACE_LOOKUP_FAILED');
     } else {
@@ -172,7 +157,7 @@ export async function ingestVerifiedPng(deps: IngestDeps, input: IngestInput): P
   }
   if (existing.sha256_source === 'mismatch') return fail('verify', 'SERVER_MISMATCH', existing.id);
 
-  // 5) 기존 서버 검증으로 실제 저장 바이트의 SHA-256·형식·객체 지문 확인 — server_verified 일 때만 성공
+  // 5) 기존 서버 검증 — server_verified 만 성공
   const v = await deps.verify(existing.id);
   if (!v.ok) return fail('verify', v.error, existing.id);
   if (v.sha256_source !== 'server_verified') return fail('verify', 'SERVER_MISMATCH', existing.id);
