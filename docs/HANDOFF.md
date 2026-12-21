@@ -9,6 +9,7 @@
 - Phase 1: 운영 적용 완료 (Supabase 테이블·RLS, 소유자 로그인, Netlify 배포)
 - Phase 2-A 공동 협업 엔진 / 2-B 자동 협업 엔진 / 2-C 정기 자동 실행: 모두 운영 적용. 워커 live·실제 호출 ON·비상 정지 OFF·15분, 정기 실행 ON(관리자 설정). 최근 정기 실행 정상 완료
 - **Phase 3-A Content Studio**: main 병합·운영 DB 적용 완료(작업 b14b9bd9). Netlify 자동 게시 잠금 상태(관리자 보고 기준). 운영 배포 근거 deploy_id `6b1a754f786dfdc83fb78410`(정기 실행 기록, commit 매핑은 Netlify API 미조회로 독립 확인 안 됨). AI 이미지 생성 미연동(모의만)
+- **이미지 작업 ID 원장(PR #22 → 44b66ebb 대체 PR)**: #22 검수본(5bd6a985, GPT 96점) 마이그레이션·시험·rollback·test-db.sh 블롭을 최신 main(c42ff3f) 위에 동일 SHA로 재현, HANDOFF 충돌만 해소(#22 작업 기록 2줄은 #22 이력에 보존). 운영 DB 미적용·실행기 연결 후속
 - 시험 건 유지: content `0622a621-…`(stage brief), asset `5a16b7f4-…`(server_verified). 정리는 관리자 지시 시에만
 - 과금 불확실 35원(HTTP 401, 2026-12-08): 미대사, 변경 금지
 - **개발 협업 자동화(작업 893067f3)**: GPT 1~3차(72·84·89점) 지적 반영·로컬 재검증 완료(4번째 시도, 관리자 보류 해제로 1회 추가), **GPT 재검수 대기 · 운영 미적용**. 신규 마이그레이션 `20261212000100_dev_loop.sql`, 함수 3개, 관리자 패널. 설계·관리자 1회 연결 절차: docs/DEV_AUTOMATION.md
