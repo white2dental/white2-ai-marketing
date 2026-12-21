@@ -7,18 +7,29 @@ do $$ begin
   exception when insufficient_privilege then raise notice 'ok: viewer create blocked'; end;
 end $$;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000004', false);
--- 잘못된 제목·본문 거부
+-- 잘못된 제목·본문 거부. 제목 사례는 정상 생성되는 본문(good)에서 title 만 바꿔 제목 검증만 입증
 do $$
-declare b jsonb; c int := (select count(*) from public.contents);
+declare
+  good jsonb := '{"title":"제목 대조","deliverable":"ad_image","brand":"b","purpose":"p","channel":"instagram_feed","formats":[{"ratio":"1:1","width":1080,"height":1080}]}';
+  b jsonb; v_msg text; c int := (select count(*) from public.contents);
 begin
-  foreach b in array array['{"deliverable":"ad_image"}', '{"title":"   "}', '{"title":" [시험]  "}', '{"title":null}',
-    '{"title":"\t\n\r"}', '{"title":"[시험]\t\n"}', '{"title":"\n[시험] \t\r\n"}', '{"title":"\t가\n"}',
-    null, 'null', '[]', '"제목"']::jsonb[]
+  foreach b in array array[good - 'title', good || '{"title":null}', good || '{"title":"   "}', good || '{"title":" [시험]  "}',
+    good || '{"title":"\t\n\r"}', good || '{"title":"[시험]\t\n"}', good || '{"title":"\n[시험] \t\r\n"}', good || '{"title":"\t가\n"}']
   loop
+    begin perform public.studio_create_test(b); raise exception 'FAIL accepted %', b;
+    exception when invalid_parameter_value then
+      get stacked diagnostics v_msg = message_text;
+      if v_msg <> 'title 2..120 chars required' then raise exception 'FAIL not title error: % / %', b, v_msg; end if;
+    end;
+    if (select count(*) from public.contents) <> c then raise exception 'FAIL created %', b; end if;
+  end loop;
+  foreach b in array array[null, 'null', '[]', '"제목"']::jsonb[] loop
     begin perform public.studio_create_test(b); raise exception 'FAIL accepted %', b;
     exception when invalid_parameter_value then null; end;
   end loop;
   if (select count(*) from public.contents) <> c then raise exception 'FAIL created'; end if;
+  perform public.studio_create_test(good);  -- 대조: 같은 본문은 정상 생성
+  if (select count(*) from public.contents) <> c + 1 then raise exception 'FAIL control body'; end if;
   raise notice 'ok: bad title/brief rejected';
 end $$;
 do $$
@@ -64,7 +75,7 @@ do $$ declare u text; begin
 end $$;
 reset role;
 do $$ begin
-  if (select count(*) from public.audit_logs where action = 'studio.create_test') <> 3
+  if (select count(*) from public.audit_logs where action = 'studio.create_test') <> 4
      or (select count(*) from public.audit_logs where action in ('studio.create', 'studio.create_test')
           and entity_id = current_setting('w2.test_cid')) <> 2 then raise exception 'FAIL audit'; end if;
   if has_function_privilege('anon', 'public.studio_is_test(uuid)', 'execute')
