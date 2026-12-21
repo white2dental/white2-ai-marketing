@@ -26,6 +26,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 승인 위임 설계(615eb67c, 1차) · review — 서버가 main 우회 목록(Administration 권한 필요)·Netlify 자동 게시 잠금(API 미연결)을 확인할 수 없어 승인 경로는 미구현. 설계 `docs/devloop/APPROVAL_DELEGATION.md` + 미연결 순수 판정기 `approvalDelegation.ts`(기본 OFF·owner·만료·확인 불가 시 거부) 시험 42건. check·build 통과, DB·설정·토큰 무변경. 남은 위험: owner 의 확인 수단 결정 전 2단계 이후 진행 금지
 ### 2026-12-21 · Claude · PNG 적재 코어(acf93e4a, 3차) · review — 409·검증 후 단계 조회 회귀, 23505 재조회 복원
 ### 2026-12-21 · Claude · 이미지 실행기 start(9149b74f, 4차) · review — 동기 throw 불확실 정산 회귀
 ### 2026-12-21 · Claude · PR #11 병합 충돌 해소(147f47cf, 1번째 시도) · review — 최신 main(690fac6)에 #11 승인본(cee5fc0)을 병합 커밋으로 재현. 유일한 충돌은 HANDOFF 작업 기록(양쪽 기록 모두 보존). 코드·시험 파일은 자동 병합되었고 승인본과 내용이 같음(새 구현 없음). check·build 통과, DB 변경 없음. 운영 미적용·게이트 OFF. 이 PR이 #11을 대체함
