@@ -1,4 +1,4 @@
-/** Runway 결과 1건 안전 다운로드·PNG 검증(서버 전용, URL·키 미기록). 저장·권한은 후속 */
+/** Runway 결과 안전 수신·PNG 검증(서버 전용, URL 미기록) */
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { request } from 'node:https';
@@ -6,8 +6,8 @@ import { BlockList, isIP } from 'node:net';
 import { crc32, inflateSync } from 'node:zlib';
 import { RUNWAY_RESULT_HOSTS } from './runway-result-hosts.ts';
 
-export const MAX_RESULT_BYTES = 15 << 20;
-const MAX_RAW_BYTES = 64 << 20; // 압축 폭탄 차단
+const MAX_BYTES = 15 << 20;
+const MAX_RAW = 64 << 20;
 export type Fail = { ok: false; code: string };
 const no = (code: string): Fail => ({ ok: false, code });
 
@@ -20,13 +20,12 @@ for (const c of ('0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 
 const V6_GLOBAL = new BlockList();
 V6_GLOBAL.addSubnet('2000::', 3, 'ipv6');
 
-/** 전역 유니캐스트만 true(기본 거부, IPv4 내장 표기·zone 거부) */
 export function isGlobalAddress(ip: string): boolean {
   if (isIP(ip) === 4) return !SPECIAL.check(ip, 'ipv4');
   return isIP(ip) === 6 && !/[.%]/.test(ip) && V6_GLOBAL.check(ip, 'ipv6') && !SPECIAL.check(ip, 'ipv6');
 }
 
-export function checkResultUrl(raw: unknown): { ok: true; url: URL } | Fail {
+function checkUrl(raw: unknown): URL | Fail {
   const u = URL.canParse(String(raw)) ? new URL(String(raw)) : null;
   if (!u) return no('URL_INVALID');
   if (u.protocol !== 'https:') return no('URL_NOT_HTTPS');
@@ -34,15 +33,14 @@ export function checkResultUrl(raw: unknown): { ok: true; url: URL } | Fail {
   if (u.port) return no('URL_PORT');
   const host = u.hostname.toLowerCase();
   if (isIP(host.replace(/^\[|\]$/g, '')) || !RUNWAY_RESULT_HOSTS.includes(host)) return no('HOST_NOT_ALLOWED');
-  return { ok: true, url: u };
+  return u;
 }
 
 const D8 = [8, 16];
-const FMT: Record<number, [number, number[]]> = { 0: [1, [1, 2, 4, ...D8]], 2: [3, D8], 3: [1, [1, 2, 4, 8]], 4: [2, D8], 6: [4, D8] }; // 채널 수, 비트 깊이
+const FMT: Record<number, [number, number[]]> = { 0: [1, [1, 2, 4, ...D8]], 2: [3, D8], 3: [1, [1, 2, 4, 8]], 4: [2, D8], 6: [4, D8] };
 const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
-const CRITICAL = ['IHDR', 'PLTE', 'IDAT', 'IEND'];
 
-/** 완전한 PNG 만(IHDR·CRC·청크 순서·해제 크기·행 필터 0~4·팔레트 인덱스·IEND 끝), 실패 null */
+/** 완전한 PNG 만(CRC·청크 순서·해제 크기·행 필터·팔레트 인덱스), 아니면 null */
 export function inspectPng(b: Uint8Array): { width: number; height: number } | null {
   if (b.length < 57) return null;
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -54,7 +52,7 @@ export function inspectPng(b: Uint8Array): { width: number; height: number } | n
     const len = dv.getUint32(o);
     t = String.fromCharCode(...b.subarray(o + 4, o + 8));
     if (o + 12 + len > b.length || crc32(b.subarray(o + 4, o + 8 + len)) !== dv.getUint32(o + 8 + len)) return null;
-    if (!/^[A-Za-z]{4}$/.test(t) || (t < 'a' && !CRITICAL.includes(t))) return null; // 대문자 시작 = 필수 청크
+    if (!/^[A-Za-z]{4}$/.test(t) || (t < 'a' && !'IHDR PLTE IDAT IEND'.includes(t))) return null;
     if ((o === 8) !== (t === 'IHDR') || (t === 'IHDR' && len !== 13) || (t === 'IEND' && len)) return null;
     if (t === 'PLTE' && (plte || idat.length || !len || len % 3 || len > 768)) return null;
     if (t === 'IDAT' && idat.length && prev !== 'IDAT') return null;
@@ -72,7 +70,7 @@ export function inspectPng(b: Uint8Array): { width: number; height: number } | n
   const passes = b[28] === 0 ? [[w, h]] : ADAM7.map(([xs, ys, dx, dy]) => [span(w, xs, dx), span(h, ys, dy)]);
   const stride = (pw: number) => 1 + Math.ceil((pw * ch * depth) / 8);
   const expected = passes.reduce((a, [pw, ph]) => a + (pw && ph ? ph * stride(pw) : 0), 0);
-  if (expected > MAX_RAW_BYTES) return null;
+  if (expected > MAX_RAW) return null;
   let raw: Buffer | undefined;
   try {
     raw = inflateSync(Buffer.concat(idat), { maxOutputLength: expected + 1 });
@@ -85,7 +83,7 @@ export function inspectPng(b: Uint8Array): { width: number; height: number } | n
     for (let r = 0, f; pw && r < ph; r++, p += n + 1) {
       if ((f = raw[p]) > 4) return null;
       if (ct !== 3) continue;
-      const cur = raw.subarray(p + 1, p + 1 + n); // 팔레트: 필터 복원 후 인덱스 < PLTE 수(패딩 제외)
+      const cur = raw.subarray(p + 1, p + 1 + n); // 필터 복원 후 인덱스 < PLTE 수
       for (let i = 0; f && i < n; i++) {
         const [a, b, c] = [i ? cur[i - 1] : 0, up[i], i ? up[i - 1] : 0];
         const [pa, pb, pc] = [Math.abs(b - c), Math.abs(a - c), Math.abs(a + b - 2 * c)];
@@ -99,26 +97,25 @@ export function inspectPng(b: Uint8Array): { width: number; height: number } | n
 }
 
 export interface Resp { status: number; header(name: string): string; body: AsyncIterable<Uint8Array>; cancel(): void }
-/** 검증 IP 로만 연결, 호스트명은 TLS·Host 에만 */
+/** 검증 IP 로만 연결, 호스트명은 TLS·Host 에만(재조회 없음) */
 export type Transport = (url: URL, ip: string, family: number, signal: AbortSignal) => Promise<Resp>;
 
 export const pinnedGet: Transport = (url, ip, family, signal) => new Promise((resolve, reject) => {
   const req = request({
     hostname: url.hostname, servername: url.hostname, path: url.pathname + url.search, method: 'GET', agent: false,
     rejectUnauthorized: true, signal, headers: { accept: 'image/png' },
-    // 재조회 없음(재바인딩 차단)
     lookup: ((_h: string, o: { all?: boolean }, cb: (...a: unknown[]) => void) => (o?.all ? cb(null, [{ address: ip, family }]) : cb(null, ip, family))) as never,
   }, (res) => resolve({ status: res.statusCode ?? 0, header: (n) => String(res.headers[n] ?? ''), body: res, cancel: () => res.destroy() }));
   req.on('error', reject);
   req.end();
 });
 
-export type Fetched = { ok: true; bytes: Uint8Array<ArrayBuffer>; mime: 'image/png'; width: number; height: number; sha256: string };
+type Fetched = { ok: true; bytes: Uint8Array<ArrayBuffer>; mime: 'image/png'; width: number; height: number; sha256: string };
 
-/** DNS~해시 전체가 단조 시계 기한 하나(동기 단계는 시계 직접 확인), ok 는 기한 안 검증 성공만 */
+/** DNS~해시 전체에 단조 시계 기한, ok 는 기한 안 검증 성공만 */
 export async function fetchResult(raw: unknown, deadlineMs = 30_000, transport: Transport = pinnedGet): Promise<Fetched | Fail> {
-  const c = checkResultUrl(raw);
-  if (!c.ok) return c;
+  const u = checkUrl(raw);
+  if (!(u instanceof URL)) return u;
   const ctrl = new AbortController();
   const limit = Math.min(Math.max(deadlineMs, 1), 60_000);
   const end = performance.now() + limit;
@@ -126,41 +123,34 @@ export async function fetchResult(raw: unknown, deadlineMs = 30_000, transport: 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<Fail>((res) => (timer = setTimeout(() => (ctrl.abort(), res(no('DEADLINE'))), limit)));
   const run = async (): Promise<Fetched | Fail> => {
-    const addrs = await lookup(c.url.hostname, { all: true }).catch(() => null);
+    const addrs = await lookup(u.hostname, { all: true }).catch(() => null);
     if (!addrs) return no('DNS_FAILED');
     if (!addrs.length || !addrs.every((a) => isGlobalAddress(a.address))) return no('PRIVATE_NETWORK');
-    if (late()) return no('DEADLINE'); // DNS·주소 검사 뒤 연결 직전
-    const res = await transport(c.url, addrs[0].address, addrs[0].family, ctrl.signal).catch(() => null);
+    if (late()) return no('DEADLINE');
+    const res = await transport(u, addrs[0].address, addrs[0].family, ctrl.signal).catch(() => null);
     if (!res || late()) return (res?.cancel(), no(late() ? 'DEADLINE' : 'NETWORK_ERROR'));
     ctrl.signal.addEventListener('abort', () => res.cancel(), { once: true });
     const stop = (code: string) => (res.cancel(), no(code));
-    if (res.status >= 300 && res.status < 400) return stop('REDIRECT_BLOCKED');
-    if (res.status < 200 || res.status > 299) return stop(`RESULT_HTTP_${res.status}`);
+    if (res.status !== 200) return stop(res.status >= 300 && res.status < 400 ? 'REDIRECT_BLOCKED' : `RESULT_HTTP_${res.status}`);
     if (res.header('content-type').split(';')[0].trim().toLowerCase() !== 'image/png') return stop('MIME_NOT_ALLOWED');
-    if (Number(res.header('content-length')) > MAX_RESULT_BYTES) return stop('TOO_LARGE');
+    if (Number(res.header('content-length')) > MAX_BYTES) return stop('TOO_LARGE');
     const chunks: Uint8Array[] = [];
     let total = 0;
     try {
       for await (const ch of res.body) {
         if (late()) return stop('DEADLINE');
         total += ch.length;
-        if (total > MAX_RESULT_BYTES) return stop('TOO_LARGE');
+        if (total > MAX_BYTES) return stop('TOO_LARGE');
         chunks.push(ch);
       }
     } catch {
       return stop(late() ? 'DEADLINE' : 'NETWORK_ERROR');
     }
-    if (late()) return no('DEADLINE');
     const bytes = new Uint8Array(Buffer.concat(chunks));
     const img = inspectPng(bytes);
-    if (late()) return no('DEADLINE'); // 검증 결과보다 우선
-    if (!img) return no('IMAGE_INVALID');
+    if (!img || late()) return no(late() ? 'DEADLINE' : 'IMAGE_INVALID');
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     return late() ? no('DEADLINE') : { ok: true, bytes, mime: 'image/png', ...img, sha256 };
   };
-  try {
-    return await Promise.race([run(), deadline]);
-  } finally {
-    clearTimeout(timer);
-  }
+  return Promise.race([run(), deadline]).finally(() => clearTimeout(timer));
 }
