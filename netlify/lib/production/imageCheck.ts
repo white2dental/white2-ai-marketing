@@ -62,7 +62,7 @@ export class ImageChecker {
     if (tk.state !== 'succeeded') return no('unknown', 'STATUS_UNKNOWN');
     const out = tk.outputs;
     if (!Array.isArray(out) || out.length !== 1) return this.keepUncertain(j, 'OUTPUT_COUNT_MISMATCH');
-    if (!isHttps(out[0])) return this.keepUncertain(j, 'OUTPUT_INVALID'); // '', 공백, 비 https 는 확정 근거 아님
+    if (!isHttps(out[0]) || (out[0] as string).trim() !== out[0]) return this.keepUncertain(j, 'OUTPUT_INVALID'); // '', 공백·앞뒤 공백, 비 https 는 확정 근거 아님
     const outputs = [out[0]];
 
     const p = await fetchPriceProof(this.o.rpc, { ...j, states: ['dispatched', 'uncertain', 'committed'] }); // committed=중복 check(정산 감사 대조)

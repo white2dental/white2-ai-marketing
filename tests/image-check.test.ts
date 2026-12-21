@@ -95,7 +95,7 @@ it('pending·unknown·응답 불일치: RPC 0회', async () => {
 it('근거 없음 → uncertain 유지(해제·0원 확정 없음)', async () => {
   const cases: [unknown, string][] = [[task('failed'), 'PROVIDER_FAILED'], [task('cancelled'), 'PROVIDER_CANCELLED'],
     [task('succeeded', { outputs: [OUT, OUT] }), 'OUTPUT_COUNT_MISMATCH'], [task('succeeded', { outputs: [] }), 'OUTPUT_COUNT_MISMATCH'],
-    ...['', '   ', 'http://example.invalid/a.png', 'not a url', null, 1].map((o) => [task('succeeded', { outputs: [o] }), 'OUTPUT_INVALID'] as [unknown, string])];
+    ...['', '   ', ` ${OUT}`, `${OUT}\n`, 'http://example.invalid/a.png', 'not a url', null, 1].map((o) => [task('succeeded', { outputs: [o] }), 'OUTPUT_INVALID'] as [unknown, string])];
   for (const [t, code] of cases) {
     const { db, rpc } = fakeDb();
     expect(await run(rpc, prov(t))).toEqual({ ok: false, status: 'uncertain', code });
