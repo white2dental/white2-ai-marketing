@@ -26,6 +26,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 이미지 실행기 start(9149b74f, 2차) · review — 1차 사전 차단(시험 파일 추가 줄의 전화번호 형식) 수정: SENSITIVE_INPUT 회귀 입력을 실행 시 조합(`['01','0-0000-0000'].join('')`)해 diff 에 전화번호 형식 원문 없음(가상 값, 실제 개인정보·비밀 아님 → 키 교체 불필요). 구현 변경 없음. check·build 통과
 ### 2026-12-21 · Claude · 이미지 실행기 start(9149b74f, 1차) · review — main(d49b032)에서 `imageExecutor.ts` start 만(36a6b30 기반, main 증빙 재사용). 게이트 OFF RPC/fetch 0, 불명·경쟁·중복 fail closed, 명백 미전송만 released, POST redirect 거부. check·build 통과. 남은 위험: check/정산 다음 PR, 운영 활성화 별도 승인 전 금지
 ### 2026-12-21 · Claude · PR #11 병합 충돌 해소(147f47cf, 1번째 시도) · review — 최신 main(690fac6)에 #11 승인본(cee5fc0)을 병합 커밋으로 재현. 유일한 충돌은 HANDOFF 작업 기록(양쪽 기록 모두 보존). 코드·시험 파일은 자동 병합되었고 승인본과 내용이 같음(새 구현 없음). check·build 통과, DB 변경 없음. 운영 미적용·게이트 OFF. 이 PR이 #11을 대체함
 ### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 6차) · review — 감사 예상↔실제 양방향 대조·수집 id 삭제. 운영 미적용

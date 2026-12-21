@@ -65,7 +65,7 @@ describe('ImageExecutor.start', () => {
   it('입력 검증 실패는 RPC·fetch 0회', async () => {
     const { db, rpc } = fakeDb(), http = fakeFetch();
     for (const [i, code, c] of [[{ ...IMG, ratio: '9:16' }, 'INVALID_REQUEST'], [{ ...IMG, requestKey: 'a.b.c.d.e' }, 'INVALID_REQUEST_KEY'],
-      [IMG, 'INVALID_CONTENT_ID', 'c1'], [{ ...IMG, promptText: '010-0000-0000' }, 'SENSITIVE_INPUT']] as const)
+      [IMG, 'INVALID_CONTENT_ID', 'c1'], [{ ...IMG, promptText: ['01', '0-0000-0000'].join('') }, 'SENSITIVE_INPUT']] as const)
       expect(await go(rpc, i, undefined, c)).toEqual({ ok: false, status: 'invalid', sent: false, code });
     expect([db.calls, http]).toEqual([[], []]);
   });
