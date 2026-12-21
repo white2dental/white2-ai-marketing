@@ -1,6 +1,7 @@
 import { requireSupabase } from '../lib/supabase';
 import type { LayoutDoc, PublishCheck, ReviewCriterion, StudioDetail, StudioListRow } from '../lib/studio/types';
 import { gateReasonLabel } from '../lib/studio/lint';
+import { requestIngestTest, type IngestTestOutcome } from '../lib/studio/ingestTest';
 import { DataError, toDataError } from './errors';
 
 /**
@@ -69,6 +70,10 @@ export interface NewBrief {
 export const listStudio = () => rpc<StudioListRow[]>('studio_list', { p_limit: 200 });
 export const getStudio = (contentId: string) => rpc<StudioDetail>('studio_get', { p_content_id: contentId });
 export const createStudio = (b: NewBrief) => rpc<{ content_id: string; task_id: string }>('studio_create', { p_brief: b });
+/** 공식 시험 의뢰: 연결 작업 is_test=true(생성 시점만), 제목 [시험] 강제 */
+export const createStudioTest = (b: NewBrief) => rpc<{ content_id: string; task_id: string }>('studio_create_test', { p_brief: b });
+/** 신뢰 표식(연결 공동 작업실 작업의 is_test). 제목 접두어는 표식이 아님 */
+export const studioIsTest = (contentId: string) => rpc<boolean>('studio_is_test', { p_content_id: contentId });
 export const updatePlan = (contentId: string, plan: Record<string, unknown> | null, concept: Record<string, unknown> | null) =>
   rpc<{ ok: boolean }>('studio_update_plan', { p_content_id: contentId, p_plan: plan, p_concept: concept });
 export const setStage = (contentId: string, to: string, note: string | null) =>
@@ -127,6 +132,13 @@ export async function verifyAssetOnServer(assetId: string): Promise<{ sha256_sou
   if (!res.ok || !body?.ok) throw new DataError('invalid', `서버 검증 실패: ${body?.error ?? res.status}`);
   return { sha256_source: body.sha256_source ?? 'unknown' };
 }
+
+/** 공식 시험 의뢰에 서버 허용 합성 PNG 1건 적재(/api/studio-asset-ingest). 토큰은 요청 헤더에만 쓰고 저장·기록하지 않는다 */
+export const ingestTestFixture = (contentId: string): Promise<IngestTestOutcome> => requestIngestTest(contentId, {
+  isTest: studioIsTest,
+  token: async () => (await requireSupabase().auth.getSession()).data.session?.access_token ?? null,
+  fetchFn: (u, i) => fetch(u, i),
+});
 
 export async function fetchPlanLinks(contentId: string) {
   const sb = requireSupabase();

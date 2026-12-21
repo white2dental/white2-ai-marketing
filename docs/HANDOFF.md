@@ -27,6 +27,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 합성 PNG 화면 적재 시험(ee4d8c28, 3차 시도) · review — 2차(84점) 반영: 대상 판정을 제목 `[시험]` 접두어에서 **서버 표식**(의뢰에 연결된 공동 작업실 작업 `is_test`)으로 교체. 신규 마이그레이션 `20261221000200_studio_test_brief.sql`(함수만 추가: `studio_create_test` = 기존 studio_create + 연결 작업 is_test=true·제목 `[시험]` 강제·감사, 생성 시점만 / `studio_is_test` 조회, viewer 이상), 의뢰서에 "시험 의뢰" 체크. 화면은 표식 true+열린 단계일 때만 버튼, 아니면 공식 생성 경로 안내. 서버 `/api/studio-asset-ingest` 도 사용자 토큰으로 `studio_is_test` 재확인(아니면 403 `NOT_TEST_CONTENT`, Storage 0회). mock 시험: 인증 헤더·고정 본문, 비대상 요청 0회, 연속 클릭 1건, 성공 시 목록 새로고침·미리보기 연결. check·build·DB 통과, 운영 DB 미적용·미배포·실제 저장 없음. 남은 위험: 마이그레이션 운영 적용 전에는 표식 조회 실패로 버튼이 표시되지 않음(의도), 실제 저장·RLS·다운로드 미검증
 ### 2026-12-21 · Claude · PNG 내부 업로드 인증 진입점(276767d4, 2차) · review — `/api/studio-asset-ingest`가 #26 코어(무수정)+verifyAsset 연결, 비환자 근거는 서버 fixture 허용 목록(미승인 PNG 403·Storage 0회). check·build 통과, 미배포. 남은 위험: 실제 작업물 PNG 는 목록 추가 전 불가, 실제 라우팅·RLS 미입증
 ### 2026-12-21 · Claude · PNG 적재 코어(acf93e4a, 3차) · review — 409·검증 후 단계 조회 회귀, 23505 재조회 복원
 ### 2026-12-21 · Claude · 이미지 실행기 start(9149b74f, 4차) · review — 동기 throw 불확실 정산 회귀

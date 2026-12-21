@@ -14,6 +14,7 @@ import { getStudio, restoreVersion, setStage, updatePlan } from '../../services/
 import { DataError, toDataError } from '../../services/errors';
 import { useAsyncData } from '../collaboration/useAsyncData';
 import { AssetsPanel } from './AssetsPanel';
+import { IngestTestPanel } from './IngestTestPanel';
 import { Editor } from './Editor';
 import { PagePreview } from './Preview';
 import { useAssetUrls } from './useAssetUrls';
@@ -114,6 +115,9 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
             </Panel>
           )}
           <AssetsPanel contentId={d.content.id} assets={d.assets} canEdit={canEdit} open={assetsOpen} onChanged={reload} />
+          {canEdit && assetsOpen && (
+            <IngestTestPanel key={d.content.id} contentId={d.content.id} stage={b.stage} assets={d.assets} renderAssets={renderAssets} onChanged={reload} />
+          )}
         </>
       )}
       {tab === 'compare' && <CompareTab d={d} assets={renderAssets} canRestore={canEdit && (b.stage === 'production' || b.stage === 'revision')} onRestored={reload} />}
