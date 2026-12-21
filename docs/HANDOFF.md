@@ -26,6 +26,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 이미지 적재 코어 분할(8975d865, 1차) · review — PR #19(c1b233a, 보류 유지)에서 `assetIngest.ts` 코어와 독립 시험만 추출: 같은 토큰→resolveUser(editor 이상)→같은 user_id 로 verify, 바이트 스냅샷·SHA·결정적 경로, 종료 건·경합·재사용 재검증·실패 차단. 진입점·fixture 생성기·DB 정책 시험은 후속 PR. check·build 통과, DB 변경 없음, 운영 미적용
 ### 2026-12-21 · Claude · PR #11 병합 충돌 해소(147f47cf, 1번째 시도) · review — 최신 main(690fac6)에 #11 승인본(cee5fc0)을 병합 커밋으로 재현. 유일한 충돌은 HANDOFF 작업 기록(양쪽 기록 모두 보존). 코드·시험 파일은 자동 병합되었고 승인본과 내용이 같음(새 구현 없음). check·build 통과, DB 변경 없음. 운영 미적용·게이트 OFF. 이 PR이 #11을 대체함
 ### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 6차) · review — 감사 예상↔실제 양방향 대조·수집 id 삭제. 운영 미적용
 ### 2026-12-18 · Claude · 이미지 2B 축소(a886e18f, 6번째 시도) · review
