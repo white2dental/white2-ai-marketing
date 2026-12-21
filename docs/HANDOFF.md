@@ -9,6 +9,7 @@
 - Phase 1: 운영 적용 완료 (Supabase 테이블·RLS, 소유자 로그인, Netlify 배포)
 - Phase 2-A 공동 협업 엔진 / 2-B 자동 협업 엔진 / 2-C 정기 자동 실행: 모두 운영 적용. 워커 live·실제 호출 ON·비상 정지 OFF·15분, 정기 실행 ON(관리자 설정). 최근 정기 실행 정상 완료
 - **Phase 3-A Content Studio**: main 병합·운영 DB 적용 완료(작업 b14b9bd9). Netlify 자동 게시 잠금 상태(관리자 보고 기준). 운영 배포 근거 deploy_id `6b1a754f786dfdc83fb78410`(정기 실행 기록, commit 매핑은 Netlify API 미조회로 독립 확인 안 됨). AI 이미지 생성 미연동(모의만)
+- **이미지 작업 ID 원장(PR #22 → 44b66ebb 대체 PR)**: #22 검수본(5bd6a985, GPT 96점) 마이그레이션·시험·rollback·test-db.sh 블롭을 최신 main(c42ff3f) 위에 동일 SHA로 재현, HANDOFF 충돌만 해소(#22 작업 기록 2줄은 #22 이력에 보존). 운영 DB 미적용·실행기 연결 후속
 - 시험 건 유지: content `0622a621-…`(stage brief), asset `5a16b7f4-…`(server_verified). 정리는 관리자 지시 시에만
 - 과금 불확실 35원(HTTP 401, 2026-12-08): 미대사, 변경 금지
 - **개발 협업 자동화(작업 893067f3)**: GPT 1~3차(72·84·89점) 지적 반영·로컬 재검증 완료(4번째 시도, 관리자 보류 해제로 1회 추가), **GPT 재검수 대기 · 운영 미적용**. 신규 마이그레이션 `20261212000100_dev_loop.sql`, 함수 3개, 관리자 패널. 설계·관리자 1회 연결 절차: docs/DEV_AUTOMATION.md
@@ -27,6 +28,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · PNG 내부 업로드 인증 진입점(276767d4, 2차) · review — `/api/studio-asset-ingest`가 #26 코어(무수정)+verifyAsset 연결, 비환자 근거는 서버 fixture 허용 목록(미승인 PNG 403·Storage 0회). check·build 통과, 미배포. 남은 위험: 실제 작업물 PNG 는 목록 추가 전 불가, 실제 라우팅·RLS 미입증
 ### 2026-12-21 · Claude · PNG 적재 코어(acf93e4a, 3차) · review — 409·검증 후 단계 조회 회귀, 23505 재조회 복원
 ### 2026-12-21 · Claude · 이미지 실행기 start(9149b74f, 4차) · review — 동기 throw 불확실 정산 회귀
 ### 2026-12-21 · Claude · PR #11 병합 충돌 해소(147f47cf, 1번째 시도) · review — 최신 main(690fac6)에 #11 승인본(cee5fc0)을 병합 커밋으로 재현. 유일한 충돌은 HANDOFF 작업 기록(양쪽 기록 모두 보존). 코드·시험 파일은 자동 병합되었고 승인본과 내용이 같음(새 구현 없음). check·build 통과, DB 변경 없음. 운영 미적용·게이트 OFF. 이 PR이 #11을 대체함
