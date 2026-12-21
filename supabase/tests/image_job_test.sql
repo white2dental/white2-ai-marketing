@@ -31,7 +31,7 @@ select eq(jsonb_build_object('v', string_agg(g || ':' || proname, ',' order by p
 from pg_proc, unnest('{public,anon,authenticated,service_role}'::text[]) g where proname ~ 'imgjob_' and has_function_privilege(g, oid, 'execute');
 select eq(jsonb_build_object('v', relrowsecurity::text || bool_or(has_table_privilege(g, c.oid, 'select,insert,update,delete'))
   || (select string_agg(attname, ',' order by attnum) from pg_attribute where attrelid = c.oid and attnum > 0)), 'v', 'truefalse'
-  || 'reservation_id,request_key,content_id,provider_task_id,provider,model_code,size,quality,image_count,max_krw,late,registered_at')
+  || 'reservation_id,content_id,provider_task_id,provider,model_code,size,quality,image_count,max_krw,late,registered_at')
 from pg_class c, unnest('{public,anon,authenticated,service_role}'::text[]) g where c.oid = 'private.image_generation_jobs'::regclass
 group by c.oid, relrowsecurity;
 
@@ -72,7 +72,7 @@ begin
 end $$;
 rollback;
 
--- 2) 2세션: 다른/같은 task 동시 등록·선행 롤백
+-- 2) 2세션: 같은 예약(다른/같은 task)·다른 예약 같은 task 동시 등록, 선행 커밋·롤백
 create schema dbl; create extension dblink schema dbl;
 create function tj.bg(q text) returns void language plpgsql as $$ begin perform dbl.dblink_send_query('b', q);
   for i in 1..100 loop perform pg_sleep(.05), pg_stat_clear_snapshot();
@@ -80,9 +80,10 @@ create function tj.bg(q text) returns void language plpgsql as $$ begin perform 
   end loop; raise exception 'FAIL wait %', q; end $$;
 create function tj.res() returns jsonb language plpgsql as $$ declare v jsonb; begin
   select j into v from dbl.dblink_get_result('b') r(j jsonb); perform from dbl.dblink_get_result('b') r(j jsonb); return v; end $$;
-select rs('key-jrc-a', c()) ra, rs('key-jrc-b', c()) rb, rs('key-jrc-c', c()) rc,
-  gen_random_uuid() ta, gen_random_uuid() tb, gen_random_uuid() tc, gen_random_uuid() td \gset
-select dp(:'ra'), dp(:'rb'), dp(:'rc');
+select rs('key-jrc-a', c()) ra, rs('key-jrc-b', c()) rb, rs('key-jrc-c', c()) rc, rs('key-jrc-d', c()) rd, rs('key-jrc-e', c()) re,
+  rs('key-jrc-f', c()) rf, rs('key-jrc-g', c()) rg, gen_random_uuid() ta, gen_random_uuid() tb, gen_random_uuid() tc,
+  gen_random_uuid() td, gen_random_uuid() te, gen_random_uuid() tf \gset
+select dp(:'ra'), dp(:'rb'), dp(:'rc'), dp(:'rd'), dp(:'re'), dp(:'rf'), dp(:'rg');
 select dbl.dblink_connect('b', 'dbname=' || current_database()), dbl.dblink_exec('b', 'set search_path = tj, public; set statement_timeout = 9000');
 begin; select eq(reg(:'ra', :'ta'), 'ok', 'true');
 select bg(format('select reg(%L, %L)', :'ra', :'tb'));
@@ -93,9 +94,31 @@ commit; select eq(jsonb_build_object('v', res() = :'jb'::jsonb), 'v', 'true');
 begin; select eq(reg(:'rc', :'tc'), 'ok', 'true');
 select bg(format('select reg(%L, %L)', :'rc', :'td'));
 rollback; select eq(res(), 'job,provider_task_id', :'td');
+-- 다른 예약·같은 task: 선행 커밋 → 순차와 같은 TASK_ID_CONFLICT + 거부 감사(23505 아님)
+begin; select eq(reg(:'rd', :'te'), 'ok', 'true');
+select bg(format('select reg(%L, %L)', :'re', :'te'));
+commit; select eq(res(), 'error', 'TASK_ID_CONFLICT'), eq(get(:'re'), 'error', 'JOB_NOT_REGISTERED');
+select eq(jsonb_build_object('v', count(*)), 'v', '1') from audit_logs
+ where action = 'image_job.register_denied' and entity_id = :'re' and details ->> 'reason' = 'TASK_ID_CONFLICT';
+-- 다른 예약·같은 task: 선행 롤백 → 후행 등록
+begin; select eq(reg(:'rf', :'tf'), 'ok', 'true');
+select bg(format('select reg(%L, %L)', :'rg', :'tf'));
+rollback; select eq(res(), 'job,provider_task_id', :'tf'), eq(get(:'rf'), 'error', 'JOB_NOT_REGISTERED');
 select dbl.dblink_disconnect('b');
 
--- 정리 후 3) 롤백(원장만 삭제)·재적용
+-- 3a) 원장 데이터가 있으면 롤백은 55000 으로 중단, 원장·두 RPC 보존(아래 ERROR 1줄은 의도된 것)
+select count(*) jn from private.image_generation_jobs \gset
+\set ON_ERROR_STOP 0
+\set VERBOSITY sqlstate
+\ir rollback/20261221000100_image_job_ledger_rollback.sql
+\set VERBOSITY default
+\set ON_ERROR_STOP 1
+select 1 / (:'LAST_ERROR_SQLSTATE' = '55000' and :jn = 5 and (select count(*) from private.image_generation_jobs) = :jn
+  and to_regproc('public.svc_imgjob_register') is not null and to_regproc('public.svc_imgjob_get') is not null
+  and to_regproc('private.imgjob_guard') is not null)::int;
+select eq(get(:'ra'), 'job,provider_task_id', :'ta');
+
+-- 정리 후 3b) 롤백(원장만 삭제)·재적용
 set session_replication_role = replica;
 delete from private.image_generation_jobs;
 delete from image_cost_reservations where request_key like 'key-jrc-%';
