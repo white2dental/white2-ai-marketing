@@ -26,6 +26,10 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 검증 이미지 Storage 적재·자산 등록(c11a77ac, 2차) · review
+- 1차(68점) 반영: (1) 서버 진입 `POST /api/studio-asset-ingest`(신규 함수, 기존 `verifyAdmin` 세션 토큰→user_id·역할, editor 이상, 본문 사용자 값 무시) → `ingestDepsFromEnv(token,userId)` → `ingestVerifiedPng`. 입력은 서버가 만든 비환자 fixture PNG(64×64 그라데이션, 11102B, SHA `3f0f1b97…8611ad`)만, 외부 URL 거부 (2) 재사용 행도 건 단계(사용자 RLS, 종료 4단계·미조회 → 실패) 확인 후 **항상** `verifyAsset` 재실행(DB 가 활성 editor·객체 지문 재확인). 건 소유자 개념은 기존 정책에 없음(editor 이상 공동 — 등록 RPC·Storage insert 와 같은 기준). 바이트는 시작 시 복사 스냅샷 하나로 검사·SHA·업로드. PNG 검사는 서명·IHDR·IEND 일부만(완전 검증 아님)
+- 검증: check(단위 257, 적재 27 — **모의 HTTP·검증기**)·build 통과. 신규 `supabase/tests/studio_ingest_test.sql`(실제 로컬 PostgreSQL RLS·RPC, Storage 는 objects 정책 단위): 최초 적재→client_declared→게이트 NOT_VERIFIED, mismatch·객체 교체 차단, server_verified 후 재검증 같은 자산 ID, 다른 편집자 허용·viewer/비관리자 42501, 재업로드·이중 등록 불가, 종료 건 업로드·등록 불가, studio_get 자산 목록(미리보기·내보내기 근거) 확인. test-db.sh 전체 통과
+- 미실행: 실제 Storage HTTP(로컬 Docker 데몬·Supabase CLI 없음), 운영 실증(새 함수는 병합·배포 승인 필요). 격리 재현: `supabase start`(postgres·storage·postgrest·auth) → `supabase db reset` → owner/editor/viewer 시험 계정+admin_users → `netlify dev`(로컬 URL·키) → 진행 중 건에 `curl -XPOST :8888/api/studio-asset-ingest -H 'authorization: Bearer <editor JWT>' -d '{"content_id":"<id>","source":"fixture"}'` 기대: 200·`<id>/<uuid>.png`·위 SHA·reused:false → 재호출 200 같은 asset_id·reused:true → viewer 403 → 종료 건 409 CONTENT_CLOSED → DB `sha256_source=server_verified`, 화면 미리보기 표시
 ### 2026-12-21 · Claude · [실전 제작 병렬] 검증 이미지 Storage 적재·자산 등록(c11a77ac, 1차) · review
 - 신규 `netlify/lib/studio/assetIngest.ts`·`ingestEnv.ts`: downloader 와 분리된 입력 계약 → PNG·SHA 재검사 → 결정적 불변 경로 사용자 토큰 업로드 → 기존 `studio_register_asset` → 기존 `verifyAsset`, server_verified 만 성공(재시도·중복 재사용, 실패 시 발행 차단). DB·배포 변경 없음
 - 검증: check(신규 11 — **모의 HTTP**)/build 통과. 실제 Storage HTTP·DB 자산 검증 미실행(Supabase CLI·로컬 Storage 스택 없음). Netlify 함수는 미추가(동기 본문 6MB 제한, 서버 생성 흐름이 직접 호출)
