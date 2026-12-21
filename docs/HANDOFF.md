@@ -26,6 +26,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · [실전 제작 2B-1] 이미지 실행기 start(9149b74f, 1번째 시도) · review — 최신 main(d49b032)에서 `imageExecutor.ts` 를 start 만으로 재작성(36a6b30 기반, check·늦은 committed 정산은 다음 PR). main 의 `fetchPriceProof`/`verifyPriceProof`/`cents` 재사용(구 String 변환 검증 미재도입). 게이트 OFF 면 RPC/fetch 0회, 입력 검증(content UUID·키·PNG high 1장 본문 계약·환자 형식 탐지)도 RPC 전. reserve 는 신규만(reused·REQUEST_KEY_USED → fail closed), 증빙 maxCents=reserve 금액, dispatch 는 ok·error=null(이번 호출 전환)·예약 ID·상태·금액 일치 시에만 POST 1회. RPC 불명·경쟁·중복은 정산 없이 종료(DB 만료 처리), 명백 미전송만 released(applied 확인), 그 밖은 uncertain. `runway.ts` send() 에 `redirect:'error'`+redirected 거부(REDIRECT_BLOCKED, uncertain). job 계약·영속화 선행 조건은 파일 머리 주석. #17/#19 파일 무변경. check·build 통과, DB 변경 없음. 남은 위험: dispatch RPC 가 applied 를 따로 주지 않아 소유권은 ok/error=null 로 판정, 운영 활성화는 지속 원장·check/정산·인증 경로 연결과 별도 승인 전 금지(게이트 OFF·운영 미적용)
 ### 2026-12-21 · Claude · PR #11 병합 충돌 해소(147f47cf, 1번째 시도) · review — 최신 main(690fac6)에 #11 승인본(cee5fc0)을 병합 커밋으로 재현. 유일한 충돌은 HANDOFF 작업 기록(양쪽 기록 모두 보존). 코드·시험 파일은 자동 병합되었고 승인본과 내용이 같음(새 구현 없음). check·build 통과, DB 변경 없음. 운영 미적용·게이트 OFF. 이 PR이 #11을 대체함
 ### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 6차) · review — 감사 예상↔실제 양방향 대조·수집 id 삭제. 운영 미적용
 ### 2026-12-18 · Claude · 이미지 2B 축소(a886e18f, 6번째 시도) · review
