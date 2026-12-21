@@ -26,6 +26,8 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 이미지 작업 ID 원장(23aa22cc, 2차) · review — 1차(86점) 3건 반영: (1) task UUID advisory 잠금 직렬화(+unique_violation 대비)로 다른 예약·같은 task 동시 등록도 TASK_ID_CONFLICT·거부 감사(선행 커밋/롤백 2세션 시험) (2) 원장 request_key 열·고유 제약 제거(예약 테이블에서만 검증) (3) 원장 데이터 있을 때 롤백 55000 중단·원장·RPC 3개 보존 시험. DB 전체·check·build 통과. 남은 위험: advisory 해시 충돌 시 무관 task 간 짧은 대기(정확성 영향 없음), 운영 미적용·실행기 연결 후속
+### 2026-12-21 · Claude · 이미지 작업 ID 원장(23aa22cc, 1차) · review — 신규 마이그레이션: private 불변 원장(예약↔task UUID 1:1), service_role 전용 `svc_imgjob_register`·`svc_imgjob_get`, `image_job_test`. 운영 미적용, 실행기 연결 후속
 ### 2026-12-21 · Claude · 이미지 실행기 start(9149b74f, 4차) · review — 동기 throw 불확실 정산 회귀
 ### 2026-12-21 · Claude · PR #11 병합 충돌 해소(147f47cf, 1번째 시도) · review — 최신 main(690fac6)에 #11 승인본(cee5fc0)을 병합 커밋으로 재현. 유일한 충돌은 HANDOFF 작업 기록(양쪽 기록 모두 보존). 코드·시험 파일은 자동 병합되었고 승인본과 내용이 같음(새 구현 없음). check·build 통과, DB 변경 없음. 운영 미적용·게이트 OFF. 이 PR이 #11을 대체함
 ### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 6차) · review — 감사 예상↔실제 양방향 대조·수집 id 삭제. 운영 미적용
