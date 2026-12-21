@@ -71,7 +71,8 @@ async function send(url: string, init: RequestInit, ms: number): Promise<{ body:
   try {
     const text = await Promise.race([
       (async () => {
-        const res = await globalThis.fetch(url, { ...init, signal: ctrl.signal });
+        const res = await globalThis.fetch(url, { ...init, redirect: 'error', signal: ctrl.signal });
+        if (res.redirected || res.type === 'opaqueredirect') throw new Error('redirect');
         const t = await res.text();
         return res.ok ? t : Promise.reject(new Error(`HTTP ${res.status}`));
       })(),
@@ -84,6 +85,7 @@ async function send(url: string, init: RequestInit, ms: number): Promise<{ body:
     }
   } catch (e) {
     if (ctrl.signal.aborted) return fail('TIMEOUT', 'uncertain', `응답 시간 초과 (${ms}ms)`);
+    if (e instanceof Error && e.message === 'redirect') return fail('REDIRECT_BLOCKED', 'uncertain', '공급사 redirect 거부');
     const msg = e instanceof Error && e.message.startsWith('HTTP ') ? e.message : '공급사 연결 실패';
     return fail(msg.startsWith('HTTP ') ? 'HTTP_ERROR' : 'NETWORK_ERROR', 'uncertain', msg);
   } finally {
