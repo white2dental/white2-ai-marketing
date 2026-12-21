@@ -26,7 +26,7 @@ export function isGlobalAddress(ip: string): boolean {
 }
 
 function checkUrl(raw: unknown): URL | Fail {
-  const u = URL.canParse(String(raw)) ? new URL(String(raw)) : null;
+  const u = URL.parse(String(raw));
   if (!u) return no('URL_INVALID');
   if (u.protocol !== 'https:') return no('URL_NOT_HTTPS');
   if (u.username || u.password) return no('URL_USERINFO');
@@ -38,27 +38,31 @@ function checkUrl(raw: unknown): URL | Fail {
 
 const D8 = [8, 16];
 const FMT: Record<number, [number, number[]]> = { 0: [1, [1, 2, 4, ...D8]], 2: [3, D8], 3: [1, [1, 2, 4, 8]], 4: [2, D8], 6: [4, D8] };
+const ANC: Record<string, (d: Uint8Array) => unknown> = { // 허용 보조 청크만(구조 검사)
+  gAMA: (d) => d.length === 4, sRGB: (d) => d.length === 1 && d[0] < 4, pHYs: (d) => d.length === 9 && d[8] < 2,
+  tEXt: (d) => /^[ -~\xa1-\xff]{1,79}\0[^\0]*$/.test(Buffer.from(d).toString('latin1')),
+};
 const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
 
-/** 완전한 PNG 만(CRC·청크 순서·해제 크기·행 필터·팔레트 인덱스), 아니면 null */
+/** 규격에 맞는 완전한 PNG 만, 아니면 null */
 export function inspectPng(b: Uint8Array): { width: number; height: number } | null {
   if (b.length < 57) return null;
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
   if (dv.getUint32(0) !== 0x89504e47 || dv.getUint32(4) !== 0x0d0a1a0a) return null;
   const idat: Uint8Array[] = [];
-  let [o, t, prev, plte] = [8, '', '', 0];
+  let [o, t, plte, seen] = [8, '', 0, ''];
   while (t !== 'IEND') {
     if (o + 12 > b.length) return null;
     const len = dv.getUint32(o);
     t = String.fromCharCode(...b.subarray(o + 4, o + 8));
     if (o + 12 + len > b.length || crc32(b.subarray(o + 4, o + 8 + len)) !== dv.getUint32(o + 8 + len)) return null;
-    if (!/^[A-Za-z]{4}$/.test(t) || (t < 'a' && !'IHDR PLTE IDAT IEND'.includes(t))) return null;
+    const d = b.subarray(o + 8, o + 8 + len);
     if ((o === 8) !== (t === 'IHDR') || (t === 'IHDR' && len !== 13) || (t === 'IEND' && len)) return null;
+    if (t > 'Z' ? !ANC[t]?.(d) || (t < 't' && (seen.includes(t) || idat.length || (plte && t !== 'pHYs'))) : !/^(IHDR|PLTE|IDAT|IEND)$/.test(t)) return null;
     if (t === 'PLTE' && (plte || idat.length || !len || len % 3 || len > 768)) return null;
-    if (t === 'IDAT' && idat.length && prev !== 'IDAT') return null;
     if (t === 'PLTE') plte = len / 3;
-    if (t === 'IDAT') idat.push(b.subarray(o + 8, o + 8 + len));
-    prev = t;
+    if (t === 'IDAT' && idat.push(d) > 1 && !seen.endsWith('IDAT')) return null;
+    seen += t;
     o += 12 + len;
   }
   const [w, h, depth, ct] = [dv.getUint32(16), dv.getUint32(20), b[24], b[25]];

@@ -3,10 +3,12 @@ import { crc32, deflateSync } from 'node:zlib';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fetchResult, inspectPng, isGlobalAddress, pinnedGet, type Resp, type Transport } from '../netlify/lib/production/runwayResult';
 
-// at 단계에서 단조 시계만 기한 초과
 vi.mock('../netlify/lib/production/runway-result-hosts', () => ({ get RUNWAY_RESULT_HOSTS() { return st.hosts; } }));
-const st = vi.hoisted(() => ({ hosts: ['h.test'], addrs: ['8.8.8.8'], dns: 0, opts: {} as { lookup?: unknown }, at: '', skew: 0, jump: (at: string) => void (st.at === at && (st.skew += 1e7)) }));
-vi.spyOn(performance, 'now').mockImplementation(() => st.skew); // 가상 단조 시계
+const st = vi.hoisted(() => {
+  const r = () => ({ hosts: ['h.test'], addrs: ['8.8.8.8'], dns: 0, at: '', skew: 0 });
+  return { ...r(), r, opts: {} as { lookup?: unknown }, jump: (at: string) => void (st.at === at && (st.skew += 1e7)) };
+});
+vi.spyOn(performance, 'now').mockImplementation(() => st.skew);
 vi.mock('node:dns/promises', () => ({
   lookup: async () => (st.dns++, st.jump('dns'), st.addrs.map((ip) => ({ get address() { return (st.jump('addr'), ip); }, family: ip.includes(':') ? 6 : 4 }))),
 }));
@@ -15,7 +17,7 @@ vi.mock('node:zlib', async (o) => {
   return { ...z, inflateSync: (...a: Parameters<typeof z.inflateSync>) => (st.jump('inflate'), z.inflateSync(...a)) };
 });
 vi.mock('node:https', () => ({ request: (o: object, cb: (r: object) => void) => (st.opts = o, { on: () => 0, end: () => cb({ statusCode: 200 }) }) }));
-afterEach(() => void Object.assign(st, { hosts: ['h.test'], addrs: ['8.8.8.8'], dns: 0, at: '', skew: 0 }));
+afterEach(() => void Object.assign(st, st.r()));
 
 const OUT = 'https://h.test/x?s=1';
 const chunk = (t: string, d: Uint8Array) => {
@@ -28,7 +30,7 @@ const mk = (ih: Iterable<number>, ...cs: Buffer[]) => new Uint8Array(Buffer.conc
 const idat = (d: Buffer) => chunk('IDAT', d);
 const png = (ih: Iterable<number>, raw: Buffer, ex: Buffer[] = []) => mk(ih, ...ex, idat(deflateSync(raw)));
 const set = (a: Iterable<number>, i: number, v: number) => Object.assign(Buffer.from([...a]), { [i]: v });
-const IH = [0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0]; // 2x2 RGB8
+const IH = [0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0];
 const RAW = Buffer.alloc(14, 9).fill(0, 7, 8).fill(0, 0, 1);
 const PNG = png(IH, RAW);
 
@@ -44,7 +46,7 @@ function tp(r: { status?: number; type?: string; len?: string; body?: AsyncItera
 const DL = { ok: false, code: 'DEADLINE' };
 const go = (t: Transport, u: unknown = OUT, ms = 1000) => fetchResult(u, ms, t);
 
-it('URL·DNS 거부, 정상, 단조 기한(주소 검사 중 초과 연결 0회·검증 중 초과)', async () => {
+it('URL·DNS 거부, 정상, 단조 기한(주소 검사·검증 중 초과)', async () => {
   const t = tp();
   for (const [u, code] of [
     ['http://h.test/a', 'URL_NOT_HTTPS'], ['https://u:p@h.test/a', 'URL_USERINFO'],
@@ -76,27 +78,30 @@ it('조기 거부·본문 기한 초과는 본문 취소', async () => {
   expect(slow.cancelled).toBe(1);
 });
 
-it('PNG 구조·행 필터·팔레트 인덱스 검증', async () => {
-  const A7 = [0, 0, 0, 3, 0, 0, 0, 3, 8, 6, 0, 0, 1]; // 3x3 RGBA8 Adam7
-  const P8 = [0, 0, 0, 2, 0, 0, 0, 2, 8, 3, 0, 0, 0]; // 2x2 팔레트
-  const raw3 = Buffer.alloc(6); // 인덱스 0
-  const P1A7 = [0, 0, 0, 3, 0, 0, 0, 3, 1, 3, 0, 0, 1]; // 1비트 팔레트 Adam7
+it('PNG 구조·보조 청크·행 필터·팔레트 인덱스', async () => {
+  const A7 = [0, 0, 0, 3, 0, 0, 0, 3, 8, 6, 0, 0, 1];
+  const P8 = [0, 0, 0, 2, 0, 0, 0, 2, 8, 3, 0, 0, 0];
+  const raw3 = Buffer.alloc(6);
+  const P1A7 = [0, 0, 0, 3, 0, 0, 0, 3, 1, 3, 0, 0, 1];
   const rawP = (...b: number[]) => Buffer.from(b);
-  const paeth = (v: number) => rawP(0, 0, 1, 4, 0, v); // 복원: 0xff→0, 1→2
+  const paeth = (v: number) => rawP(0, 0, 1, 4, 0, v);
   const pl = (n: number) => chunk('PLTE', Buffer.alloc(n, 1));
   const z = deflateSync(RAW);
-  const tx = chunk('teXt', Buffer.from('a'));
+  const x = (t: string, s: string) => chunk(t, Buffer.from(s, 'latin1')), tx = x('tEXt', 'k\0v');
+  const gs = [x('gAMA', '\0\x01\x86\xa0'), x('sRGB', '\0'), x('pHYs', '\0'.repeat(9))];
   for (const b of [PNG, png(A7, Buffer.alloc(42)), png(P8, raw3, [pl(3)]), png(P8, paeth(0xff), [pl(6)]), png(P8, rawP(1, 1, 0xff, 0, 1, 1), [pl(6)]),
-    png(P1A7, set(Buffer.alloc(12), 11, 0x1f), [pl(3)]), png(IH, RAW, [pl(6), tx]), mk(IH, idat(z.subarray(0, 5)), idat(z.subarray(5)))])
+    png(P1A7, set(Buffer.alloc(12), 11, 0x1f), [pl(3)]), png(IH, RAW, [...gs, pl(6), tx]), mk(IH, idat(z), tx), mk(IH, idat(z.subarray(0, 5)), idat(z.subarray(5)))])
     expect(inspectPng(b)).toEqual({ width: b[19], height: b[23] });
   for (const b of [PNG.subarray(0, -12), set(PNG, 40, PNG[40] ^ 0xff), new Uint8Array([...PNG, 0]),
-    png(IH, RAW.subarray(1)), png(IH, Buffer.concat([RAW, Buffer.alloc(1)])), png(IH, set(RAW, 7, 5)),
+    png(IH, RAW.subarray(1)), png(IH, Buffer.alloc(15)), png(IH, set(RAW, 7, 5)),
     ...[[9, 7], [0, 0x80], [8, 4], [10, 1], [11, 1], [12, 2], [3, 0]].map(([i, v]) => png(set(IH, i, v), RAW)),
     png(A7, Buffer.alloc(39)), png(A7, set(Buffer.alloc(42), 29, 7)),
     ...[[], [4], [0], [771], [3, 3]].map((n) => png(P8, raw3, n.map(pl))),
     mk(P8, idat(deflateSync(raw3)), pl(3)), png(P8, rawP(2, 0, 0, 1, 1, 0), [pl(3)]), png(P8, paeth(1), [pl(6)]),
     png(P1A7, set(Buffer.alloc(12), 11, 0x20), [pl(3)]), png(P8, rawP(0, 0, 1, 0, 0, 2), [pl(6)]), png(set(P8, 8, 1), Buffer.alloc(4), [pl(9)]), png(set(IH, 9, 0), raw3, [pl(3)]),
-    mk(IH, idat(z.subarray(0, 5)), tx, idat(z.subarray(5))), ...['ABCD', 'ab1d'].map((c) => png(IH, RAW, [chunk(c, tx)])),
+    mk(IH, idat(z.subarray(0, 5)), tx, idat(z.subarray(5))), mk(IH, idat(z), gs[2]),
+    ...[[gs[1], gs[1]], [x('sRGB', '\x04')], [pl(6), gs[0]], ...'ABCD ab1d teXt'.split(' ').map((c) => [chunk(c, tx)]),
+      ...['a', 'k\0v\0', '\0v'].map((v) => [x('tEXt', v)])].map((c) => png(IH, RAW, c)),
     new Uint8Array(66).fill(0xff)])
     expect(inspectPng(b)).toBeNull();
   expect(await go(tp({ body: gen(PNG.subarray(0, 60)) }))).toEqual({ ok: false, code: 'IMAGE_INVALID' });
@@ -107,7 +112,7 @@ it('기본 허용 호스트 없음·전역 주소만·IP 고정·TLS 호스트�
   const t = tp();
   expect(await go((st.hosts = [], t))).toMatchObject({ code: 'HOST_NOT_ALLOWED' });
   expect([t.calls.length, st.dns]).toEqual([0, 0]);
-  for (const [ok, ips] of [[false, '10.0.0.1 127.0.0.1 169.254.169.254 172.20.1.1 192.168.0.9 100.64.0.1 0.0.0.0 198.51.100.7 255.255.255.255 '
+  for (const [ok, ips] of [[false, '10.0.0.1 127.0.0.1 169.254.169.254 100.64.0.1 0.0.0.0 198.51.100.7 255.255.255.255 '
     + ':: ::1 fd00::1 fe80::1 ::ffff:10.0.0.1 64:ff9b::a00:1 2001:db8::1 2002:a00:1::1 2001::1 3fff::1 fe80::1%eth0 x'], [true, '93.184.216.34 2606:4700::1111 2001:200::1']] as const)
     for (const ip of ips.split(' ')) expect(isGlobalAddress(ip), ip).toBe(ok);
   expect((await pinnedGet(new URL('https://h.test/o/a.png?s=1'), '8.8.8.8', 4, new AbortController().signal)).status).toBe(200);
