@@ -38,10 +38,9 @@ function checkUrl(raw: unknown): URL | Fail {
 
 const D8 = [8, 16];
 const FMT: Record<number, [number, number[]]> = { 0: [1, [1, 2, 4, ...D8]], 2: [3, D8], 3: [1, [1, 2, 4, 8]], 4: [2, D8], 6: [4, D8] };
-const ANC: Record<string, (d: Uint8Array) => unknown> = { // 허용 보조 청크만(구조 검사)
-  gAMA: (d) => d.length === 4 && d.some(Boolean), // 감마 0 금지
+const ANC: Record<string, (d: Uint8Array) => unknown> = { // 허용 보조 청크만. gAMA≠0, tEXt keyword 1~79자·선행/후행/연속 공백 금지
+  gAMA: (d) => d.length === 4 && d.some(Boolean),
   sRGB: (d) => d.length === 1 && d[0] < 4, pHYs: (d) => d.length === 9 && d[8] < 2,
-  // keyword 1~79자, 선행·후행·연속 공백 금지(PNG 11.3.4.3)
   tEXt: (d) => /^(?=[^\0]{1,79}\0)[!-~\xa1-\xff]+(?: [!-~\xa1-\xff]+)*\0[^\0]*$/.test(Buffer.from(d).toString('latin1')),
 };
 const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];

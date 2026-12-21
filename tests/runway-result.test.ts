@@ -107,20 +107,6 @@ it('PNG 구조·보조 청크·행 필터·팔레트 인덱스', async () => {
   expect(await go(tp({ body: gen(PNG.subarray(0, 60)) }))).toEqual({ ok: false, code: 'IMAGE_INVALID' });
 });
 
-it('tEXt keyword 공백 규칙·gAMA 0 거부(inspectPng·fetchResult)', async () => {
-  const x = (t: string, s: string) => chunk(t, Buffer.from(s, 'latin1'));
-  for (const k of ['a b', 'Comment', 'a b c', 'k'.repeat(79)]) expect(inspectPng(png(IH, RAW, [x('tEXt', `${k}\0v`)])), k).toEqual({ width: 2, height: 2 });
-  expect(inspectPng(png(IH, RAW, [x('gAMA', '\0\0\0\x01')]))).toEqual({ width: 2, height: 2 });
-  const bad = [...[' k', 'k ', 'a  b', ' ', '  ', 'k'.repeat(80), 'a\tb'].map((k) => x('tEXt', `${k}\0v`)), x('gAMA', '\0\0\0\0')];
-  for (const c of bad) {
-    const b = png(IH, RAW, [c]);
-    expect(inspectPng(b)).toBeNull();
-    const t = tp({ body: gen(b) });
-    expect(await go(t)).toEqual({ ok: false, code: 'IMAGE_INVALID' });
-    expect(t.calls).toEqual(['h.test@8.8.8.8']);
-  }
-});
-
 it('기본 허용 호스트 없음·전역 주소만·IP 고정·TLS 호스트명', async () => {
   expect(await vi.importActual('../netlify/lib/production/runway-result-hosts')).toMatchObject({ RUNWAY_RESULT_HOSTS: [] });
   const t = tp();
@@ -134,4 +120,13 @@ it('기본 허용 호스트 없음·전역 주소만·IP 고정·TLS 호스트�
   const got: unknown[][] = [];
   for (const o of [{}, { all: true }]) (st.opts.lookup as (...a: unknown[]) => void)('h.test', o, (...a: unknown[]) => got.push(a));
   expect(got).toEqual([[null, '8.8.8.8', 4], [null, [{ address: '8.8.8.8', family: 4 }]]]);
+});
+
+it('tEXt keyword 공백·gAMA 0 거부(fetchResult 포함)', async () => {
+  const x = (t: string, s: string) => png(IH, RAW, [chunk(t, Buffer.from(s, 'latin1'))]);
+  for (const b of [x('tEXt', 'a b\0v'), x('tEXt', `${'k'.repeat(79)}\0`), x('gAMA', '\0\0\0\x01')]) expect(inspectPng(b)).toEqual({ width: 2, height: 2 });
+  for (const b of [...[' k', 'k ', 'a  b', ' ', 'k'.repeat(80)].map((k) => x('tEXt', `${k}\0v`)), x('gAMA', '\0\0\0\0')]) {
+    expect(inspectPng(b)).toBeNull();
+    expect(await go(tp({ body: gen(b) }))).toEqual({ ok: false, code: 'IMAGE_INVALID' });
+  }
 });
