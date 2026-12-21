@@ -27,6 +27,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 시험 의뢰 표식·서버 적재 대상 검증(37d4a2fc, 1차) · review — #34(5ad703d)의 마이그레이션 `20261221000200`·DB 회귀·ingestHandler 표식 확인만 main(a752259)에 이식, 표식 조회 401/403·5xx·네트워크 실패도 적재 전 차단. UI는 후속, #34 보존. check·build·test-db 통과, 미적용·미배포. 남은 위험: DB 적용 전 엔드포인트는 전부 502 차단
 ### 2026-12-21 · Claude · PNG 내부 업로드 인증 진입점(276767d4, 2차) · review — `/api/studio-asset-ingest`가 #26 코어(무수정)+verifyAsset 연결, 비환자 근거는 서버 fixture 허용 목록(미승인 PNG 403·Storage 0회). check·build 통과, 미배포. 남은 위험: 실제 작업물 PNG 는 목록 추가 전 불가, 실제 라우팅·RLS 미입증
 ### 2026-12-21 · Claude · PNG 적재 코어(acf93e4a, 3차) · review — 409·검증 후 단계 조회 회귀, 23505 재조회 복원
 ### 2026-12-21 · Claude · 이미지 실행기 start(9149b74f, 4차) · review — 동기 throw 불확실 정산 회귀

@@ -1,7 +1,8 @@
 /**
  * POST /api/studio-asset-ingest — editor 이상이 본문 { content_id, sha256, fixture_id?, png_base64?, role? } 로 비환자 PNG 적재.
  * 비환자 근거는 요청 값이 아닌 서버 허용 목록(ingestFixtures.ts): 서버 생성 바이트만 적재, 아니면 403(코어·Storage·등록 0회).
- * 흐름: 허용 목록 → #26 코어(사용자 토큰·RLS 업로드·등록) → verifyAsset(서비스 키 재다운로드·재계산) → asset_id·증거.
+ * 대상 의뢰는 공식 시험 의뢰만(studio_is_test: 연결 작업 is_test, 사용자 토큰·RLS로 조회). 아니면 403 NOT_TEST_CONTENT.
+ * 흐름: 허용 목록 → 시험 의뢰 확인 → #26 코어(사용자 토큰·RLS 업로드·등록) → verifyAsset(서비스 키 재다운로드·재계산) → asset_id·증거.
  */
 import { ingestVerifiedPng, type IngestResult } from './assetIngest.ts';
 import { verifyAsset } from './assetVerify.ts';
@@ -52,6 +53,16 @@ export async function handleIngest(req: Request, fetchFn: typeof fetch = fetch):
     return json(403, { ok: false, stage: 'input', error: 'FIXTURE_NOT_APPROVED' });
   }
   if (sha256 !== fixture.sha256) return json(400, { ok: false, stage: 'input', error: 'SHA256_MISMATCH' });
+
+  const target = await fetchFn(`${url}/rest/v1/rpc/studio_is_test`, {
+    method: 'POST', headers: { apikey: anonKey, authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ p_content_id: body.content_id }),
+  }).then(async (t) => (t.ok ? ((await t.json().catch(() => null)) === true ? 'test' : 'not_test') : t.status), () => 'unreachable');
+  // 표식 조회 실패·미인가·일반 의뢰는 모두 적재(코어·Storage·등록) 전에 차단. 정확히 true 일 때만 통과.
+  if (target === 'unreachable') return json(502, { ok: false, stage: 'target', error: 'TARGET_UNREACHABLE' });
+  if (target === 401 || target === 403) return json(403, { ok: false, stage: 'target', error: 'FORBIDDEN' });
+  if (typeof target === 'number') return json(502, { ok: false, stage: 'target', error: 'TARGET_CHECK_FAILED' });
+  if (target !== 'test') return json(403, { ok: false, stage: 'target', error: 'NOT_TEST_CONTENT' });
 
   const r = await ingestVerifiedPng({
     fetchFn, supabaseUrl: url, anonKey, userToken: token,

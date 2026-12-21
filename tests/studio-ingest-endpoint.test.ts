@@ -15,14 +15,19 @@ const body = (x = {}) => JSON.stringify({ content_id: CID, sha256: SHA, fixture_
 const req = (b: string = body(), h: Record<string, string> = { authorization: `Bearer ${USER}` }, method = 'POST') =>
   new Request('https://site.test/api/studio-asset-ingest', { method, headers: h, body: method === 'POST' ? b : undefined });
 
-type Opt = { role?: string; profile?: number; recompute?: (b: Uint8Array) => Uint8Array };
+type Opt = { isTest?: unknown; marker?: number | 'throw'; role?: string; profile?: number; recompute?: (b: Uint8Array) => Uint8Array };
 function supa(o: Opt = {}) {
   const calls: { url: string; auth: string; apikey: string }[] = [];
-  let stored: Uint8Array | null = null, recorded: Record<string, unknown> | null = null;
+  let stored: Uint8Array | null = null, recorded: Record<string, unknown> | null = null, markerBody = '';
   const fetchFn = (async (u: string, init: RequestInit = {}) => {
     const h = (init.headers ?? {}) as Record<string, string>, p = u.replace(H, '');
     calls.push({ url: p.split('?')[0], auth: h.authorization ?? '', apikey: h.apikey ?? '' });
     if (p === '/rest/v1/rpc/get_my_admin_profile') return o.profile ? j(o.profile) : j(200, { user_id: UID, role: o.role ?? 'editor', is_active: true });
+    if (p === '/rest/v1/rpc/studio_is_test') {
+      if (o.marker === 'throw') throw new TypeError('network');
+      markerBody = String(init.body);
+      return o.marker ? j(o.marker, { code: '42501' }) : j(200, 'isTest' in o ? o.isTest : true);
+    }
     if (p.startsWith('/rest/v1/studio_briefs')) return j(200, [{ stage: 'production' }]);
     if (p.startsWith('/rest/v1/content_assets')) return j(200, []);
     if (p === `/storage/v1/object/content-studio/${PATH}`) { stored = new Uint8Array(await (init.body as Blob).arrayBuffer()); return j(200); }
@@ -39,7 +44,7 @@ function supa(o: Opt = {}) {
     }
     return j(500);
   }) as typeof fetch;
-  return { fetchFn, calls, get stored() { return stored; }, get recorded() { return recorded; } };
+  return { fetchFn, calls, get stored() { return stored; }, get recorded() { return recorded; }, get markerBody() { return markerBody; } };
 }
 
 beforeEach(() => {
@@ -78,12 +83,33 @@ it.each<[string, () => Request, Opt, number, string]>([
   ['미승인 PNG', () => req(body({ fixture_id: undefined, non_patient: true, png_base64: UNAPPROVED.toString('base64'), sha256: sha(UNAPPROVED) })), {}, 403, 'FIXTURE_NOT_APPROVED'],
   ['승인 id + 다른 바이트', () => req(body({ png_base64: UNAPPROVED.toString('base64') })), {}, 403, 'FIXTURE_NOT_APPROVED'],
   ['서버 재계산 불일치', () => req(), { recompute: (b) => b.map((x, i) => (i === 50 ? x ^ 1 : x)) }, 409, 'SERVER_MISMATCH'],
+  // 공식 시험 의뢰(연결 작업 is_test)만 — 서버가 사용자 토큰으로 재확인, 제목 접두어 무관
+  ['시험 의뢰 아님', () => req(), { isTest: false }, 403, 'NOT_TEST_CONTENT'],
+  ['표식 응답 비정상', () => req(), { isTest: 'true' }, 403, 'NOT_TEST_CONTENT'],
+  ['표식 응답 null', () => req(), { isTest: null }, 403, 'NOT_TEST_CONTENT'],
+  ['표식 조회 미인가(401)', () => req(), { marker: 401 }, 403, 'FORBIDDEN'],
+  ['표식 조회 권한 없음(403)', () => req(), { marker: 403 }, 403, 'FORBIDDEN'],
+  ['표식 조회 서버 오류', () => req(), { marker: 500 }, 502, 'TARGET_CHECK_FAILED'],
+  ['표식 조회 네트워크 실패', () => req(), { marker: 'throw' }, 502, 'TARGET_UNREACHABLE'],
   ['크기 초과', () => req(body(), { authorization: `Bearer ${USER}`, 'content-length': String(8e6) }), {}, 413, 'TOO_LARGE'],
 ])('차단: %s', async (_n, mk, o, status, error) => {
   const s = supa(o), res = await handleIngest(mk(), s.fetchFn), out = await res.json() as Record<string, unknown>;
   expect([res.status, out.ok, out.error]).toEqual([status, false, error]);
   if (status !== 409) expect(s.calls.filter((c) => c.url.includes('storage') || c.url.includes('register'))).toEqual([]);
   if (error === 'FIXTURE_NOT_APPROVED') expect(s.calls).toEqual([]);
+  // 표식 단계 차단: 표식 조회 1회 외에 코어(프로필·의뢰·자산·Storage·등록) 호출 0회
+  if (o.isTest !== undefined || o.marker !== undefined) {
+    expect(s.calls.map((c) => c.url)).toEqual(['/rest/v1/rpc/studio_is_test']);
+  }
+});
+
+it('표식 조회는 사용자 토큰(RLS)·요청 content_id 로만', async () => {
+  const s = supa(), res = await handleIngest(req(), s.fetchFn);
+  expect(res.status).toBe(200);
+  const m = s.calls.find((c) => c.url === '/rest/v1/rpc/studio_is_test')!;
+  expect([m.auth, m.apikey, JSON.parse(s.markerBody)]).toEqual([`Bearer ${USER}`, 'anon-test', { p_content_id: CID }]);
+  expect(s.calls.findIndex((c) => c.url === '/rest/v1/rpc/studio_is_test'))
+    .toBeLessThan(s.calls.findIndex((c) => c.url.startsWith('/storage/')));
 });
 
 it('승인 바이트만(id 없이) → SHA 허용 목록으로 적재', async () => {
