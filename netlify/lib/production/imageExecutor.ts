@@ -1,9 +1,4 @@
-/**
- * 이미지 실행기 start(check·정산은 다음 PR): 게이트→입력 검증→reserve(신규만)→단가 증빙→dispatch(이번 호출 전환만)→POST 1회.
- * 불명·경쟁·중복·재시작은 정산 없이 fail closed(DB 만료 처리), 명백 미전송만 released, 그 밖은 uncertain.
- * job: (reservationId, requestKey)=원장 키, taskId=공급사 UUID, maxCents=증빙 상한. 호출자는 check 전 job 을 지속 저장.
- * 운영 활성화는 지속 원장·정산·인증 연결과 별도 승인 전 금지.
- */
+/** 이미지 start: reserve→증빙→dispatch(소유)→POST 1회, 불명은 fail closed. job 은 check 전 호출자가 저장. 운영 활성화 별도 승인 */
 import type { Rpc } from '../worker/engine.ts';
 import { detectSensitive } from '../devloop/sensitive.ts';
 import { cents, fetchPriceProof } from './imagePriceProof.ts';
@@ -20,10 +15,9 @@ export type StartResult = { ok: true; status: 'submitted'; job: ImageJob } | Sta
 
 const no = (status: string, code: string, sent = false): StartFail => ({ ok: false, status, sent, code });
 const obj = (v: unknown): O | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as O) : null);
-/** POST 전 코드만(DUPLICATE_SUBMIT 등은 이전 POST 가능) */
 const NOT_SENT_CODES = new Set(['INVALID_REQUEST', 'RUNWAY_LIVE_BLOCKED']);
 
-/** RPC 전 입력 검증(형식 탐지는 보조) */
+/** RPC 전 검증. 형식 탐지는 보조, 비환자 출처 보장은 호출자 책임 */
 export function validateStart(contentId: unknown, input: ImageInput): string | null {
   if (typeof contentId !== 'string' || !UUID.test(contentId)) return 'INVALID_CONTENT_ID';
   if (!input || typeof input.requestKey !== 'string' || !KEY.test(input.requestKey)) return 'INVALID_REQUEST_KEY';
@@ -40,9 +34,9 @@ export class ImageExecutor {
     return this.o.rpc.call<unknown>(fn, args, { timeoutMs: 10_000 }).then(obj, () => null);
   }
 
-  /** 이 예약·목표 상태(released 는 applied)까지 확인 */
-  private async settle(id: string, key: string, to: 'released' | 'uncertain', code: string): Promise<StartFail> {
-    const s = await this.call('svc_image_settle', { p_id: id, p_key: key, p_outcome: to, p_actual: null, p_code: to === 'released' ? 'NOT_SENT' : code });
+  /** svc_image_settle(20261217000100): dispatched→released 는 p_code=NOT_SENT 만, 그 외 코드 해제는 reserved 행만 */
+  private async settle(id: string, key: string, to: 'released' | 'uncertain', code: string, pCode = code): Promise<StartFail> {
+    const s = await this.call('svc_image_settle', { p_id: id, p_key: key, p_outcome: to, p_actual: null, p_code: pCode });
     const st = obj(s?.state);
     const ok = s?.ok === true && s.error === null && st?.reservation_id === id && st.status === to && (to === 'uncertain' || s.applied === true);
     return no(ok ? to : 'settle_unknown', code, to === 'uncertain');
@@ -50,12 +44,13 @@ export class ImageExecutor {
 
   async start(contentId: string, input: ImageInput): Promise<StartResult> {
     if (!RUNWAY_LIVE_ENABLED) return no('blocked', 'RUNWAY_LIVE_BLOCKED');
-    const bad = validateStart(contentId, input);
+    // 첫 await 전 스냅샷
+    const i: ImageInput = input && typeof input === 'object'
+      ? Object.freeze({ requestKey: input.requestKey, promptText: input.promptText, ratio: input.ratio }) : input;
+    const bad = validateStart(contentId, i);
     if (bad) return no('invalid', bad);
-    const key = input.requestKey, ratio = input.ratio;
-    const r = await this.call('svc_image_reserve', {
-      p_key: key, p_content: contentId, p_provider: 'runway', p_model: M, p_size: ratio.replace(':', 'x'), p_quality: 'high', p_count: 1,
-    });
+    const key = i.requestKey, ratio = i.ratio;
+    const r = await this.call('svc_image_reserve', { p_key: key, p_content: contentId, p_provider: 'runway', p_model: M, p_size: ratio.replace(':', 'x'), p_quality: 'high', p_count: 1 });
     if (!r) return no('rpc_error', 'RESERVE_UNKNOWN');
     if (r.reused !== undefined) return no('duplicate', r.error === 'REQUEST_KEY_USED' ? 'REQUEST_KEY_USED' : 'RESERVATION_REUSED');
     if (r.ok !== true || r.error !== null) return no('denied', typeof r.error === 'string' ? r.error : 'NOT_RESERVED');
@@ -67,17 +62,20 @@ export class ImageExecutor {
 
     const d = await this.call('svc_image_dispatch', { p_id: id, p_key: key });
     if (!d) return no('rpc_error', 'DISPATCH_UNKNOWN');
-    // 소유권: 전환한 호출만 ok·error=null(아니면 NOT_RESERVED)
+    // svc_image_dispatch(20261217000100): 행 잠금 후 reserved 아니면 NOT_RESERVED → ok 는 이번 호출 전환뿐
     if (d.ok !== true || d.error !== null) return no(d.error === 'NOT_RESERVED' ? 'duplicate' : 'denied', typeof d.error === 'string' ? d.error : 'NOT_DISPATCHED');
+    if ('applied' in d && d.applied !== true) return no('duplicate', 'DISPATCH_NOT_APPLIED');
     const ds = obj(d.state);
     if (ds?.reservation_id !== id || ds.status !== 'dispatched' || cents(ds.max_krw) !== p.maxCents) return no('denied', 'DISPATCH_STATE_INVALID');
 
-    const sub = await this.o.provider.submitImage(input).catch(() => null);
+    const sub = await this.o.provider.submitImage(i).catch(() => null);
     if (!sub) return this.settle(id, key, 'uncertain', 'SUBMIT_THREW');
     if (sub.ok) {
       if (typeof sub.taskId !== 'string' || !UUID.test(sub.taskId)) return this.settle(id, key, 'uncertain', 'BAD_TASK_ID');
       return { ok: true, status: 'submitted', job: { reservationId: id, requestKey: key, contentId, taskId: sub.taskId, ratio, maxCents: p.maxCents } };
     }
-    return this.settle(id, key, sub.billing === 'not_sent' && NOT_SENT_CODES.has(sub.code) ? 'released' : 'uncertain', sub.code);
+    // dispatch 소유 + 명백 미전송만 NOT_SENT 해제
+    const notSent = sub.billing === 'not_sent' && NOT_SENT_CODES.has(sub.code);
+    return this.settle(id, key, notSent ? 'released' : 'uncertain', sub.code, notSent ? 'NOT_SENT' : sub.code);
   }
 }
