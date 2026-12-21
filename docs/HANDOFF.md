@@ -28,9 +28,14 @@
 ## 작업 기록
 ### 2026-12-21 · Claude · [실전 제작 병렬] 검증 이미지 Storage 적재·자산 등록(c11a77ac, 1차) · review
 - 신규 `netlify/lib/studio/assetIngest.ts`·`ingestEnv.ts`: downloader 와 분리된 입력 계약 → PNG·SHA 재검사 → 결정적 불변 경로 사용자 토큰 업로드 → 기존 `studio_register_asset` → 기존 `verifyAsset`, server_verified 만 성공(재시도·중복 재사용, 실패 시 발행 차단). DB·배포 변경 없음
-- 검증: check(신규 12 — **모의 HTTP**)/build 통과. 실제 Storage HTTP·DB 자산 검증 미실행(Supabase CLI·로컬 Storage 스택 없음). Netlify 함수는 미추가(동기 본문 6MB 제한, 서버 생성 흐름이 직접 호출)
+- 검증: check(신규 11 — **모의 HTTP**)/build 통과. 실제 Storage HTTP·DB 자산 검증 미실행(Supabase CLI·로컬 Storage 스택 없음). Netlify 함수는 미추가(동기 본문 6MB 제한, 서버 생성 흐름이 직접 호출)
 - 운영 실증 미실행(관리자 토큰 없음). 재현: `/content-studio` → 진행 중 시험 건 → 자산 → 비환자 PNG 1개 업로드 → `서버 검증` → "서버 검증됨"
+### 2026-12-21 · Claude · PR #11 병합 충돌 해소(147f47cf, 1번째 시도) · review — 최신 main(690fac6)에 #11 승인본(cee5fc0)을 병합 커밋으로 재현. 유일한 충돌은 HANDOFF 작업 기록(양쪽 기록 모두 보존). 코드·시험 파일은 자동 병합되었고 승인본과 내용이 같음(새 구현 없음). check·build 통과, DB 변경 없음. 운영 미적용·게이트 OFF. 이 PR이 #11을 대체함
 ### 2026-12-18 · Claude · 이미지 단가 owner RPC(3e45c50b, 6차) · review — 감사 예상↔실제 양방향 대조·수집 id 삭제. 운영 미적용
+### 2026-12-18 · Claude · 이미지 2B 축소(a886e18f, 6번째 시도) · review
+- 5차(89점) 차단 1건만 수정: 증빙 상태를 `String()` 변환 없이 `typeof === 'string'` 후 허용 상태 정확 비교. 다른 증빙이 모두 유효한 `['reserved']`·`['committed']`(및 toString 객체·null) → `STATUS_NOT_ALLOWED` 회귀. 기존 단가·FX·원장·PNG 고정 시험 유지, 실행기 36a6b30 보존. check·build 통과, DB 변경 없음. 남은 위험: 실행기 연결은 후속 PR 전 실사용 불가, 게이트 OFF·운영 미적용
+### 2026-12-18 · Claude · 이미지 2B 축소(a886e18f, 5번째 시도) · review
+- 18시 지시로 축소: `imagePriceProof.ts`(증빙 RPC 계약+순수 검증: ID·content·상태·1장·조건·공식 단가·FX 금액·정산 일치) + 어댑터 POST png·high·1장·참조 없음 고정 시험. 실행기 start/check·경합 시험은 커밋 36a6b30 에 보존(후속 독립 PR에서 재사용·재검증, 그 전 실사용 금지). 게이트 OFF·운영 미적용
 ### 2026-12-18 · Claude · [실전 제작 2A 후속] 예약 단가 증빙 조회 RPC(c083b4cd, 2차) · review
 - 신규 마이그레이션 `20261218000300_image_reservation_price_proof.sql` 1개: `svc_image_reservation_price_proof(p_id, p_key)`(service_role 만, 읽기 전용, search_path='', fail closed). 1차(88점) 반영: 예약 전 퇴역 단가 `PRICE_RETIRED_BEFORE_RESERVATION`(예약 후 퇴역은 허용, 각각 시험), committed 는 같은 예약 settle 감사 1건의 actual_images·actual_krw 와 대조(`SETTLE_EVIDENCE_MISSING`/`AMOUNT_MISMATCH`, 462→924 변조 포함 9종 시험), proof 에 actual_images 추가. DB 9종·check·build 통과. 기존 마이그레이션·RPC 무변경, 운영 미적용
 - 남은 위험: FX·정산 근거가 audit_logs 이므로 감사 행 정리 시 증명 실패(의도된 fail closed)
