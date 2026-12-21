@@ -1,6 +1,7 @@
 import { requireSupabase } from '../lib/supabase';
 import type { LayoutDoc, PublishCheck, ReviewCriterion, StudioDetail, StudioListRow } from '../lib/studio/types';
 import { gateReasonLabel } from '../lib/studio/lint';
+import { INGEST_TEST_FIXTURE, judgeIngestResponse, type IngestTestOutcome } from '../lib/studio/ingestTest';
 import { DataError, toDataError } from './errors';
 
 /**
@@ -126,6 +127,24 @@ export async function verifyAssetOnServer(assetId: string): Promise<{ sha256_sou
   const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; sha256_source?: string } | null;
   if (!res.ok || !body?.ok) throw new DataError('invalid', `서버 검증 실패: ${body?.error ?? res.status}`);
   return { sha256_source: body.sha256_source ?? 'unknown' };
+}
+
+/** 시험 의뢰에 서버 허용 합성 PNG 1건 적재(/api/studio-asset-ingest). 토큰은 요청 헤더에만 쓰고 저장·기록하지 않는다 */
+export async function ingestTestFixture(contentId: string): Promise<IngestTestOutcome> {
+  const { data } = await requireSupabase().auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) return { ok: false, message: '로그인이 필요합니다.' };
+  let res: Response;
+  try {
+    res = await fetch('/api/studio-asset-ingest', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ content_id: contentId, fixture_id: INGEST_TEST_FIXTURE.id, sha256: INGEST_TEST_FIXTURE.sha256 }),
+    });
+  } catch {
+    return { ok: false, message: '적재 함수에 연결할 수 없습니다(미배포 환경일 수 있음).' };
+  }
+  return judgeIngestResponse(contentId, res.status, await res.json().catch(() => null));
 }
 
 export async function fetchPlanLinks(contentId: string) {

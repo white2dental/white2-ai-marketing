@@ -27,6 +27,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-21 · Claude · 합성 PNG 화면 적재 시험(ee4d8c28, 2차 시도) · review — Content Studio 상세 `제작·미리보기` 탭에 `IngestTestPanel` 추가: 제목이 `[시험]`으로 시작하는 열린 의뢰에서만 "합성 PNG 적재 시험" 버튼(편집자 이상) → 기존 로그인 세션 토큰으로 `/api/studio-asset-ingest` 에 fixture `w2-synthetic-gray-8x8`·고정 SHA 만 전송(서버 허용 목록 무변경). 중복 클릭 차단·오류 한국어 표시, 성공은 200+server_verified+고정 SHA+이 의뢰 경로+8×8 증거가 모두 있을 때만(asset_id·SHA·Storage 경로·비공개 미리보기 표시). check·build 통과, DB 변경·배포·실제 저장 없음. 남은 위험: 배포 미리보기에서 실제 1건 적재·RLS 미입증(GPT 실증 대상), `[시험]` 접두어는 화면 표시 조건일 뿐 서버 권한 경계 아님
 ### 2026-12-21 · Claude · PNG 내부 업로드 인증 진입점(276767d4, 2차) · review — `/api/studio-asset-ingest`가 #26 코어(무수정)+verifyAsset 연결, 비환자 근거는 서버 fixture 허용 목록(미승인 PNG 403·Storage 0회). check·build 통과, 미배포. 남은 위험: 실제 작업물 PNG 는 목록 추가 전 불가, 실제 라우팅·RLS 미입증
 ### 2026-12-21 · Claude · PNG 적재 코어(acf93e4a, 3차) · review — 409·검증 후 단계 조회 회귀, 23505 재조회 복원
 ### 2026-12-21 · Claude · 이미지 실행기 start(9149b74f, 4차) · review — 동기 throw 불확실 정산 회귀
