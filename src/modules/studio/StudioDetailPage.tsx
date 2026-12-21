@@ -116,7 +116,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
           )}
           <AssetsPanel contentId={d.content.id} assets={d.assets} canEdit={canEdit} open={assetsOpen} onChanged={reload} />
           {canEdit && assetsOpen && (
-            <IngestTestPanel contentId={d.content.id} title={d.content.title} stage={b.stage} assets={d.assets} renderAssets={renderAssets} onChanged={reload} />
+            <IngestTestPanel key={d.content.id} contentId={d.content.id} stage={b.stage} assets={d.assets} renderAssets={renderAssets} onChanged={reload} />
           )}
         </>
       )}

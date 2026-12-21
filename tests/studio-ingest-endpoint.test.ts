@@ -15,7 +15,7 @@ const body = (x = {}) => JSON.stringify({ content_id: CID, sha256: SHA, fixture_
 const req = (b: string = body(), h: Record<string, string> = { authorization: `Bearer ${USER}` }, method = 'POST') =>
   new Request('https://site.test/api/studio-asset-ingest', { method, headers: h, body: method === 'POST' ? b : undefined });
 
-type Opt = { role?: string; profile?: number; recompute?: (b: Uint8Array) => Uint8Array };
+type Opt = { isTest?: unknown; role?: string; profile?: number; recompute?: (b: Uint8Array) => Uint8Array };
 function supa(o: Opt = {}) {
   const calls: { url: string; auth: string; apikey: string }[] = [];
   let stored: Uint8Array | null = null, recorded: Record<string, unknown> | null = null;
@@ -23,6 +23,7 @@ function supa(o: Opt = {}) {
     const h = (init.headers ?? {}) as Record<string, string>, p = u.replace(H, '');
     calls.push({ url: p.split('?')[0], auth: h.authorization ?? '', apikey: h.apikey ?? '' });
     if (p === '/rest/v1/rpc/get_my_admin_profile') return o.profile ? j(o.profile) : j(200, { user_id: UID, role: o.role ?? 'editor', is_active: true });
+    if (p === '/rest/v1/rpc/studio_is_test') return j(200, 'isTest' in o ? o.isTest : true);
     if (p.startsWith('/rest/v1/studio_briefs')) return j(200, [{ stage: 'production' }]);
     if (p.startsWith('/rest/v1/content_assets')) return j(200, []);
     if (p === `/storage/v1/object/content-studio/${PATH}`) { stored = new Uint8Array(await (init.body as Blob).arrayBuffer()); return j(200); }
@@ -78,6 +79,9 @@ it.each<[string, () => Request, Opt, number, string]>([
   ['미승인 PNG', () => req(body({ fixture_id: undefined, non_patient: true, png_base64: UNAPPROVED.toString('base64'), sha256: sha(UNAPPROVED) })), {}, 403, 'FIXTURE_NOT_APPROVED'],
   ['승인 id + 다른 바이트', () => req(body({ png_base64: UNAPPROVED.toString('base64') })), {}, 403, 'FIXTURE_NOT_APPROVED'],
   ['서버 재계산 불일치', () => req(), { recompute: (b) => b.map((x, i) => (i === 50 ? x ^ 1 : x)) }, 409, 'SERVER_MISMATCH'],
+  // 공식 시험 의뢰(연결 작업 is_test)만 — 서버가 사용자 토큰으로 재확인, 제목 접두어 무관
+  ['시험 의뢰 아님', () => req(), { isTest: false }, 403, 'NOT_TEST_CONTENT'],
+  ['표식 응답 비정상', () => req(), { isTest: 'true' }, 403, 'NOT_TEST_CONTENT'],
   ['크기 초과', () => req(body(), { authorization: `Bearer ${USER}`, 'content-length': String(8e6) }), {}, 413, 'TOO_LARGE'],
 ])('차단: %s', async (_n, mk, o, status, error) => {
   const s = supa(o), res = await handleIngest(mk(), s.fetchFn), out = await res.json() as Record<string, unknown>;
