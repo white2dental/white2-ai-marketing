@@ -1,13 +1,20 @@
--- 시험 의뢰(비환자 합성 자료 전용) 공식 생성 경로와 신뢰 표식. 기존 함수·RLS·데이터 무변경, 함수 3개 추가만.
--- 표식 = 의뢰에 연결된 공동 작업실 작업(content_studio)의 is_test. 생성 시점에만 부여(사후 표시 함수 없음), 제목 접두어는 표식이 아님.
--- 사용처: Content Studio "내부 적재 시험" 버튼 표시(화면)와 /api/studio-asset-ingest 허용(서버, 사용자 토큰으로 재확인).
+-- 시험 의뢰 생성 경로와 표식. 기존 함수·RLS 무변경.
+-- 표식 = 연결 작업 is_test(생성 때만 부여). 제목 접두어는 표식 아님.
+-- studio_is_test: DEFINER, viewer 이상 = 의뢰 읽기 범위(studio_briefs_select: is_admin()).
 create function private.studio_create_test(p_brief jsonb) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare v_title text := trim(coalesce(p_brief ->> 'title', '')); r jsonb;
+declare v_title text; r jsonb;
 begin
   perform private.collab_require('editor');
-  if jsonb_typeof(p_brief) <> 'object' then raise exception 'brief object required' using errcode = '22023'; end if;
-  if v_title not like '[시험]%' then v_title := '[시험] ' || v_title; end if;
+  if p_brief is null or jsonb_typeof(p_brief) is distinct from 'object' then
+    raise exception 'brief object required' using errcode = '22023';
+  end if;
+  -- 접두어 전 제목 검증
+  v_title := trim(regexp_replace(trim(coalesce(p_brief ->> 'title', '')), '^\[시험\]', ''));
+  if char_length(v_title) not between 2 and 120 then
+    raise exception 'title 2..120 chars required' using errcode = '22023';
+  end if;
+  v_title := '[시험] ' || v_title;
   r := private.studio_create(jsonb_set(p_brief, '{title}', to_jsonb(v_title)));
   update public.work_tasks set is_test = true where id = (r ->> 'task_id')::uuid and content_id = (r ->> 'content_id')::uuid;
   if not found then raise exception 'test task link missing' using errcode = 'P0002'; end if;
