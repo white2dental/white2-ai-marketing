@@ -9,14 +9,14 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-// 점유 전 거부가 보장된 'HTTP 상태 + 코드 + 사유' 조합만 고정한다. 그 밖은 결과 불명.
-const REJECTED = new Set([
-  // 토큰 단계(devloop-api.ts, 사유 없음)
-  '401 INVALID_TOKEN', '401 AGENT_MISMATCH', '429 RATE_LIMITED',
-  // svc_devloop_call 이 agent_claim_task 호출 전에 내는 SQLSTATE·사유(20261212000100_dev_loop.sql)
-  ...['NO_FIRED_DISPATCH', 'TASK_NOT_CLAIMABLE', 'TASK_DISPATCH_MISMATCH', 'NOT_DEVLOOP_TASK', 'SENSITIVE_PAYLOAD_BLOCKED'].map((m) => `403 42501 ${m}`),
-  ...['STALE_DISPATCH', 'DEVLOOP_DISABLED', 'DEVLOOP_EMERGENCY_STOP', 'WORKER_EMERGENCY_STOP'].map((m) => `409 55000 ${m}`),
-]);
+// 점유 전 거부가 보장된 [HTTP 상태, 코드, 사유] 만 고정한다. 그 밖은 결과 불명.
+const REJECTED = [
+  // 토큰 단계(devloop-api.ts)
+  ['401', 'INVALID_TOKEN'], ['401', 'AGENT_MISMATCH'], ['429', 'RATE_LIMITED'],
+  // svc_devloop_call 의 agent_claim_task 호출 전 오류(20261212000100_dev_loop.sql)
+  ...['NO_FIRED_DISPATCH', 'TASK_NOT_CLAIMABLE', 'TASK_DISPATCH_MISMATCH', 'NOT_DEVLOOP_TASK', 'SENSITIVE_PAYLOAD_BLOCKED'].map((m) => ['403', '42501', m]),
+  ...['STALE_DISPATCH', 'DEVLOOP_DISABLED', 'DEVLOOP_EMERGENCY_STOP', 'WORKER_EMERGENCY_STOP'].map((m) => ['409', '55000', m]),
+];
 
 const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isId = (v) => typeof v === 'string' && UUID.test(v);
@@ -54,10 +54,8 @@ const res = parse(run.stdout);
 if (!isObject(res)) unknown('INVALID_RESPONSE');
 
 if (res.ok === false) {
-  const parts = res.message === undefined ? [res.error] : [res.error, res.message];
-  if (parts.every((v) => typeof v === 'string') && REJECTED.has([http, ...parts].join(' '))) {
-    finish(1, { ok: false, claim: 'rejected', error: parts.at(-1) });
-  }
+  const hit = REJECTED.find(([s, e, m]) => s === http && e === res.error && m === res.message);
+  if (hit) finish(1, { ok: false, claim: 'rejected', error: hit.at(-1) });
   unknown('UNCONFIRMED_ERROR');
 }
 

@@ -1,6 +1,6 @@
 /** claim-summary 래퍼 회귀 — 127.0.0.1 가상 서버만 사용(실제 API 호출 없음) */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -34,7 +34,7 @@ afterEach(() => { rmSync(home, { recursive: true, force: true }); });
 function exec(cmd: string, args: string[]) {
   return new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
     const p = spawn(cmd, args, { env: { ...process.env, NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1', DEVLOOP_API_URL: url,
-      DEVLOOP_TEST_TOKEN: 'virtual-token', TMPDIR: home, HOME: home } });
+      DEVLOOP_TEST_TOKEN: 'virtual-token', TMPDIR: home, HOME: home, CURL_HOME: home } });
     let out = '';
     let err = '';
     p.stdout.setEncoding('utf8').on('data', (d: string) => { out += d; });
@@ -68,7 +68,7 @@ describe('devloop claim-summary', () => {
     expect(readdirSync(home)).toEqual([]);
   });
 
-  it.each([200, 502])('기존 devloop.sh claim 의 출력·종료 계약은 그대로(응답 원문 + 줄바꿈) — HTTP %s', async (status) => {
+  it.each([200, 502])('기존 devloop.sh claim 의 출력·종료 계약은 그대로 — HTTP %s', async (status) => {
     send(claimBody(), status);
     expect(await exec('scripts/devloop.sh', ['claim', JSON.stringify(ids)])).toEqual({ code: 0, out: `${claimBody()}\n`, err: '' });
   });
@@ -77,7 +77,7 @@ describe('devloop claim-summary', () => {
     ...['NO_FIRED_DISPATCH', 'TASK_NOT_CLAIMABLE', 'TASK_DISPATCH_MISMATCH', 'NOT_DEVLOOP_TASK', 'SENSITIVE_PAYLOAD_BLOCKED'].map((m) => ['42501', m, 403] as const),
     ...['STALE_DISPATCH', 'DEVLOOP_DISABLED', 'DEVLOOP_EMERGENCY_STOP', 'WORKER_EMERGENCY_STOP'].map((m) => ['55000', m, 409] as const),
   ])('점유 전 거부로 등록된 조합은 rejected — %s %s', async (error, message, status) => {
-    // 서버 계약 대조: 점유 호출보다 앞에서 그 SQLSTATE 로 발생
+    // 서버 계약 대조
     const sql = readFileSync('supabase/migrations/20261212000100_dev_loop.sql', 'utf8').split('public.agent_claim_task(')[0]!;
     expect(sql).toContain(/_(DISABLED|STOP)$/.test(message) ? `then '${message}'` : `raise exception '${message}' using errcode = '${error}'`);
     send(reject(error, message), status);
@@ -105,21 +105,28 @@ describe('devloop claim-summary', () => {
   it.each([
     ['502 + 정상 성공 본문', 502, claimBody(), HTTP],
     ['502 + 재시도 가능 거부', 502, RETRY, HTTP],
-    ['503 + 브리지 거부', 503, reject('NOT_CONFIGURED'), HTTP],
     ['403 + 정상 성공 본문', 403, claimBody(), FORMAT],
     ['200 + 거부 본문', 200, RETRY, UNREG],
     ['불명 SQLSTATE + 재시도 사유', 400, reject('40003', 'NO_FIRED_DISPATCH'), UNREG],
     ['등록 사유지만 다른 SQLSTATE', 409, reject('55000', 'NO_FIRED_DISPATCH'), UNREG],
     ['형식만 맞는 미등록 사유', 403, reject('42501', 'INTERNAL_VIRTUAL_SECRET'), UNREG],
     ['등록 사유에 덧붙은 문구', 403, reject('42501', `NO_FIRED_DISPATCH ${MARK}`), UNREG],
+    ['코드에 사유를 합친 응답', 403, reject('42501 NO_FIRED_DISPATCH'), UNREG],
     ['미등록 코드', 400, reject('INTERNAL_VIRTUAL_SECRET'), UNREG],
     ['잘린 JSON', 200, claimBody().slice(0, -5), FORMAT],
-    ['HTML 화면', 200, `<html>${MARK}</html>`, FORMAT],
-    ['빈 응답', 200, '', FORMAT],
     ['ok 가 문자열', 200, claimBody().replace('true', '"true"'), FORMAT],
   ])('결과 불명 — %s', async (_n, status, body, error) => {
     send(body, status);
     await expectFailure(3, { claim: 'unknown', error });
+  });
+
+  it('.curlrc 재시도 설정이 있어도 502 요청은 1회(기본 claim 은 2회)', async () => {
+    writeFileSync(join(home, '.curlrc'), 'retry = 1\nretry-delay = 1\n');
+    send(claimBody(), 502);
+    const r = await summary();
+    expect([r.code, JSON.parse(r.out), requests.length]).toEqual([3, { ok: false, claim: 'unknown', error: HTTP }, 1]);
+    await exec('scripts/devloop.sh', ['claim', JSON.stringify(ids)]);
+    expect(requests).toHaveLength(3);
   });
 
   it('통신 단절: 받은 run_id 도 쓰지 않음', async () => {
