@@ -1,12 +1,12 @@
--- 개발 승인 의사 기록(기본 OFF). audit_logs 에만 남기며 어느 역할에도 권한 없음
+-- 개발 승인 의사 기록(기본 OFF, 권한 없음)
 create table private.devintent_grants (
   id uuid primary key default gen_random_uuid(), token_hash text not null unique, created_by uuid not null,
   created_at timestamptz not null default now(), expires_at timestamptz not null, revoked_at timestamptz, revoked_by uuid,
   check (expires_at > created_at and expires_at <= created_at + interval '7 days'));
 create unique index devintent_one_open on private.devintent_grants ((true)) where revoked_at is null;
--- 잠금: 발급·기록 불가. 서버의 GitHub 직접 재확인 병합 뒤 새 마이그레이션으로만 연다
+-- 잠금: 서버의 GitHub 재확인이 병합된 뒤 새 마이그레이션으로만 연다
 create function private.devintent_ready() returns boolean language sql stable set search_path = '' as $$ select false $$;
--- p_proof = 서버가 GitHub 에서 직접 얻은 값. 기대값은 응답에 넣지 않는다
+-- p_proof = 서버가 GitHub 에서 얻은 값. 기대값은 응답에 안 넣음
 create function private.devintent_record(p_token text, p_task uuid, p_head text, p_proof jsonb) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare g private.devintent_grants; t public.work_tasks; r public.devloop_reviews; b public.budget_reservations;
@@ -60,7 +60,7 @@ language plpgsql security definer set search_path = '' as $$
 declare v_uid uuid := private.collab_require('admin'); v_id uuid;
 begin
   if coalesce(trim(p_reason), '') = '' then raise exception 'reason required' using errcode = '22023'; end if;
-  perform pg_advisory_xact_lock(hashtext('w2.devintent')); -- 교체 중 철회가 새 토큰을 놓치지 않게
+  perform pg_advisory_xact_lock(hashtext('w2.devintent')); -- 교체와 직렬화
   update private.devintent_grants set revoked_at = now(), revoked_by = v_uid where revoked_at is null returning id into v_id;
   perform private.collab_audit('devintent.revoke', 'devintent_grants', v_id::text, jsonb_build_object('reason', left(p_reason, 300))) where v_id is not null;
   return jsonb_build_object('revoked', v_id is not null);
