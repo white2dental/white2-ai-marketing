@@ -1,4 +1,3 @@
-/** 모의 응답만 사용(네트워크·토큰 없음) */
 import { expect, it } from 'vitest';
 import { readBranchProtection, type GitHubRead } from '../netlify/lib/devloop/branchProtection';
 
@@ -27,14 +26,15 @@ const rules = (...list: unknown[]): Routes => ({ [RULES]: list });
 const own = (...list: unknown[]) => detail({ rules: list });
 const detail = (over: object): Routes => ({ [SET]: { ...set, ...over } });
 const refs = (include: unknown[], exclude: string[] = []) => detail({ conditions: { ref_name: { include, exclude } } });
-const link = (v: string): Routes => ({ [RULES]: () => Response.json(good, { headers: { link: `<x>${v}` } }) });
+const API = 'https://api.github.com';
+const link = (v: string, uri = `${API}/x`): Routes => ({ [RULES]: () => Response.json(good, { headers: { link: `<${uri}>${v}` } }) });
 const later = (path: string, first: unknown, next: unknown): Routes => ({ [path]: (n: number) => (n ? next : first) });
 
 function github(over: Routes = {}) {
   const routes: Routes = { [RULES]: good, [SET]: set, [INFO]: info, ...over };
   const calls: string[] = [];
   const api: GitHubRead = { token: 'mock', fetchFn: async (url, init) => {
-    const path = url.replace('https://api.github.com', '');
+    const path = url.replace(API, '');
     const n = calls.filter((c) => c === path).length;
     calls.push(path);
     expect([init.method, init.redirect, new Headers(init.headers).get('x-github-api-version')]).toEqual(['GET', 'error', '2026-03-10']);
@@ -47,20 +47,20 @@ function github(over: Routes = {}) {
 const read = (over: Routes) => readBranchProtection(github(over).api, REPO, 'main');
 const denied = (reason: string) => ({ ok: false, reason: `GITHUB_${reason}` });
 
-it('정상 규칙이면 통과, 버전 고정 GET 6회', async () => {
+it('정상 규칙 통과, 버전 고정 GET 6회', async () => {
   const g = github();
   expect(await readBranchProtection(g.api, REPO, 'main')).toEqual({ ok: true, value: { rulesetIds: [7] } });
   expect(g.calls).toEqual([RULES, SET, INFO, RULES, SET, INFO]);
 });
-it('이름·~ALL 조건, 다음 쪽 없는 Link, 순서만 다른 설정 인정', async () => {
-  for (const over of [...['refs/heads/main', '~ALL'].map((v) => ({ ...refs([v]), [INFO]: status(500) })), link('; rel="prev", <y?rel=next>; rel=last'),
+it('이름·~ALL, 끝 쪽 Link, 순서만 다른 설정 인정', async () => {
+  for (const over of [...['refs/heads/main', '~ALL'].map((v) => ({ ...refs([v]), [INFO]: status(500) })), link(`; rel="prev", <${API}/y?rel=next&q=%5B>; rel=last`),
     { ...rules(pr, checks(verify, lint)), ...own(checks(lint, verify), prWith({ [HOW]: ['squash', 'merge'] })) }]) expect((await read(over)).ok).toBe(true);
 });
 it('잘못된 목록 항목 → 거부', async () => {
   const bad = [null, 'deletion', [], from, { ...from, type: 1 }, { ...other, parameters: 'x' }, { type: 'deletion' }, { ...other, ruleset_id: '7' },
     checks(verify, null), checks({ ...verify, integration_id: '15368' }), ciWith({ [LIST]: undefined }), ciWith({ [STRICT]: 'true' }),
     ciWith({ do_not_enforce_on_create: 1 }), { ...pr, parameters: undefined }, ...['bad', 1.5, 11].map((v) => prWith({ [COUNT]: v })),
-    ...Object.keys(flags).map((k) => prWith({ [k]: 'true' })), ...['merge', ['x']].map((v) => prWith({ [HOW]: v }))];
+    ...Object.keys(flags).map((k) => prWith({ [k]: 'true' })), prWith({ [HOW]: 'merge' })];
   for (const x of bad) expect(await read(rules(...good, x)), JSON.stringify(x)).toEqual(denied('RULES_MALFORMED'));
 });
 it('잘못된 include 원소 → 거부', async () => {
@@ -78,10 +78,11 @@ it.each(Object.entries<Routes[]>({
   PR_NOT_REQUIRED: [rules(ci)],
   CI_NOT_REQUIRED: [rules(pr), rules(pr, checks({ ...verify, ...lint })), rules(pr, checks({ context: 'verify' })), later(RULES, good, [pr])],
   RULESET_SOURCE_UNVERIFIED: [rules({ ...pr, ...org }, ci), rules(...good, { ...other, ...org })],
-  RULES_MALFORMED: [{ [RULES]: {} }],
+  RULES_MALFORMED: [{ [RULES]: {} }, ...[[], ['x']].map((v) => prWith({ [HOW]: v })).map((p) => ({ ...rules(p, ci), ...own(p, ci) }))],
   RULES_UNREADABLE: [{ [RULES]: new Response('<html>') }],
-  RULES_INCOMPLETE: [rules(...Array(100).fill(pr)), ...['; rel="next"', '; rel = "next"', '; rel="prev next"', '; rel=last, <y>;REL=Next'].map(link)],
-  RULES_LINK_MALFORMED: ['', '; rel=""', '; rel="next', '; title="next"', '; rel=prev; rel=next', '; rel=prev,'].map(link),
+  RULES_INCOMPLETE: [rules(...Array(100).fill(pr)), ...['; rel="next"', '; rel = "next"', '; rel="prev next"', `; rel=last, <${API}/y>;REL=Next`].map((v) => link(v))],
+  RULES_LINK_MALFORMED: [...['', '; rel=""', '; rel="next', '; title="next"', '; rel=prev; rel=next', '; rel=prev,'].map((v) => link(v)),
+    ...['', 'https://[', `${API}:x/`, `${API}/%zz`, `${API}/[`].map((u) => link('; rel=last', u))],
   RULESET_RULES_MISMATCH: [detail({ rules: undefined }), own(pr), own(ci), own(...good, null), ...[{ [COUNT]: 'bad' }, { [COUNT]: 1 }, { [HOW]: ['merge'] }].map((v) => own(prWith(v), ci)),
     ...[{ [STRICT]: false }, { do_not_enforce_on_create: false }, { [LIST]: [verify, lint] }].map((v) => own(pr, ciWith(v)))],
   RULESET_TARGET_UNVERIFIED: [refs(['refs/heads/dev']), refs(['~ALL'], ['refs/heads/main']), detail({ conditions: undefined })],

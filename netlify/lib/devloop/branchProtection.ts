@@ -1,8 +1,8 @@
 /**
  * GitHub 브랜치 보호 규칙 조회 (GET 전용, 미연결). 불명확한 응답은 모두 거부한다.
- *   - ok 는 조회 시점의 관측일 뿐이다. 승인·병합 근거로 단독 사용 금지.
- *   - GitHub 은 건너뛴(skipped) verify 도 통과로 본다. verify 성공만으로 실제 검증을 인정하지 말고
- *     같은 head SHA 의 실제 실행을 따로 확인해야 한다(후속).
+ *   - ok 는 조회 시점의 관측일 뿐, 승인·병합의 단독 근거가 아니다.
+ *   - GitHub 은 건너뛴(skipped) verify 도 통과로 본다. 성공만으로 실제 검증을 인정하지 말고
+ *     같은 head SHA 의 실행을 따로 확인한다(후속).
  * 근거: https://docs.github.com/en/rest/repos/rules?apiVersion=2026-03-10
  */
 import type { FetchLike } from '../worker/providers.ts';
@@ -20,8 +20,8 @@ const deny = (reason: string) => ({ ok: false as const, reason: `GITHUB_${reason
 const obj = (v: unknown): Obj | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Obj) : null);
 const text = (v: unknown): v is string => typeof v === 'string' && v !== '';
 
-/** GitHub 이 쓰는 rel 전용 형식만 해석한다 */
-const LINK = /^\s*<[^<>\s]+>\s*;\s*rel\s*=\s*("\s*\w[\w\s-]*"|[\w-]+)\s*$/i;
+/** GitHub API 절대 URI + rel 만 해석한다 */
+const LINK = /^\s*<https:\/\/api\.github\.com\/(?:[\w.~:/?@!$&'()*+;=-]|%[\da-f]{2})*>\s*;\s*rel\s*=\s*("\s*\w[\w\s-]*"|[\w-]+)\s*$/i;
 const linkProblem = (header: string | null) => {
   const links = header === null ? [] : header.split(',').map((x) => LINK.exec(x));
   if (links.includes(null)) return 'LINK_MALFORMED';
@@ -51,12 +51,11 @@ const validPr = (p: Obj) => {
   const { required_approving_review_count: n, allowed_merge_methods: how = ['merge'] } = p;
   return [p.dismiss_stale_reviews_on_push, p.require_code_owner_review, p.require_last_push_approval, p.required_review_thread_resolution].every(bool)
     && Number.isInteger(n) && Number(n) >= 0 && Number(n) <= 10
-    && Array.isArray(how) && how.every((m) => ['merge', 'squash', 'rebase'].includes(m));
+    && Array.isArray(how) && how.length > 0 && how.every((m) => ['merge', 'squash', 'rebase'].includes(m));
 };
 const validChecks = ({ strict_required_status_checks_policy: strict, do_not_enforce_on_create: skip = false, required_status_checks: list }: Obj) =>
   bool(strict) && bool(skip) && Array.isArray(list) && list.map(obj).every((c) => c !== null && text(c.context)
     && (c.integration_id === undefined || Number.isSafeInteger(c.integration_id)));
-/** 하나라도 형식이 어긋나면 전체를 null(거부)로 본다 */
 const ruleList = (v: unknown): Obj[] | null => {
   const valid = (x: Obj | null): x is Obj => {
     if (!x || !text(x.type) || (x.parameters !== undefined && !obj(x.parameters))) return false;
@@ -69,7 +68,7 @@ const ruleList = (v: unknown): Obj[] | null => {
 const isCi = (x: Obj) => isChecks(x)
   && ((x.parameters as Obj).required_status_checks as Obj[]).some((c) => c.context === CI_VERIFY_JOB && c.integration_id === ACTIONS_APP_ID);
 
-/** 키·배열 순서와 무관한 비교용 문자열 */
+/** 순서 무관 비교용 */
 const canon = (v: unknown): string => {
   if (Array.isArray(v)) return `[${v.map(canon).sort()}]`;
   const o = obj(v);
