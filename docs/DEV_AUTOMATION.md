@@ -41,7 +41,6 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 | `netlify/lib/devloop/*` | dispatcher(발사·서명), review(검수 실행기), github(읽기 전용), sensitive(비밀·개인정보 탐지) |
 | `docs/devloop/ROUTINE_PROMPT.md` | 예약 작업에 붙일 실행기 프롬프트(사전 점검·금지 사항·검증·제출 절차) |
 | `scripts/devloop.sh` | 세션이 브리지를 부르는 도구(인증 헤더는 프록시가 붙임) |
-| `scripts/devloop-run.mjs` | claim 최소 식별자(작업·발사·실행 ID, 브랜치, 임대 시한)만 저장소 밖 임시 폴더(0700/0600)에 보존. `recover` 는 같은 세션·같은 발사·임대 유효일 때만, 제출·실패·무효 시 삭제 |
 | 관리자 화면 `자동 실행 관리 → 개발 협업 자동화` | 상태·연결·토큰 발급/폐기·켜기/끄기·비상 정지·검수 모드·최근 발사/검수 |
 
 ## 4. 요구사항 ↔ 구현

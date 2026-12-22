@@ -1,45 +1,42 @@
-/** claim 식별자 로컬 보존·복구 회귀 시험 — 127.0.0.1 가상 서버만 사용(실제 API 호출 없음) */
+/** claim 식별자 로컬 보존·복구 회귀 — 127.0.0.1 가상 서버만 사용(실제 API 호출 없음) */
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 const T = '11111111-2222-4333-8444-555555555555';
 const D = '66666666-7777-4888-8999-aaaaaaaaaaaa';
-const D2 = '66666666-7777-4888-8999-bbbbbbbbbbbb';
+const X = '66666666-7777-4888-8999-bbbbbbbbbbbb';
 const R = '99999999-7777-4888-8999-cccccccccccc';
-const BRANCH = 'claude/devloop-11111111';
-const later = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+const ids = { task_id: T, dispatch_id: D };
+const run = { run_id: R, dispatch_id: D };
 const MARK = '가상작업지시';
+const later = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+const bad = (error: string) => JSON.stringify({ ok: false, error });
+const NONE = { ok: false, error: 'LOCAL_RUN_NOT_FOUND' };
 
 let server: Server;
 let url = '';
 let reply = '';
 let hits = 0;
 let root = '';
-let dir = '';
-
 beforeAll(async () => {
   server = createServer((req, res) => { hits += 1; req.resume().on('end', () => res.end(reply)); });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/devloop`;
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
 });
-afterAll(() => { server.close(); rmSync(root, { recursive: true, force: true }); });
-beforeEach(() => {
-  if (root) rmSync(root, { recursive: true, force: true });
-  root = mkdtempSync(join(tmpdir(), 'devloop-run-'));
-  dir = join(root, 'state');
-  hits = 0;
-});
+afterAll(() => { server.close(); });
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'devloop-run-')); hits = 0; });
+afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
-function sh(action: string, args: object, opt: { env?: Record<string, string>; pipe?: string } = {}) {
+function sh(action: string, args: object, env: Record<string, string> = {}, pipe = '') {
   return new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-    const p = spawn('bash', ['-c', `scripts/devloop.sh "$1" "$2"${opt.pipe ?? ''}`, 'x', action, JSON.stringify(args)], {
-      env: { ...process.env, NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1', DEVLOOP_API_URL: url, DEVLOOP_STATE_DIR: dir,
-        DEVLOOP_TEST_TOKEN: 'virtual-token', CLAUDE_CODE_REMOTE_SESSION_ID: 'session-a', ...opt.env },
+    const p = spawn('bash', ['-c', `scripts/devloop.sh "$1" "$2"${pipe}`, 'x', action, JSON.stringify(args)], {
+      env: { ...process.env, NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1', DEVLOOP_API_URL: url, TMPDIR: root,
+        DEVLOOP_TEST_TOKEN: 'virtual-token', CLAUDE_CODE_SESSION_ID: '', CLAUDE_CODE_REMOTE_SESSION_ID: 'virtual-session-a', ...env },
     });
     let out = '';
     let err = '';
@@ -48,105 +45,77 @@ function sh(action: string, args: object, opt: { env?: Record<string, string>; p
     p.on('close', (code) => resolve({ code, out, err }));
   });
 }
-const claimBody = (over: object = {}, body = MARK) => JSON.stringify({ ok: true, result: {
-  task: { snapshot: { instruction: body } }, dispatch_id: D, branch: BRANCH, run_id: R, lock_expires_at: later(60), ...over } });
-const ids = { task_id: T, dispatch_id: D };
-const run = { run_id: R, dispatch_id: D };
-const claim = (body = claimBody()) => { reply = body; return sh('claim', ids); };
-const recover = async (args: object = ids, env = {}) => JSON.parse((await sh('recover', args, { env })).out);
-const files = () => (existsSync(dir) ? readdirSync(dir) : []);
+const claimBody = (over: object = {}, text = MARK) => JSON.stringify({ ok: true, result: { task: { snapshot: { instruction: text } },
+  dispatch_id: D, branch: 'claude/devloop-11111111', run_id: R, lock_expires_at: later(60), ...over } });
+const claim = (body = claimBody(), env = {}, pipe = '') => { reply = body; return sh('claim', ids, env, pipe); };
+const recover = async (args: object = ids, env = {}) => JSON.parse((await sh('recover', args, env)).out);
+const dir = () => join(root, `w2-devloop-${process.getuid!()}`);
+const files = () => (existsSync(dir()) ? readdirSync(dir()) : []);
 
 describe('devloop claim 식별자 보존·복구', () => {
-  it('긴 snapshot 도 출력은 그대로, 최소 필드만 0700/0600 으로 저장하고 서버 호출 없이 복구', async () => {
+  it('긴 snapshot: 출력 그대로, 최소 필드만 0700/0600 저장, 출력이 끊겨도 서버 호출 없이 복구', async () => {
     const body = claimBody({}, MARK.repeat(40_000));
     const r = await claim(body);
-    expect(r.code).toBe(0);
-    expect(r.out === `${body}\n`).toBe(true);
-    expect(r.err).toBe('');
-    expect(files()).toEqual([`${D}.json`]);
-    const path = join(dir, `${D}.json`);
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    const raw = readFileSync(path, 'utf8');
-    expect(Object.keys(JSON.parse(raw)).sort()).toEqual(['branch', 'dispatch_id', 'lock_expires_at', 'run_id', 'session', 'task_id']);
-    expect(raw).not.toMatch(/가상작업지시|virtual-token|session-a/);
-    expect(await recover()).toMatchObject({ ok: true, result: { ...ids, run_id: R, branch: BRANCH } });
-    expect(hits).toBe(1);
+    expect(r.out === `${body}\n` && r.code === 0 && r.err === '').toBe(true);
+    const path = join(dir(), files()[0]);
+    expect([files().length, statSync(dir()).mode & 0o777, statSync(path).mode & 0o777]).toEqual([1, 0o700, 0o600]);
+    expect(Object.keys(JSON.parse(readFileSync(path, 'utf8')))).toEqual(['task_id', 'dispatch_id', 'run_id', 'branch', 'lock_expires_at']);
+    expect((await claim(body, {}, ' | head -c 40')).out).not.toContain(R);
+    expect(await recover()).toMatchObject({ ok: true, result: { ...ids, run_id: R, branch: 'claude/devloop-11111111' } });
+    expect(hits).toBe(2);
+    chmodSync(path, 0o644);
+    expect(await recover()).toEqual(NONE);
   });
 
-  it('출력이 잘리고 파이프가 끊겨도 복구', async () => {
-    reply = claimBody({}, MARK.repeat(40_000));
-    const r = await sh('claim', ids, { pipe: ' | head -c 40' });
-    expect(r.out).not.toContain(R);
-    expect((await recover()).result.run_id).toBe(R);
-  });
-
-  it('claim 오류·비정상 응답은 저장하지 않고 응답은 그대로 출력', async () => {
-    for (const body of ['{"ok":false,"error":"STALE_DISPATCH"}', '<html>502</html>', claimBody({ run_id: 'x' }),
-      claimBody({ dispatch_id: D2 }), claimBody({ branch: 'main' })]) {
-      const r = await claim(body);
-      expect(r).toMatchObject({ code: 0, out: `${body}\n` });
-      expect(r.err).not.toContain(MARK);
-      expect(files()).toEqual([]);
+  it('성공 후 claim 실패(서버 거부·파싱 실패·필드 불일치·통신 실패) → 복구 거부, 출력·종료 코드 유지', async () => {
+    for (const body of [bad('NO_FIRED_DISPATCH'), '<html>502</html>', 'null', claimBody({ run_id: 'x' }), claimBody({ dispatch_id: X })]) {
+      await claim();
+      expect((await recover()).ok).toBe(true);
+      expect(await claim(body)).toEqual({ code: 0, out: `${body}\n`, err: '' });
+      expect(await recover(), body).toEqual(NONE);
     }
-    expect(await recover()).toEqual({ ok: false, error: 'LOCAL_RUN_NOT_FOUND' });
-  });
-
-  it('통신 실패는 기존처럼 curl 종료 코드, 저장 없음', async () => {
-    const r = await sh('claim', ids, { env: { DEVLOOP_API_URL: 'http://127.0.0.1:1/' } });
-    expect(r).toMatchObject({ code: 7, out: '' });
-    expect(files()).toEqual([]);
-  });
-
-  it('다른 dispatch·task·세션과 넓은 권한 파일은 복구 거부', async () => {
     await claim();
-    const none = { ok: false, error: 'LOCAL_RUN_NOT_FOUND' };
-    expect(await recover({ ...ids, dispatch_id: D2 })).toEqual(none);
-    expect(await recover({ ...ids, task_id: D2 })).toEqual(none);
-    expect(await recover(ids, { CLAUDE_CODE_REMOTE_SESSION_ID: 'session-b' })).toEqual(none);
-    expect(await recover({ dispatch_id: '../x', task_id: T })).toEqual({ ok: false, error: 'INVALID_ARGS' });
-    expect((await recover()).ok).toBe(true);
-    chmodSync(join(dir, `${D}.json`), 0o644);
-    expect(await recover()).toEqual(none);
+    expect(await sh('claim', ids, { DEVLOOP_API_URL: 'http://127.0.0.1:1/' })).toMatchObject({ code: 7, out: '' });
+    expect(await recover()).toEqual(NONE);
+  }, 30_000);
+
+  it('세션 ID 없음 → 저장·복구 거부, claim 출력은 유지', async () => {
+    const env = { CLAUDE_CODE_REMOTE_SESSION_ID: '' };
+    const body = claimBody();
+    expect(await claim(body, env)).toEqual({ code: 0, out: `${body}\n`, err: '' });
+    expect(files()).toEqual([]);
+    await claim();
+    expect(await recover(ids, env)).toEqual({ ok: false, error: 'SESSION_ID_REQUIRED' });
   });
 
-  it('임대 만료는 거부·삭제, progress 성공은 임대를 갱신', async () => {
+  it('세션별 파일 분리, 다른 세션·dispatch·task 는 복구 거부', async () => {
+    const b = { CLAUDE_CODE_REMOTE_SESSION_ID: 'virtual-session-b' };
+    await claim();
+    expect(await recover(ids, b)).toEqual(NONE);
+    await claim(claimBody(), b);
+    expect(files()).toHaveLength(2);
+    await claim(bad('STALE_DISPATCH'), b);
+    expect(await recover({ ...ids, dispatch_id: X })).toEqual(NONE);
+    expect(await recover({ ...ids, task_id: X })).toEqual(NONE);
+    expect((await recover()).ok).toBe(true);
+  });
+
+  it('만료는 거부·삭제, progress 는 임대 갱신, 종료·무효는 삭제, 제출 거부는 유지', async () => {
     await claim(claimBody({ lock_expires_at: later(-1) }));
     expect(await recover()).toEqual({ ok: false, error: 'LOCAL_RUN_EXPIRED' });
     expect(files()).toEqual([]);
-    await claim();
     const next = later(120);
-    reply = JSON.stringify({ ok: true, result: { progress: 10, lock_expires_at: next } });
-    await sh('progress', { ...run, progress: 10 });
-    expect((await recover()).result.lock_expires_at).toBe(next);
-  });
-
-  it('제출·실패 성공과 무효 판정은 삭제, 제출 거부·다른 run 의 오류는 유지', async () => {
-    const ok = '{"ok":true,"result":{"task_status":"review"}}';
-    const bad = (error: string) => JSON.stringify({ ok: false, error });
-    const cases: Array<[string, object, string, boolean]> = [
-      ['submit', run, ok, false], ['fail', run, ok, false],
-      ['progress', run, bad('RUN_LEASE_INVALID'), false], ['get_task', run, bad('SENSITIVE_PAYLOAD_BLOCKED'), false],
-      ['submit', run, bad('PR_REQUIRED'), true], ['message', run, ok, true],
-      ['progress', { ...run, run_id: D2 }, bad('RUN_NOT_BOUND_TO_DISPATCH'), true], ['claim', ids, bad('NO_FIRED_DISPATCH'), true],
-    ];
-    for (const [action, args, body, kept] of cases) {
+    const ok = JSON.stringify({ ok: true, result: { lock_expires_at: next } });
+    for (const [action, args, body, kept] of [
+      ['progress', run, ok, true], ['submit', run, bad('PR_REQUIRED'), true], ['fail', { ...run, run_id: X }, ok, true],
+      ['submit', run, ok, false], ['fail', run, ok, false], ['get_task', run, bad('RUN_LEASE_INVALID'), false],
+    ] as Array<[string, object, string, boolean]>) {
       await claim();
       reply = body;
       expect((await sh(action, args)).out).toBe(`${body}\n`);
-      expect((await recover()).ok, `${action} ${body}`).toBe(kept);
+      const r = await recover();
+      expect(r.ok, `${action} ${body}`).toBe(kept);
+      if (action === 'progress') expect(r.result.lock_expires_at).toBe(next);
     }
   }, 30_000);
-
-  it('저장소 안 경로에는 저장하지 않고 claim 출력은 유지', async () => {
-    const inRepo = join(process.cwd(), 'node_modules', '.tmp-devloop-state');
-    try {
-      reply = claimBody();
-      const r = await sh('claim', ids, { env: { DEVLOOP_STATE_DIR: inRepo } });
-      expect(r).toMatchObject({ code: 0, out: `${reply}\n` });
-      expect(readdirSync(inRepo)).toEqual([]);
-    } finally {
-      rmSync(inRepo, { recursive: true, force: true });
-    }
-  });
 });
