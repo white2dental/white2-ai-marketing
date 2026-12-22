@@ -20,3 +20,4 @@ done
 dropdb "$DB"; createdb "$DB"
 for f in "$ROOT"/supabase/{tests/local_supabase_stub,migrations/202612{0,1[0-6]}*,tests/image_cost_test}.sql; do psql -q -v ON_ERROR_STOP=1 -v base_rollback=1 -d "$DB" -f "$f"; done
 dropdb "$DB"
+exec "$ROOT/supabase/tests/devintent_test.sh"
