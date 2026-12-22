@@ -3,7 +3,7 @@ import { DataError, toDataError } from './errors';
 import { getStudio } from './studioService';
 
 /**
- * 공식 시험 의뢰에 고정 합성(비환자) PNG 1개를 적재하고 재조회로 확인한다. 화면은 미연결(후속 분할).
+ * 공식 시험 의뢰에 고정 합성(비환자) PNG 1개를 적재하고 재조회로 확인한다. 화면은 IngestTestPanel.
  * 화면 계약:
  * - studioIsTest(contentId): 서버 표식이 정확히 true 일 때만 true. 버튼 표시용이며 실제 차단은 서버(/api/studio-asset-ingest)가 한다.
  * - ingestTestPng(contentId): 서버 검증 증거와 재조회 자산이 모두 일치하면 storage_path, 아니면 DataError(message 는 화면 표시 가능).

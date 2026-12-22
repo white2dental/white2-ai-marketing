@@ -27,6 +27,11 @@ const TAB_LABELS: Record<Tab, string> = { brief: '의뢰·기획', production: '
 
 export function StudioDetailPage() {
   const { contentId = '' } = useParams();
+  return <DetailLoader key={contentId} contentId={contentId} />;
+}
+
+/** 의뢰별로 새로 시작한다(이전 의뢰의 데이터·진행 상태를 넘기지 않음) */
+function DetailLoader({ contentId }: { contentId: string }) {
   const load = useCallback(() => getStudio(contentId), [contentId]);
   const q = useAsyncData(load);
   const [tab, setTab] = useState<Tab>('production');

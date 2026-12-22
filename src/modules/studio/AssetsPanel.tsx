@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { useAuth } from '../../auth/AuthContext';
 import { Badge } from '../../components/ui/Badge';
 import { Panel } from '../../components/ui/Panel';
 import { sha256Hex } from '../../lib/studio/export';
@@ -6,6 +7,7 @@ import { buildBackgroundPrompt, mockImageProvider } from '../../lib/studio/image
 import type { StudioAsset } from '../../lib/studio/types';
 import { addMockBackground, checkUpload, uploadAsset, verifyAssetOnServer } from '../../services/studioService';
 import { DataError, toDataError } from '../../services/errors';
+import { IngestTestPanel } from './IngestTestPanel';
 import { assetLabel } from './studioLogic';
 
 const SENS_LABEL: Record<string, string> = { none: '일반', staff_face: '의료진 얼굴', clinical: '임상', patient_identifiable: '환자 식별 가능' };
@@ -18,6 +20,7 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
   open: boolean;
   onChanged: () => void;
 }) {
+  const userId = useAuth().session?.user.id;
   const [file, setFile] = useState<File | null>(null);
   const [role, setRole] = useState('facility_photo');
   const [sens, setSens] = useState('none');
@@ -140,6 +143,7 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
           </div>
         </>
       )}
+      {canEdit && open && <IngestTestPanel key={`${contentId}:${userId}`} contentId={contentId} onChanged={onChanged} />}
     </Panel>
   );
 }
