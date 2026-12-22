@@ -1,30 +1,40 @@
 #!/usr/bin/env bash
-# 가상 값. 전용 임시 클러스터에서만 실행, 실패·신호에도 통째로 삭제
+# 가상 값·전용 임시 클러스터만, 실패·신호에도 삭제
 set -emuo pipefail
 unset ${!PG*}
 cd "$(dirname "$0")/.."
 PATH+=$(printf ':%s' /usr/lib/postgresql/*/bin)
-C='-p 5432 -U postgres -h /tmp/w2di.' D=/tmp/w2di.$$ H=${HOLD-}
-trap 'trap "" INT TERM HUP; kill -INT $(jobs -p) 2>/dev/null || :; wait || :; rm -rf "$D"' EXIT
+C='-p 5432 -U postgres -h' D= H=${HOLD-}
+trap 'trap "" INT TERM HUP; kill -INT $(jobs -p) 2>&- || :; wait || :; rm -rf $D' EXIT
 trap 'exit 99' INT TERM HUP
 bg() { "$@" & wait $!; }
-# 새로 띄운 자신의 PID 에 신호. h = 신호 시점 질의, 0 = 시한 초과
-[ "$H" ] || for c in {CREATE,select\ pg_sleep}:{INT,TERM,HUP}:99 'select pg_sleep:0:3'; do
-  IFS=: read -r h sig want <<<"$c"
-  PGHOST=/x PGPORT=1 PGSERVICE=x HOLD="$h" tests/devintent_test.sh & p=$! d=/tmp/w2di.$!
-  until [ "$(psql -XAt $C$p -c "select 1 from pg_stat_activity where query like '$h%'" 2>/dev/null)" ]; do kill -0 $p; sleep .05; done
-  pgrep -f "$d: " >/dev/null; kill -s $sig $p
+# 하위 셸은 신호 무시, 트랩은 대입 뒤 실행: D = 빈 값/자신이 만든 경로
+D=$(trap '' INT TERM HUP; mktemp -d ${B-/tmp}/w2di.$$.XXXXXX)
+mktemp() { # 남의 표식 옆 생성 전·실패·직후 신호
+  local d=$B/w2di.$$; mkdir $d; >$d/keep
+  case $HOLD in before) ;; fail) command mktemp -d $d 2>&- ;; *) command mktemp "$@" ;; esac
+  [[ $HOLD = *E* ]] || { kill -s $S $$; [ $HOLD = made ]; }
+}
+export -f mktemp
+# 자신에 신호. 0 = 시한 초과
+[ "$H" ] || for c in {before,fail,made,CREATE,VALUES}:{INT,TERM,HUP}:99 VALUES:0:3; do
+  IFS=: read -r h S w <<<"$c"
+  b=$(command mktemp -d $D/XXX)
+  PGHOST=/x PGPORT=1 PGSERVICE=x HOLD="$h" B=$b S=$S tests/devintent_test.sh & p=$! d=$b/w2di.$!
+  if [[ $h = *E* ]]; then
+    until psql -XAt $C $d.* -c "select 1 from pg_stat_activity where query like '$h%'" 2>&- | grep -q 1; do kill -0 $p; sleep .05; done
+    pgrep -f "$d.*: " >/dev/null; kill -s $S $p
+  fi
   rc=0; wait $p || rc=$?
-  if [ $rc != $want ] || [ -e $d ] || pgrep -af "$d"; then echo "FAIL $c rc=$rc"; exit 1; fi
+  [ "$rc $(cd $b; echo * */*)" = "$w w2di.$p w2di.$p/keep" ] && ! pgrep -af $d || { echo "FAIL $c $rc"; exit 1; }
 done
-mkdir -m 700 "$D" || { D=; exit 1; }
-bg initdb -D "$D/d" -U postgres -A trust --no-locale -E UTF8 -N >/dev/null
-postgres -D "$D/d" -k "$D" -p 5432 -c listen_addresses= -c cluster_name="$D" >/dev/null 2>&1 &
-C+=$$
+bg initdb -D $D/d -U postgres -A trust --no-locale -E UTF8 -N >/dev/null
+postgres -D $D/d -k $D -p 5432 -c listen_addresses= -c cluster_name=$D &>/dev/null &
+C+=" $D"
 until pg_isready -q $C; do kill -0 $!; sleep .1; done
 [ "$H" = CREATE ] && T=template1 || T=postgres # 접속 = 생성 대기
 bg psql -X $C -d $T -c "\! createdb $C -T template1 t"
-cat tests/local_supabase_stub.sql migrations/*.sql - >"$D/q" <<'SQL'
+cat tests/local_supabase_stub.sql migrations/*.sql - >$D/q <<'SQL'
 alter database t set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
 \c
 set search_path = public, private;
@@ -101,7 +111,6 @@ assert not exists (select from pg_proc f, unnest('{anon,authenticated,service_ro
   or has_table_privilege(o, 'devintent_grants', 'select,insert,update,delete'));
 end $$;
 rollback;
--- 교체 중 온 철회는 새 토큰을 철회
 insert into devintent_grants values (default, 'old', auth.uid(), now(), now() + interval '1 day');
 select dblink_connect('b', format('host=%s port=%s user=postgres dbname=t', current_setting('unix_socket_directories'), current_setting('port')));
 select set_config('t.b', pid, false) from dblink('b', 'select pg_backend_pid()') r(pid text);
@@ -110,13 +119,13 @@ begin;
 call op();
 select devintent_activate(1, 'new');
 select dblink_send_query('b', 'select private.devintent_revoke(''x'')');
-do $$ begin while pg_blocking_pids(current_setting('t.b')::int) <> array[pg_backend_pid()] loop perform pg_sleep(0.05); end loop; end $$; -- b 를 막은 것이 이 세션뿐
-select pg_sleep(9) where :'f' <> '';
+do $$ begin while pg_blocking_pids(current_setting('t.b')::int) <> array[pg_backend_pid()] loop perform pg_sleep(0.05); end loop; end $$;
+VALUES (pg_sleep(9*(:'f' <> '')::int));
 :def;
 commit;
 do $$ begin assert (select j ->> 'revoked' from dblink_get_result('b') r(j jsonb)) = 'true';
   assert not exists (select from devintent_grants where revoked_at is null)
   and not devintent_ready() and r('x', null, '{}') = 'VERIFIER_NOT_READY' and act(1) = '55000'; end $$;
 SQL
-bg psql -Xq $C -d t -v ON_ERROR_STOP=1 -v f="$H" -f "$D/q" >/dev/null
+bg psql -Xq $C -d t -v ON_ERROR_STOP=1 -v f="$H" -f $D/q >/dev/null
 echo ' ALL DEVINTENT TESTS PASSED'
