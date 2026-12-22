@@ -1,19 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { assetBlobUrl, ingestTestPng, studioIsTest } from '../../services/studioService';
 import { useAsyncData } from '../collaboration/useAsyncData';
 
-/** 비공개 미리보기. 재시도는 URL 재조회만 한다 */
+const LOADING = { url: '', note: '미리보기 불러오는 중…' };
+/** 재시도는 URL 재조회만, 안 쓰는 blob URL 은 해제 */
 function IngestPreview({ path }: { path: string }) {
-  const { data: url, error, loading, reload } = useAsyncData(useCallback(() => assetBlobUrl(path), [path]));
-  const [broken, setBroken] = useState('');
-  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
-  if (!loading && !error && url && url !== broken) return <img src={url} alt="적재된 합성 PNG" width={64} onError={() => setBroken(url)} />;
-  return (
-    <div>
-      {loading ? '미리보기 불러오는 중…' : error ? '미리보기 주소 조회 실패' : '이미지 표시 실패'}
-      <button className="btn btn-sm" onClick={reload}>미리보기 다시 시도</button>
-    </div>
-  );
+  const [{ url, note }, setView] = useState(LOADING);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let alive = true, made = '';
+    assetBlobUrl(path).then((u) => {
+      if (!alive) return URL.revokeObjectURL(u);
+      setView({ url: made = u, note: '' });
+    }, () => { if (alive) setView({ url: '', note: '미리보기 주소 조회 실패' }); });
+    return () => { alive = false; if (made) URL.revokeObjectURL(made); };
+  }, [path, tick]);
+  if (url) return <img src={url} alt="적재된 합성 PNG" width={64} onError={() => setView({ url: '', note: '이미지 표시 실패' })} />;
+  return <div>{note}<button className="btn btn-sm" onClick={() => { setView(LOADING); setTick(tick + 1); }}>미리보기 다시 시도</button></div>;
 }
 
 const IDLE = { busy: false, path: '', error: '' };
@@ -21,13 +24,19 @@ const IDLE = { busy: false, path: '', error: '' };
 export function IngestTestPanel({ contentId, onChanged }: { contentId: string; onChanged: () => void }) {
   const marker = useAsyncData(useCallback(() => studioIsTest(contentId), [contentId]));
   const [state, setState] = useState(IDLE);
+  const gen = useRef(0);
+  // 이탈·의뢰 전환 시 늦은 결과 폐기
+  useEffect(() => () => { gen.current += 1; }, [contentId]);
   const run = async () => {
+    const mine = ++gen.current;
     setState({ ...IDLE, busy: true });
     try {
-      setState({ ...IDLE, path: await ingestTestPng(contentId) });
+      const path = await ingestTestPng(contentId);
+      if (mine !== gen.current) return;
+      setState({ ...IDLE, path });
       onChanged();
     } catch (e) {
-      setState({ ...IDLE, error: (e as Error).message });
+      if (mine === gen.current) setState({ ...IDLE, error: (e as Error).message });
     }
   };
 

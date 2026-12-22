@@ -1,6 +1,6 @@
 // 상세 화면 → 적재(모의 Supabase·fetch)
 import { createElement as h } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { RouterProvider, createMemoryRouter } from 'react-router-dom';
 // @ts-expect-error 타입 없음
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -9,7 +9,7 @@ import { AuthContext } from '../src/auth/AuthContext';
 import { StudioDetailPage } from '../src/modules/studio/StudioDetailPage';
 import { INGEST_FIXTURE as FX, createStudio } from '../src/services/studioService';
 
-const PATH = 'c-1/a.png', TOKEN = 'user-test-jwt', OK = '재조회 확인', RETRY = '다시 시도', EVIDENCE = '증거 부족', LIST = '재조회 결과 불일치';
+const PATH = 'c-1/a.png', TOKEN = 'user-test-jwt', OK = '재조회 확인', RETRY = '다시 시도', BAD = '증거 부족', LIST = '재조회 결과 불일치';
 const m = vi.hoisted(() => ({ rpc: vi.fn(), download: vi.fn(), getSession: vi.fn() }));
 vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => ({ rpc: m.rpc, storage: { from: () => m }, auth: m }) }));
 vi.mock('../src/modules/studio/Editor', () => ({ Editor: vi.fn() }));
@@ -18,12 +18,13 @@ vi.mock('../src/modules/studio/useAssetUrls', () => ({ useAssetUrls: vi.fn() }))
 const good = (x = {}, source = 'server_verified') => ({ ok: true, asset_id: 'A', storage_path: PATH, sha256: FX.sha256, verification: { fixture_id: FX.id, sha256_source: source }, ...x });
 const file = { data: new Blob() }, fetchFn = vi.fn(), log = vi.fn();
 vi.stubGlobal('fetch', fetchFn);
-let view = null as ReturnType<typeof create>, marker: unknown, stage: string, assets: unknown[], settle: (v: unknown) => void;
+let router: ReturnType<typeof createMemoryRouter>, view = null as ReturnType<typeof create>, marker: unknown, stage: string, assets: unknown[], settle: (v: unknown) => void;
 const list = (x = {}) => { assets = [{ id: 'A', storage_path: PATH, sha256_source: 'server_verified', mime_type: 'image/png', width: 8, height: 8, ...x }]; };
-const reply = (body: unknown, status = 200) => fetchFn.mockImplementation(async () => new Response(JSON.stringify(body), { status }));
+const reply = (body: unknown, status = 200) => fetchFn.mockImplementation(async () => Response.json(body, { status }));
 const pending = () => new Promise((r) => { settle = r; });
 const open = (rank = 20) => act(async () => {
-  view = create(h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: rank } } as never }, h(MemoryRouter, null, h(StudioDetailPage))));
+  router = createMemoryRouter([{ path: '/:contentId', element: h(StudioDetailPage) }], { initialEntries: ['/c-1'] });
+  view = create(h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: rank } } as never }, h(RouterProvider, { router })));
 });
 const button = (label = '합성 PNG') => view.root.findAllByType('button').find((b: { children: string[] }) => b.children.join('').includes(label));
 const click = (label?: string, times = 1) => act(async () => { const b = button(label); while (times--) b.props.onClick(); });
@@ -39,8 +40,8 @@ beforeEach(() => {
   vi.spyOn(URL, 'revokeObjectURL').mockReturnValue();
   m.getSession.mockResolvedValue({ data: { session: { access_token: TOKEN } } });
   m.download.mockResolvedValue(file);
-  m.rpc.mockImplementation(async (fn: string) => ({ data: fn === 'studio_is_test' ? marker
-    : { content: { id: 'c-1' }, versions: [], reviews: [], assets, brief: { stage, formats: [{}] } } }));
+  m.rpc.mockImplementation(async (fn: string, a: { p_content_id: string }) => ({ data: fn === 'studio_is_test' ? marker
+    : { content: { id: a?.p_content_id }, versions: [], reviews: [], assets, brief: { stage, formats: [{}] } } }));
 });
 afterEach(() => {
   expect(log.mock.calls.join()).not.toContain(TOKEN);
@@ -72,8 +73,8 @@ it('연속 클릭 → 요청 1건, 완료 후 재요청 가능', async () => {
 });
 
 it.each<[string, string, () => unknown]>([
-  ['다른 의뢰 경로', EVIDENCE, () => reply(good({ storage_path: 'x/a.png' }))], ['다른 SHA', EVIDENCE, () => reply(good({ sha256: '0' }))],
-  ['미검증', EVIDENCE, () => reply(good({}, 'client_declared'))], ['빈 응답', EVIDENCE, () => reply(null)],
+  ['다른 의뢰 경로', BAD, () => reply(good({ storage_path: 'x/a.png' }))], ['다른 SHA', BAD, () => reply(good({ sha256: '0' }))],
+  ['미검증', BAD, () => reply(good({}, 'client_declared'))], ['빈 응답', BAD, () => reply(null)],
   ['목록에 없음', LIST, () => (assets = [])], ['목록 미검증', LIST, () => list({ sha256_source: 'mismatch' })], ['다른 크기', LIST, () => list({ width: 9 })],
   ['같은 id·다른 경로', LIST, () => list({ storage_path: 'c-1/b.png' })], ['같은 경로·다른 id', LIST, () => list({ id: 'B' })],
   ['서버 거부', '(NOT_TEST_CONTENT)', () => reply({ error: 'NOT_TEST_CONTENT' }, 403)], ['코드 없음', '(500)', () => reply({}, 500)],
@@ -103,29 +104,33 @@ it('URL 조회 실패 → 이미지 실패 → 성공: 적재는 1건', async ()
   expect(fetchFn).toHaveBeenCalledTimes(1);
 });
 
-it('미리보기 재시도·이탈 → 늦은 결과 폐기', async () => {
+it('미리보기 재시도·이탈 → 늦은 blob URL 해제', async () => {
+  const revoked = vi.mocked(URL.revokeObjectURL).mock.calls;
+  const late = async (label: string) => {
+    m.download.mockReturnValueOnce(pending());
+    await click();
+    await click(label);
+    await act(async () => settle(file));
+  };
   await open();
-  m.download.mockReturnValueOnce(pending());
-  await click();
-  await click(RETRY);
-  await act(async () => settle(file));
-  expect(img().props.src).toBe('blob:1');
-  m.download.mockReturnValueOnce(pending());
-  await click();
-  await click('버전 비교');
-  await act(async () => settle(file));
+  await late(RETRY);
+  expect([img().props.src, ...revoked.flat()]).toEqual(['blob:1', 'blob:2']);
+  await late('버전 비교');
+  expect(revoked.flat()).toEqual(['blob:2', 'blob:1', 'blob:2']);
   await click('제작');
   expect(img()).toBeUndefined();
 });
 
-it('적재 중 이탈 → 새로고침·미리보기 없음', async () => {
+// 검증 재조회 1회 + 머무를 때만 새로고침 1회
+it.each<[string, number, () => unknown]>([
+  ['유지', 2, () => 0], ['탭 전환', 1, () => click('버전 비교')], ['의뢰 전환', 1, () => act(() => router.navigate('/c-2'))], ['종료', 1, () => act(() => view.unmount())],
+])('적재 중 %s → 조회 %i회', async (_n, gets, leave) => {
   await open();
   fetchFn.mockReturnValue(pending());
   await click();
-  act(() => view.unmount());
+  await leave();
   m.rpc.mockClear();
-  settle(Response.json(good()));
-  await new Promise((r) => setTimeout(r, 20));
-  expect(m.rpc).toHaveBeenCalledExactlyOnceWith('studio_get', { p_content_id: 'c-1' });
-  expect(m.download).not.toHaveBeenCalled();
+  await act(async () => settle(Response.json(good())));
+  expect(m.rpc.mock.calls).toEqual(Array(gets).fill(['studio_get', { p_content_id: 'c-1' }]));
+  expect(m.download).toHaveBeenCalledTimes(gets - 1);
 });
