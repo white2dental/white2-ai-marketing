@@ -37,6 +37,7 @@ import {
   validateIssueToken,
   validateModelForm,
 } from './automationLogic';
+import { DevIntentPanel } from './DevIntentPanel';
 import { DevloopPanel } from './DevloopPanel';
 import { useAsyncData } from './useAsyncData';
 
@@ -82,6 +83,7 @@ export function AutomationPage() {
           <ModePanel s={s} conn={env.data ?? null} isAdmin={isAdmin} isOwner={isOwner} onChanged={status.reload} />
           <SchedulePanel s={s} conn={env.data ?? null} isAdmin={isAdmin} isOwner={isOwner} onChanged={status.reload} />
           {isAdmin && <DevloopPanel conn={env.data ?? null} isOwner={isOwner} />}
+          {isAdmin && <DevIntentPanel isOwner={isOwner} />}
           <BudgetPanel s={s} isOwner={isOwner} onChanged={status.reload} />
           <AgentsPanel s={s} conn={env.data ?? null} isOwner={isOwner} onChanged={status.reload} />
           {s.tokens && <TokensPanel s={s} isOwner={isOwner} isAdmin={isAdmin} onChanged={status.reload} />}

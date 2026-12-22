@@ -109,3 +109,9 @@ export const issueDevloopToken = (label: string, expiresDays: number) =>
   });
 export const revokeDevloopToken = (tokenId: string, reason: string) =>
   rpc<{ revoked: boolean }>('devloop_revoke_token', { p_token_id: tokenId, p_reason: reason });
+
+export interface DevIntentStatus { expires_at: string | null; records: Array<{ entity_id: string; occurred_at: string; details: { score: number; proof: { pr: number; head_sha: string } } }> }
+export const getDevIntentStatus = () => rpc<DevIntentStatus>('devintent_status', {});
+export const activateDevIntent = (days: number, reason: string) =>
+  rpc<{ token: string; expires_at: string }>('devintent_activate', { p_days: days, p_reason: reason });
+export const revokeDevIntent = (reason: string) => rpc<{ revoked: boolean }>('devintent_revoke', { p_reason: reason });

@@ -11,10 +11,10 @@ declare c uuid := (select id from ai_agents where code = 'claude-main'); g uuid 
   tok text; dl text; pf jsonb; j jsonb; x text[]; f0 text; f1 text; fp text := 'select md5(string_agg(z, '''' order by z)) from (select w::text z
     from work_tasks w union all select a::text from approvals a union all select d::text from devloop_dispatches d) q';
 begin
-  -- 추적 고정: 승인·작업 트리거는 감사·시각뿐, 의사 기록을 다루는 함수는 이 기능 5개뿐
+  -- 추적 고정: 승인·작업 트리거는 감사·시각뿐, 의사 기록을 다루는 함수는 이 기능 7개뿐
   if (select array_agg(tgname::text order by tgname) from pg_trigger where not tgisinternal
       and tgrelid in ('approvals'::regclass, 'work_tasks'::regclass)) <> '{audit_approvals,work_tasks_touch}'
-    or (select count(*) from pg_proc where prosrc like '%devintent%') <> 5 then raise exception 'FAIL trace'; end if;
+    or (select count(*) from pg_proc where prosrc like '%devintent%') <> 7 then raise exception 'FAIL trace'; end if;
   insert into ai_models (platform_id, model_code, display_name, modality) values (p, 'di', 'di', 'text') returning id into m;
   insert into work_tasks (title, task_type, status, assigned_agent_id, input) values
     ('DI', 'development', 'awaiting_approval', c, '{"devloop":true}') returning id into t;
@@ -62,7 +62,7 @@ begin
   if array[pg_temp.e(svc_devintent(tok, t, h, '{"denied":"X"}')), pg_temp.e(svc_devintent(tok, t, h, '{}')), pg_temp.e(svc_devintent(tok, t, h, pf)),
       pg_temp.e(svc_devintent(tok, t, h, pf))] <> '{LIVE_X,PROOF_MISMATCH,ok,ALREADY_RECORDED}' then raise exception 'FAIL record'; end if;
   execute fp into f1; -- 기록해도 작업·승인·발사 불변
-  if f1 is distinct from f0 then raise exception 'FAIL side effect'; end if;
+  if f1 is distinct from f0 or jsonb_array_length(devintent_status() -> 'records') is distinct from 1 then raise exception 'FAIL side effect'; end if;
   perform set_config('request.jwt.claim.sub', u || 6, true); perform devintent_revoke('x');
   if pg_temp.e(svc_devintent(tok, t, h, pf)) <> 'INVALID_TOKEN' or (select count(distinct action) from audit_logs
     where action like 'devintent.%') <> 4 then raise exception 'FAIL revoke/audit'; end if;
