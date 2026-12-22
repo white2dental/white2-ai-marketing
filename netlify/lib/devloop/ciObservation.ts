@@ -1,97 +1,99 @@
 /**
- * 같은 SHA 의 CI(verify job) 성공을 재실행 경합까지 확인하는 GET 전용 관측(미연결).
+ * 같은 SHA 의 CI(verify job) 성공을 재실행 경합까지 확인하는 GET 전용 관측(미연결). 검수·승인 판정이 아니다.
+ * 순서: 대상(PR·브랜치·main) → 워크플로 → CI → 실행 당시 base → 대상 재조회 → CI 재조회. 이전 실행의 ID·attempt 도 같아야 한다.
  *
- * 순서: 대상(PR·브랜치·main) → 워크플로 정의 → CI → 대상 재조회 → CI 재조회.
- * CI 조회 한 번은 실행 목록 → verify job → 실행 목록이다.
+ * 실행 목록의 pull_requests[].base 는 현재 값으로 바뀌므로, 실행 당시 base 는 checkout 로그의 merge 커밋 부모로 확인한다.
+ * Re-run 도 옛 merge 커밋을 쓰므로 main 이 전진하면 새 커밋이 필요하다.
  *
- * 원자적 관측이 아니다. CI 는 마지막 실행 목록 응답 시점, PR·브랜치·main 은 그보다 앞선 재조회 시점까지만 보장한다.
- * 그 뒤의 재실행·push 는 알 수 없으므로 사용 직전에 다시 호출해 같은 값인지 확인해야 한다.
- * ok 는 CI 관측일 뿐 검수 통과·승인·병합 판정이 아니다.
+ * 원자적이지 않다. CI 는 마지막 응답, 대상은 그 앞 재조회까지만 보장하므로 사용 직전에 다시 호출해 같은 값인지 확인한다.
  */
 import type { GitHubRestReader } from './github.ts';
 import { CI_VERIFY_JOB, CI_WORKFLOW_NAME, CI_WORKFLOW_PATH } from './review.ts';
 
 const SHA = /^[0-9a-f]{40}$/;
 const BASE_BRANCH = 'main';
-const [RUNS_PAGE, JOBS_PAGE] = [20, 50];
+const LOG_BYTES = 65_536;
 
-/** baseSha: 고정한 최신 main. head 가 이를 포함해야 merge ref 의 CI 가 head 내용과 같다 */
 export interface CiTarget { repo: string; pr: number; branch: string; headSha: string; baseSha: string }
-export type CiDenyReason =
-  | 'INVALID_TARGET' | 'PR_MISMATCH' | 'HEAD_MISMATCH' | 'BASE_MISMATCH' | 'NOT_UP_TO_DATE' | 'WORKFLOW_UNTRUSTED'
-  | 'CI_NOT_PASSED' | 'TARGET_MOVED' | 'CI_MOVED' | 'UNREADABLE';
-export interface CiObservation extends CiTarget {
-  workflowBlob: string; runId: number; runAttempt: number; verifyJobId: number; reviewApproval: 'not_evaluated';
-}
 
 interface Row { id: number; name: string; status: string; conclusion: string | null; head_sha: string; run_attempt: number }
 interface RunRow extends Row { path: string; event: string; pull_requests: Array<{ number: number }> }
 
 const positive = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
-const deny = (reason: CiDenyReason) => ({ ok: false as const, reason });
+const deny = <R extends string>(reason: R) => ({ ok: false as const, reason });
 
-/** 한 페이지에 전부 담겼음이 분명할 때만 돌려준다 */
-function wholePage<T extends Row>(total: unknown, rows: T[] | undefined, cap: number): T[] {
-  if (!Array.isArray(rows) || total !== rows.length || rows.length > cap
-      || !rows.every((r) => positive(r.id) && positive(r.run_attempt))) throw new Error('PAGE_UNCLEAR');
+async function wholePage<T extends Row>(gh: GitHubRestReader, path: string, key: string, cap: number): Promise<T[]> {
+  const j = await gh['getJson']<Record<string, unknown>>(`${path}per_page=${cap}`);
+  const rows = j?.[key] as T[];
+  if (j?.total_count !== rows.length || rows.length > cap || !rows.every((r) => positive(r.id) && positive(r.run_attempt))) throw new Error('한 페이지에 전부 담기지 않음');
   return rows;
 }
 
-async function targetMismatch(gh: GitHubRestReader, t: CiTarget): Promise<CiDenyReason | null> {
+async function targetMatches(gh: GitHubRestReader, t: CiTarget): Promise<boolean> {
   const p = await gh.pullRequest(t.repo, t.pr);
   if (p?.state !== 'open' || p.headSha !== t.headSha || p.headRef !== t.branch || p.headRepo !== t.repo
-      || p.baseRef !== BASE_BRANCH || p.baseRepo !== t.repo) return 'PR_MISMATCH';
-  if ((await gh.branchHead(t.repo, t.branch)) !== t.headSha) return 'HEAD_MISMATCH';
+      || p.baseRef !== BASE_BRANCH || p.baseRepo !== t.repo || (await gh.branchHead(t.repo, t.branch)) !== t.headSha) return false;
   const c = await gh.compareInfo(t.repo, BASE_BRANCH, t.headSha);
-  if (c.status !== 'ahead' || c.behindBy !== 0 || c.mergeBase !== t.baseSha) return 'NOT_UP_TO_DATE';
-  return (await gh.branchHead(t.repo, BASE_BRANCH)) === t.baseSha ? null : 'BASE_MISMATCH';
+  return c.status === 'ahead' && c.behindBy === 0 && c.mergeBase === t.baseSha && (await gh.branchHead(t.repo, BASE_BRANCH)) === t.baseSha;
 }
 
-/** 이 PR·SHA 의 최신 실행. 재실행은 ID 가 그대로이고 attempt 만 오른다 */
-async function latestRun(gh: GitHubRestReader, t: CiTarget): Promise<RunRow | null> {
-  const j = await gh['getJson']<{ total_count: number; workflow_runs: RunRow[] }>(
-    `/repos/${t.repo}/actions/runs?head_sha=${t.headSha}&per_page=${RUNS_PAGE}`);
+/** 재실행은 ID 가 그대로이고 attempt 만 오른다 */
+async function latestRun(gh: GitHubRestReader, t: CiTarget) {
   // PR 연결이 빈 실행도 이 PR 것일 수 있다
-  const [run, ...older] = wholePage(j?.total_count, j?.workflow_runs, RUNS_PAGE)
+  const rows = (await wholePage<RunRow>(gh, `/repos/${t.repo}/actions/runs?head_sha=${t.headSha}&`, 'workflow_runs', 20))
     .filter((r) => r.path === CI_WORKFLOW_PATH && r.event === 'pull_request'
       && (r.pull_requests.length === 0 || r.pull_requests.some((p) => p.number === t.pr)))
     .sort((a, b) => b.id - a.id);
+  const [run, ...older] = rows;
   if (!run || run.name !== CI_WORKFLOW_NAME || run.pull_requests.length !== 1 || !passed(run, t)) return null;
-  // 이전 ID 의 재실행이 진행 중·실패면 어느 결과가 최신인지 불명확하다
-  return older.every((r) => r.status === 'completed' && (r.run_attempt === 1 || r.conclusion === 'success')) ? run : null;
+  // 이전 ID 의 재실행이 진행 중·실패면 최신 결과가 불명확하다
+  if (!older.every((r) => r.status === 'completed' && (r.run_attempt === 1 || r.conclusion === 'success'))) return null;
+  return { runId: run.id, runAttempt: run.run_attempt, runs: rows.map((r) => `${r.id}:${r.run_attempt}`).join() };
 }
 
 const passed = (r: Row, t: CiTarget) => r.head_sha === t.headSha && r.status === 'completed' && r.conclusion === 'success';
 
 async function observeCi(gh: GitHubRestReader, t: CiTarget) {
-  const run = await latestRun(gh, t);
-  if (!run) return null;
-  const { id: runId, run_attempt: runAttempt } = run;
-  const j = await gh['getJson']<{ total_count: number; jobs: Array<Row & { run_id: number }> }>(
-    `/repos/${t.repo}/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=${JOBS_PAGE}`);
-  const [job, extra] = wholePage(j?.total_count, j?.jobs, JOBS_PAGE).filter((x) => x.name === CI_VERIFY_JOB);
+  const latest = await latestRun(gh, t);
+  if (!latest) return null;
+  const { runs, runId, runAttempt } = latest;
+  const [job, extra] = (await wholePage<Row & { run_id: number }>(gh, `/repos/${t.repo}/actions/runs/${runId}/attempts/${runAttempt}/jobs?`, 'jobs', 50))
+    .filter((x) => x.name === CI_VERIFY_JOB);
   if (!job || extra || job.run_id !== runId || job.run_attempt !== runAttempt || !passed(job, t)) return null;
-  const last = await latestRun(gh, t);
-  return last?.id === runId && last.run_attempt === runAttempt ? { runId, runAttempt, verifyJobId: job.id } : null;
+  return (await latestRun(gh, t))?.runs === runs ? { runId, runAttempt, verifyJobId: job.id, runs } : null;
 }
 
-export async function observeVerifiedCi(gh: GitHubRestReader, target: CiTarget): Promise<{ ok: true; value: CiObservation } | { ok: false; reason: CiDenyReason }> {
-  const { repo, pr, branch, headSha, baseSha } = target;
-  const t = { repo, pr, branch, headSha, baseSha };
-  if (!SHA.test(headSha) || !SHA.test(baseSha) || headSha === baseSha || branch === BASE_BRANCH || !positive(pr)) return deny('INVALID_TARGET');
+/** job 이 받은 PR merge 커밋. PR 코드가 돌기 전인 첫 단계(checkout) 로그만 믿는다 */
+async function provenMerge(gh: GitHubRestReader, t: CiTarget, jobId: number) {
+  // 로그 저장소로 리디렉션될 때 fetch 가 authorization 을 제거한다(다른 출처)
+  const res = await gh['fetchFn'](`https://api.github.com/repos/${t.repo}/actions/jobs/${jobId}/logs`, {
+    method: 'GET', headers: { authorization: `Bearer ${gh['token']}`, range: `bytes=0-${LOG_BYTES}` }, signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) return null;
+  const [, step, next] = (await res.text()).slice(0, LOG_BYTES).split('##[group]Run ');
+  if (!step?.startsWith('actions/checkout@') || next === undefined) return null;
+  const [got, extra] = [...step.matchAll(/ \[command\]\S*git .*fetch .* \+([0-9a-f]{40}):refs\/remotes\/pull\/(\d+)\/merge\r?$/gm)];
+  if (!got || extra || Number(got[2]) !== t.pr) return null;
+  const c = await gh['getJson']<{ sha: string; parents: Array<{ sha: string }> }>(`/repos/${t.repo}/git/commits/${got[1]}`);
+  return c?.sha === got[1] && c.parents.map((p) => p.sha).join() === `${t.baseSha},${t.headSha}` ? c.sha : null;
+}
+
+export async function observeVerifiedCi(gh: GitHubRestReader, target: CiTarget) {
+  const t = { ...target };
+  if (!SHA.test(t.headSha) || !SHA.test(t.baseSha) || t.headSha === t.baseSha || t.branch === BASE_BRANCH || !positive(t.pr)) return deny('INVALID_TARGET');
   try {
-    const mismatch = await targetMismatch(gh, t);
-    if (mismatch) return deny(mismatch);
-    const workflowBlob = await gh.fileBlobSha(repo, CI_WORKFLOW_PATH, headSha);
-    if (!workflowBlob || workflowBlob !== (await gh.fileBlobSha(repo, CI_WORKFLOW_PATH, baseSha))) return deny('WORKFLOW_UNTRUSTED');
+    if (!(await targetMatches(gh, t))) return deny('TARGET_MISMATCH');
+    const workflowBlob = await gh.fileBlobSha(t.repo, CI_WORKFLOW_PATH, t.headSha);
+    if (!workflowBlob || workflowBlob !== (await gh.fileBlobSha(t.repo, CI_WORKFLOW_PATH, t.baseSha))) return deny('WORKFLOW_UNTRUSTED');
     const ci = await observeCi(gh, t);
     if (!ci) return deny('CI_NOT_PASSED');
+    const mergeSha = await provenMerge(gh, t, ci.verifyJobId);
+    if (!mergeSha) return deny('CI_BASE_UNPROVEN');
 
-    if (await targetMismatch(gh, t)) return deny('TARGET_MOVED');
-    // 반드시 마지막: 위 재조회 중의 재실행까지 잡는다
+    if (!(await targetMatches(gh, t))) return deny('TARGET_MOVED');
+    // 반드시 마지막
     const final = await observeCi(gh, t);
-    if (final?.runId !== ci.runId || final.runAttempt !== ci.runAttempt || final.verifyJobId !== ci.verifyJobId) return deny('CI_MOVED');
-    return { ok: true, value: { ...t, workflowBlob, ...ci, reviewApproval: 'not_evaluated' } };
+    if (final?.runs !== ci.runs || final.verifyJobId !== ci.verifyJobId) return deny('CI_MOVED');
+    return { ok: true as const, value: { ...t, workflowBlob, ...ci, mergeSha, reviewApproval: 'not_evaluated' as const } };
   } catch {
     return deny('UNREADABLE');
   }
