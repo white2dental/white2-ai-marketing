@@ -43,6 +43,21 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 | `scripts/devloop.sh` | 세션이 브리지를 부르는 도구(인증 헤더는 프록시가 붙임) |
 | 관리자 화면 `자동 실행 관리 → 개발 협업 자동화` | 상태·연결·토큰 발급/폐기·켜기/끄기·비상 정지·검수 모드·최근 발사/검수 |
 
+### 3-1. 선택형 점유 요약 (`scripts/devloop-claim-summary.mjs`)
+
+기존 `scripts/devloop.sh claim` 은 그대로다. 긴 응답이 화면에서 잘려 `run_id` 를 잃는 것을 막고 싶을 때만 claim 대신 쓴다. 로컬 저장·복구 기능은 없다.
+
+1. `preflight`(task_id·dispatch_id)로 점유 가능 여부와 작업 지시를 확인한다.
+2. `node scripts/devloop-claim-summary.mjs '{"task_id":"…","dispatch_id":"…","session":"…"}'` 를 한 번 실행한다. 기존 claim 을 1회만 부르고 `ok`·`task_id`·`dispatch_id`·`run_id`·`branch` 만 출력한다.
+3. 성공하면 `get_task`(task_id·dispatch_id·run_id)로 `result.task.snapshot.instruction`, `snapshot.messages`, `reviews` 를 **모두** 읽는다. 읽기 전용이므로 화면에서 잘리면 `| jq -r '.result.task.snapshot.instruction'` 처럼 항목별로 다시 불러 끝까지 확인한다. `instruction_truncated`·`truncated`·`omitted_older_messages` 는 서버가 줄인 표시이므로 결과 요약에 적는다. 다 읽기 전에는 개발을 시작하지 않는다.
+
+| 종료 코드 | `claim` | 뜻과 조치 |
+|---|---|---|
+| 0 | (없음, `ok:true`) | 점유 성공. 3번으로 진행 |
+| 1 | `rejected` | 서버가 거부, 점유 안 됨. `NO_FIRED_DISPATCH` 만 프롬프트 규칙대로 30초 뒤 재시도, 그 밖은 종료 |
+| 2 | `not_called` | 인자 오류, 호출하지 않음 |
+| 3 | `unknown` | 통신 단절·형식 오류·식별자 불일치. **점유됐을 수 있으므로** 재claim·ID 추정·이전 ID 재사용 없이 종료. 점유됐다면 임대 만료 뒤 서버가 회수 |
+
 ## 4. 요구사항 ↔ 구현
 
 | 요구 | 구현 |
