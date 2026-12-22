@@ -13,10 +13,10 @@ for f in "$ROOT"/supabase/migrations/*.sql; do
   psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$f"
 done
 echo "test: devloop_reserve_key_test (일회용 DB)"
-dropdb --if-exists "${DB}_reserve_key"
-createdb -T "$DB" "${DB}_reserve_key"
-psql -q -v ON_ERROR_STOP=1 -d "${DB}_reserve_key" -f "$ROOT/supabase/tests/devloop_reserve_key_test.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
-dropdb "${DB}_reserve_key"
+RK="${DB}_$$_${RANDOM}_reserve_key"
+createdb -T "$DB" "$RK"  # 이름이 이미 있으면 여기서 중단(아래 정리 미등록)
+trap 'dropdb --force "$RK"' EXIT
+psql -q -v ON_ERROR_STOP=1 -d "$RK" -f "$ROOT/supabase/tests/devloop_reserve_key_test.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/image_price_admin_test.sql" | grep PASSED
 for t in rls_test collab_test collab_auto_test collab_sched_test studio_test devloop_test image_job_test image_proof_test image_cost_rpc_test image_cost_test studio_test_brief_test; do
   echo "test: $t"
