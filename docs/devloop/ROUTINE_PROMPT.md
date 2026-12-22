@@ -26,6 +26,7 @@
 - 점유 뒤의 모든 호출(preflight·get_task·progress·submit·fail·message)에는 `run_id` 와 `dispatch_id` 를 함께 보냅니다.
 - 어느 호출에서든 `RUN_LEASE_INVALID`·`RUN_NOT_BOUND_TO_DISPATCH`·`SENSITIVE_PAYLOAD_BLOCKED` 를 받으면 작업이 보류·만료·회수된 것이므로 push·제출 없이 즉시 종료합니다.
 - 다른 오류(이미 진행 중, 정지 등)면 종료합니다. 응답의 `result.run_id`, `result.branch`(예: `claude/devloop-1a2b3c4d`)를 기억합니다.
+- 응답 출력이 잘려 `run_id` 를 못 읽었으면 claim 을 다시 부르지 말고 같은 세션에서 `scripts/devloop.sh recover '{"task_id":"<task_id>","dispatch_id":"<dispatch_id>"}'` 로 `result.run_id`·`result.branch` 를 복구합니다(로컬 전용). `ok` 가 false 면 값을 추측하거나 다른 발사의 값을 쓰지 말고 종료합니다.
 
 ### 4. 개발
 - `git fetch origin` 후, 원격에 `<branch>` 가 있으면(재작업) 그 브랜치에서, 없으면 `origin/main` 에서 `<branch>` 를 만듭니다. **이 브랜치에만** push 합니다(`<branch>-<짧은설명>` 도 허용).
