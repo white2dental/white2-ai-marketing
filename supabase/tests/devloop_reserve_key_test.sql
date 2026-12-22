@@ -1,5 +1,9 @@
--- 검수 예산 예약 키 회귀 (로컬 전용, devloop_test.sql 뒤에 실행). 합성 데이터만, 실제 호출·과금 없음
+-- 검수 예산 예약 키 회귀 (로컬 전용). 합성 데이터만, 실제 호출·과금 없음
+-- 설정을 바꾸고 커밋하므로 test-db.sh 가 만드는 일회용 DB(*_reserve_key)에서만 실행, 정리는 DB 삭제로 한다
 \set ON_ERROR_STOP 1
+do $$ begin
+  if current_database() not like '%\_reserve\_key' then raise exception 'FAIL: 일회용 DB 전용 시험'; end if;
+end $$;
 create schema tk;
 create extension dblink schema tk;
 
@@ -115,12 +119,13 @@ end $$;
 -- 4) 동시 예약: 두 세션이 같은 review 를 예약 → 먼저 잠근 쪽만 성공
 select tk.dblink_connect('b', 'dbname=' || current_database());
 begin;
-do $$ declare j jsonb := public.svc_devloop_review_reserve(current_setting('tk.rv')::uuid, 20000); begin
+do $$ declare j jsonb := public.svc_devloop_review_reserve(current_setting('tk.rv')::uuid, 20000); b_pid int; begin
   if not (j ->> 'ok')::boolean then raise exception 'FAIL session A: %', j; end if;
+  select r.pid into b_pid from tk.dblink('b', 'select pg_backend_pid()') r(pid int);
   perform tk.dblink_send_query('b', format('select public.svc_devloop_review_reserve(%L, 20000)', current_setting('tk.rv')));
   for i in 1..100 loop
-    perform pg_sleep(0.05), pg_stat_clear_snapshot();
-    exit when exists (select 1 from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and wait_event_type = 'Lock');
+    perform pg_sleep(0.05);
+    exit when pg_backend_pid() = any (pg_blocking_pids(b_pid));  -- dblink 세션이 바로 이 세션을 기다림
     if i = 100 then raise exception 'FAIL session B did not wait'; end if;
   end loop;
 end $$;
@@ -134,14 +139,4 @@ do $$ declare j jsonb; begin
   raise notice 'ok: concurrent reserve of one review → exactly one reservation';
 end $$;
 select tk.dblink_disconnect('b');
-
--- 정리
-delete from public.devloop_reviews;
-delete from public.budget_reservations;
-delete from public.api_usage;
-delete from public.work_tasks where title = 'DK 예약 키';
-update public.system_settings set value = value || '{"enabled":false,"review_mode":"mock"}' where key = 'automation.devloop';
-update public.ai_agents set default_model_id = null, is_enabled = false;
-delete from public.ai_models where model_code = 'test-model-key';
-drop schema tk cascade;
 \echo ' ALL DEVLOOP RESERVE KEY TESTS PASSED'

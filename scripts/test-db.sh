@@ -12,8 +12,13 @@ for f in "$ROOT"/supabase/migrations/*.sql; do
   echo "apply: $(basename "$f")"
   psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$f"
 done
+echo "test: devloop_reserve_key_test (일회용 DB)"
+dropdb --if-exists "${DB}_reserve_key"
+createdb -T "$DB" "${DB}_reserve_key"
+psql -q -v ON_ERROR_STOP=1 -d "${DB}_reserve_key" -f "$ROOT/supabase/tests/devloop_reserve_key_test.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
+dropdb "${DB}_reserve_key"
 psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/image_price_admin_test.sql" | grep PASSED
-for t in rls_test collab_test collab_auto_test collab_sched_test studio_test devloop_test devloop_reserve_key_test image_job_test image_proof_test image_cost_rpc_test image_cost_test studio_test_brief_test; do
+for t in rls_test collab_test collab_auto_test collab_sched_test studio_test devloop_test image_job_test image_proof_test image_cost_rpc_test image_cost_test studio_test_brief_test; do
   echo "test: $t"
   psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$ROOT/supabase/tests/$t.sql" 2>&1 | grep -E "NOTICE|PASSED|ERROR|FAIL"
 done
