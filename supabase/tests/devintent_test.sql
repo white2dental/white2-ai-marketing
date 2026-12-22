@@ -8,13 +8,13 @@ create function pg_temp.e(j jsonb) returns text language sql as $$ select coales
 do $$
 declare c uuid := (select id from ai_agents where code = 'claude-main'); g uuid := (select id from ai_agents where code = 'gpt-main');
   p uuid := (select id from ai_platforms limit 1); m uuid; t uuid; run uuid; b uuid; h text := repeat('b', 40); u text := '00000000-0000-0000-0000-00000000000';
-  tok text; dl text; pf jsonb; j jsonb; x text[]; f0 text; f1 text; fp text := 'select md5(string_agg(z, '''' order by z)) from (select w::text z
+  tok text; dl text; pf jsonb; j jsonb; d jsonb; tg jsonb; x text[]; f0 text; f1 text; fp text := 'select md5(string_agg(z, '''' order by z)) from (select w::text z
     from work_tasks w union all select a::text from approvals a union all select d::text from devloop_dispatches d) q';
 begin
-  -- 추적 고정: 승인·작업 트리거는 감사·시각뿐, 의사 기록을 다루는 함수는 이 기능 5개뿐
+  -- 추적 고정: 승인·작업 트리거는 감사·시각뿐, 의사 기록을 다루는 함수는 이 기능 6개뿐
   if (select array_agg(tgname::text order by tgname) from pg_trigger where not tgisinternal
       and tgrelid in ('approvals'::regclass, 'work_tasks'::regclass)) <> '{audit_approvals,work_tasks_touch}'
-    or (select count(*) from pg_proc where prosrc like '%devintent%') <> 5 then raise exception 'FAIL trace'; end if;
+    or (select count(*) from pg_proc where prosrc like '%devintent%' or proname = 'devintent_ready') <> 6 then raise exception 'FAIL trace'; end if;
   insert into ai_models (platform_id, model_code, display_name, modality) values (p, 'di', 'di', 'text') returning id into m;
   insert into work_tasks (title, task_type, status, assigned_agent_id, input) values
     ('DI', 'development', 'awaiting_approval', c, '{"devloop":true}') returning id into t;
@@ -31,11 +31,19 @@ begin
   perform set_config('request.jwt.claim.sub', u || 6, true); -- admin
   begin perform devintent_activate(7, 'x'); raise exception 'FAIL admin'; exception when insufficient_privilege then null; end;
   perform set_config('request.jwt.claim.sub', u || 1, true); -- owner
+  -- 기본: 발급·기록 잠김(토큰 행이 있어도)
+  begin perform devintent_activate(7, 'x'); raise exception 'FAIL ready'; exception when object_not_in_prerequisite_state then null; end;
+  insert into devintent_grants (token_hash, created_by, expires_at) values (auto_token_hash('k'), t, now() + interval '1 day');
+  if pg_temp.e(svc_devintent('k', t, h)) <> 'VERIFIER_NOT_READY' or pg_temp.e(svc_devintent('k', t, h, '{}')) <> 'VERIFIER_NOT_READY'
+    or exists (select from audit_logs where action like 'devintent.%') then raise exception 'FAIL locked'; end if;
+  delete from devintent_grants;
+  create or replace function private.devintent_ready() returns boolean language sql as 'select true'; -- 이하 시험 안에서만 연다
   begin perform devintent_activate(8, 'x'); raise exception 'FAIL days'; exception when invalid_parameter_value then null; end;
   if exists (select from devintent_grants) then raise exception 'FAIL default on'; end if;
   tok := devintent_activate(7, 'x') ->> 'token'; dl := devloop_issue_token('x', 1) ->> 'token';
   execute fp into f0;
-  j := svc_devintent(tok, t, h); pf := j -> 'target';
+  j := svc_devintent(tok, t, h);
+  tg := j -> 'target'; pf := tg || jsonb_build_object('base_sha', h, 'diff_sha256', 'd', 'ci_run_id', 5); -- 서버가 직접 구한 값에 해당
   if array[pg_temp.e(j), pg_temp.e(svc_devintent(tok, t, h)), pg_temp.e(svc_devintent(dl, t, h)), pg_temp.e(svc_devintent(null, t, h)),
       pg_temp.e(svc_devloop_call(tok, 'get_task'))] <> '{ok,RATE_LIMITED,INVALID_TOKEN,INVALID_TOKEN,INVALID_TOKEN}' then raise exception 'FAIL token scope'; end if;
 
@@ -48,6 +56,7 @@ begin
     ['devloop_reviews', 'score = 89.99', 'REVIEW_NOT_PASSED'], ['devloop_reviews', 'score = null', 'REVIEW_NOT_PASSED'],
     ['devloop_reviews', 'mode = ''mock''', 'REVIEW_NOT_PASSED'], ['devloop_reviews', 'head_sha = repeat(''c'', 40)', 'SHA_MISMATCH'],
     ['work_tasks', 'output = null', 'SHA_MISMATCH'], ['devloop_reviews', 'finished_at = now() - interval ''1 s''', 'CHANGED_AFTER_REVIEW'],
+    ['devloop_reviews', 'finished_at = null', 'CHANGED_AFTER_REVIEW'], ['devloop_reviews', 'snapshot_at = null', 'CHANGED_AFTER_REVIEW'],
     ['task_messages', 'created_at = clock_timestamp()', 'CHANGED_AFTER_REVIEW'],
     ['budget_reservations', 'status = ''uncertain''', 'REVIEW_NOT_INDEPENDENT'],
     ['task_runs', 'agent_id = (select id from ai_agents where code = ''gpt-main'')', 'REVIEW_NOT_INDEPENDENT'],
@@ -59,8 +68,16 @@ begin
       raise exception 'undo' using errcode = 'P9999';
     exception when sqlstate 'P9999' then null; end;
   end loop;
-  if array[pg_temp.e(svc_devintent(tok, t, h, '{"denied":"X"}')), pg_temp.e(svc_devintent(tok, t, h, '{}')), pg_temp.e(svc_devintent(tok, t, h, pf)),
-      pg_temp.e(svc_devintent(tok, t, h, pf))] <> '{LIVE_X,PROOF_MISMATCH,ok,ALREADY_RECORDED}' then raise exception 'FAIL record'; end if;
+  -- 거부 값이 null·빈 값·다른 타입이거나, 나머지가 모두 맞거나, 응답을 되돌려 보내도 성공 감사 없음
+  foreach d in array array['null', '""', '1', 'false', '{}', '[]', '"X"']::jsonb[] loop
+    if pg_temp.e(svc_devintent(tok, t, h, jsonb_build_object('denied', d))) not like 'LIVE\_%'
+      or pg_temp.e(svc_devintent(tok, t, h, pf || jsonb_build_object('denied', d))) not like 'LIVE\_%' then raise exception 'FAIL denied %', d; end if;
+  end loop;
+  foreach d in array array['null', '{}', '[]', tg, pf - 'ci_run_id']::jsonb[] loop
+    if pg_temp.e(svc_devintent(tok, t, h, d)) <> 'PROOF_MISMATCH' then raise exception 'FAIL proof %', d; end if;
+  end loop;
+  if exists (select from audit_logs where action = 'devintent.record') then raise exception 'FAIL false record'; end if;
+  if array[pg_temp.e(svc_devintent(tok, t, h, pf)), pg_temp.e(svc_devintent(tok, t, h, pf))] <> '{ok,ALREADY_RECORDED}' then raise exception 'FAIL record'; end if;
   execute fp into f1; -- 기록해도 작업·승인·발사 불변
   if f1 is distinct from f0 then raise exception 'FAIL side effect'; end if;
   perform set_config('request.jwt.claim.sub', u || 6, true); perform devintent_revoke('x');
@@ -73,4 +90,18 @@ do $$ begin perform devintent_activate(1, 'x'); raise exception 'FAIL svc'; exce
 set local role authenticated;
 do $$ begin perform svc_devintent('x', null, 'x'); raise exception 'FAIL auth'; exception when insufficient_privilege then null; end $$;
 rollback;
+-- 두 세션: 토큰 교체가 끝나기 전에 들어온 철회는 기다렸다가 새 토큰을 철회
+create or replace function private.devintent_ready() returns boolean language sql as 'select true';
+create schema dbl; create extension dblink schema dbl;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false) as o \gset
+select dbl.dblink_connect('b', 'dbname=' || current_database()), dbl.dblink_exec('b', format('set request.jwt.claim.sub = %L; set statement_timeout = 9000', :'o')) \g /dev/null
+select devintent_activate(1, 'old') \g /dev/null
+begin;
+select devintent_activate(1, 'new') \g /dev/null
+select dbl.dblink_send_query('b', 'select public.devintent_revoke(''x'')') \g /dev/null
+do $$ begin for i in 1..80 loop perform pg_sleep(0.05), pg_stat_clear_snapshot();
+  if exists (select from pg_locks where locktype = 'advisory' and not granted) then return; end if; end loop; raise exception 'FAIL not serialized'; end $$;
+commit;
+do $$ begin if (select r.j ->> 'revoked' from dbl.dblink_get_result('b') r(j jsonb)) is distinct from 'true' then raise exception 'FAIL race'; end if;
+  if exists (select from private.devintent_grants where revoked_at is null) then raise exception 'FAIL open'; end if; end $$;
 \echo ' ALL DEVINTENT TESTS PASSED'

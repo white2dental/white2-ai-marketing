@@ -6,12 +6,16 @@ create table private.devintent_grants (
   check (expires_at > created_at and expires_at <= created_at + interval '7 days'));
 create unique index devintent_one_open on private.devintent_grants ((true)) where revoked_at is null;
 
--- p_proof: null = 사전 확인, {"denied":코드} = 실시간 확인 실패 감사, 그 밖 = 재검사 후 기록
+-- 잠금: GitHub 를 직접 재확인하는 서버가 검수·병합되기 전에는 발급·기록 모두 불가. 설정이 아니라 새 마이그레이션으로만 연다
+create function private.devintent_ready() returns boolean language sql stable set search_path = '' as $$ select false $$;
+
+-- p_proof: null = 사전 확인, denied 키가 있으면 값과 무관하게 거부 감사, 그 밖 = 서버가 GitHub 에서 직접 얻은 값과 대조 후 기록
 create function public.svc_devintent(p_token text, p_task uuid, p_head text, p_proof jsonb default null) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare g private.devintent_grants; t public.work_tasks; r public.devloop_reviews; b public.budget_reservations;
   v_cfg jsonb := private.devloop_cfg(); v_want jsonb; v_err text;
 begin
+  if private.devintent_ready() is not true then return jsonb_build_object('ok', false, 'error', 'VERIFIER_NOT_READY'); end if;
   select * into g from private.devintent_grants where token_hash = private.auto_token_hash(p_token) for update; -- 철회와 직렬화
   if not found then return jsonb_build_object('ok', false, 'error', 'INVALID_TOKEN'); end if;
   select * into t from public.work_tasks where id = p_task for share;
@@ -29,7 +33,7 @@ begin
     when (r.status = 'passed' and r.mode = 'live' and r.passed and r.score >= 90) is not true then 'REVIEW_NOT_PASSED'
     when (r.head_sha = p_head and t.output -> 'devloop' ->> 'head_sha' = p_head and t.output -> 'devloop' ->> 'run_id' = r.run_id::text
       and r.repo = v_cfg ->> 'repo') is not true then 'SHA_MISMATCH'
-    when t.updated_at > r.finished_at or exists (select from public.task_messages m where m.task_id = t.id and m.created_at > r.snapshot_at
+    when (t.updated_at <= r.finished_at and r.snapshot_at is not null) is not true or exists (select from public.task_messages m where m.task_id = t.id and m.created_at > r.snapshot_at
       and m.message_type in ('instruction', 'feedback') and (m.from_agent_id is distinct from b.agent_id or m.message_type = 'instruction'))
       then 'CHANGED_AFTER_REVIEW'
     when (b.status = 'committed' and b.agent_id <> (select agent_id from public.task_runs where id = r.run_id)) is not true
@@ -38,8 +42,8 @@ begin
     when (r.diff_bytes between 1 and (v_cfg ->> 'max_diff_bytes')::int) is not true or jsonb_strip_nulls(v_want) <> v_want
       then 'DIFF_INCOMPLETE'
     when exists (select from public.audit_logs where action = 'devintent.record' and entity_id = r.id::text) then 'ALREADY_RECORDED'
-    when p_proof ? 'denied' then 'LIVE_' || left(p_proof ->> 'denied', 60)
-    when p_proof <> v_want then 'PROOF_MISMATCH' end;
+    when p_proof ? 'denied' then 'LIVE_' || case when jsonb_typeof(p_proof -> 'denied') = 'string' then left(p_proof ->> 'denied', 60) else 'INVALID' end
+    when p_proof is not null and p_proof is distinct from v_want then 'PROOF_MISMATCH' end;
   if p_proof is null and v_err is distinct from 'RATE_LIMITED' then
     update private.devintent_grants set last_used_at = clock_timestamp() where id = g.id;
   end if;
@@ -47,7 +51,9 @@ begin
     perform private.collab_audit(case when v_err is null then 'devintent.record' else 'devintent.denied' end, 'devloop_reviews', r.id::text,
       jsonb_build_object('grant_id', g.id, 'task_id', p_task, 'reason', v_err, 'score', r.score, 'proof', v_want));
   end if;
-  return jsonb_build_object('ok', v_err is null, 'error', v_err, 'target', case when v_err is null then v_want end,
+  -- 서버가 스스로 구해야 할 값(base·diff 해시·CI 실행)은 알려주지 않는다 → 응답을 되돌려 보내면 PROOF_MISMATCH
+  return jsonb_build_object('ok', v_err is null, 'error', v_err,
+    'target', case when v_err is null then v_want - '{base_sha,diff_sha256,ci_run_id}'::text[] end,
     'max_diff_bytes', v_cfg -> 'max_diff_bytes');
 end $$;
 
@@ -56,6 +62,7 @@ language plpgsql security definer set search_path = '' as $$
 declare v_uid uuid := private.collab_require('owner'); g private.devintent_grants;
   v_token text := 'w2d_' || replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
 begin
+  if private.devintent_ready() is not true then raise exception 'VERIFIER_NOT_READY' using errcode = '55000'; end if;
   if (p_days between 1 and 7 and length(trim(p_reason)) between 1 and 300) is not true then
     raise exception 'days 1~7 and reason required' using errcode = '22023'; end if;
   perform pg_advisory_xact_lock(hashtext('w2.devintent'));
@@ -70,6 +77,7 @@ language plpgsql security definer set search_path = '' as $$
 declare v_uid uuid := private.collab_require('admin'); v_id uuid;
 begin
   if coalesce(trim(p_reason), '') = '' then raise exception 'reason required' using errcode = '22023'; end if;
+  perform pg_advisory_xact_lock(hashtext('w2.devintent')); -- 활성화와 직렬화: 교체 중 철회가 새 토큰을 놓치지 않게
   update private.devintent_grants set revoked_at = now(), revoked_by = v_uid where revoked_at is null returning id into v_id;
   if v_id is not null then
     perform private.collab_audit('devintent.revoke', 'devintent_grants', v_id::text, jsonb_build_object('reason', left(p_reason, 300))); end if;
@@ -80,7 +88,7 @@ create function public.devintent_revoke(p_reason text) returns jsonb language sq
 alter table private.devintent_grants enable row level security;
 revoke all on table private.devintent_grants from public, anon, authenticated, service_role;
 revoke all on function public.svc_devintent, public.devintent_activate, public.devintent_revoke,
-  private.devintent_activate, private.devintent_revoke from public, anon, authenticated, service_role;
+  private.devintent_ready, private.devintent_activate, private.devintent_revoke from public, anon, authenticated, service_role;
 grant execute on function public.svc_devintent to service_role;
 grant execute on function public.devintent_activate, public.devintent_revoke,
   private.devintent_activate, private.devintent_revoke to authenticated;
