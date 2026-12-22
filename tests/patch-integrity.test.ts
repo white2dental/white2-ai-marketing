@@ -39,8 +39,8 @@ describe('verifyPatch 거부', () => {
     ['깨진 헤더', PATCH.replace('@@ -1,3', '@@ -1,'), 'HUNK_HEADER'],
     ['합친 diff 헤더', PATCH.replace('@@ -1,3', '@@@ -1,3 -1,3'), 'HUNK_HEADER'],
     ['본문 없는 hunk', '@@ -1,3 +1,3 @@', 'HUNK_COUNT'],
-    ['0줄 hunk', '@@ -1,0 +1,0 @@', 'HUNK_EMPTY'],
-    ['context 만 있는 hunk', `${H1}\n@@ -5 +5 @@\n e`, 'HUNK_EMPTY'],
+    ['0줄 hunk', '@@ -1,0 +1,0 @@', 'HUNK_NO_CHANGE'],
+    ['context 만 있는 hunk', `${H1}\n@@ -5 +5 @@\n e`, 'HUNK_NO_CHANGE'],
     ['줄 단위로 잘림', PATCH.slice(0, PATCH.lastIndexOf('\n')), 'HUNK_COUNT'],
     ['줄 중간에서 잘림', PATCH.replace('+E2', '+E'), 'HEAD_MISMATCH'],
     ['끝에 줄 추가', `${PATCH}\n+z`, 'HUNK_COUNT'],
@@ -68,17 +68,21 @@ describe('verifyPatch 거부', () => {
     ['바이너리 patch', 'Binary files a/x and b/x differ', 'BINARY_UNSUPPORTED'],
   ])('%s', (_n, patch, reason) => expect(check(patch)).toEqual(no(reason)));
 
-  it('줄바꿈 표식 누락과, 이어 붙이면 head 와 같아지는 중간 표식', () => {
+  it('줄바꿈 표식 누락·중간 표식', () => {
     expect(check('@@ -1 +1 @@\n-a\n+b', 'a', 'b\n')).toEqual(no('BASE_MISMATCH'));
     expect(check('@@ -1 +1 @@\n-a\n+b', 'a\n', 'b')).toEqual(no('HEAD_MISMATCH'));
     expect(check(`@@ -1 +1,2 @@\n-a\n+b\n${NO}\n+c`, 'a\n', 'bc\n')).toEqual(no('HEAD_MISMATCH'));
   });
 
+  it('실제 변경 앞·뒤에 붙은 무변경 hunk', () => {
+    const run = (a: string, c: string) => check(`@@ -1 +1 @@\n-a\n+${a}\n@@ -3 +3 @@\n-c\n+${c}`, 'a\nb\nc\n', `${a}\nb\n${c}\n`);
+    expect(run('A', 'C')).toMatchObject({ ok: true });
+    for (const r of [run('a', 'C'), run('A', 'c')]) expect(r).toEqual(no('HUNK_NO_CHANGE'));
+  });
+
   it('두 곳이 같은 잘못된 patch 를 줘도 blob 과 다르면 거부', () => {
-    // 줄 수·범위는 맞고 내용만 틀려, 서로 비교하거나 +/- 개수만 세면 통과하는 값
     const wrong = PATCH.replace('+E2', '+evil');
-    const diff = `diff --git a/x b/x\n${wrong}\n`;
-    const fromDiff = diff.slice(diff.indexOf('@@'), -1);
+    const fromDiff = `diff --git a/x b/x\n${wrong}`.replace(/^.*\n/, '');
     expect(fromDiff).toBe(wrong);
     for (const p of [wrong, fromDiff]) expect(check(p)).toEqual(no('HEAD_MISMATCH'));
   });
@@ -101,7 +105,7 @@ describe('verifyPathSets', () => {
   it('순서와 무관하게 같은 집합만 통과', () => {
     expect(verifyPathSets(['x', 'y'], ['y', 'x'], ['x', 'y'])).toEqual({ ok: true, paths: ['x', 'y'] });
   });
-  it('어느 한 곳이든 중복 x·누락 y, 누락, 추가, 다른 경로면 거부', () => {
+  it('한 곳이라도 중복 x·누락 y, 누락, 추가, 다른 경로면 거부', () => {
     const cases = [[['x', 'x'], 'PATHS_DUPLICATE'], [['x'], 'PATHS_MISMATCH'], [[], 'PATHS_MISMATCH'], [['x', 'y', 'z'], 'PATHS_MISMATCH'],
       [['x', 'Y'], 'PATHS_MISMATCH'], [['x', './y'], 'PATH_INVALID']] as const;
     for (const [bad, reason] of cases) for (const at of [0, 1, 2]) {
