@@ -6,6 +6,7 @@ import { buildBackgroundPrompt, mockImageProvider } from '../../lib/studio/image
 import type { StudioAsset } from '../../lib/studio/types';
 import { addMockBackground, checkUpload, uploadAsset, verifyAssetOnServer } from '../../services/studioService';
 import { DataError, toDataError } from '../../services/errors';
+import { IngestTestPanel } from './IngestTestPanel';
 import { assetLabel } from './studioLogic';
 
 const SENS_LABEL: Record<string, string> = { none: '일반', staff_face: '의료진 얼굴', clinical: '임상', patient_identifiable: '환자 식별 가능' };
@@ -140,6 +141,7 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
           </div>
         </>
       )}
+      {canEdit && open && <IngestTestPanel key={contentId} contentId={contentId} onChanged={onChanged} />}
     </Panel>
   );
 }
