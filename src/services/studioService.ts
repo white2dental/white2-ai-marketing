@@ -1,5 +1,6 @@
 import { requireSupabase } from '../lib/supabase';
 import type { LayoutDoc, PublishCheck, ReviewCriterion, StudioDetail, StudioListRow } from '../lib/studio/types';
+import { INGEST_FIXTURE, findIngested, ingestErrorMessage, verifiedAssetId } from '../lib/studio/ingestTest';
 import { gateReasonLabel } from '../lib/studio/lint';
 import { DataError, toDataError } from './errors';
 
@@ -69,6 +70,9 @@ export interface NewBrief {
 export const listStudio = () => rpc<StudioListRow[]>('studio_list', { p_limit: 200 });
 export const getStudio = (contentId: string) => rpc<StudioDetail>('studio_get', { p_content_id: contentId });
 export const createStudio = (b: NewBrief) => rpc<{ content_id: string; task_id: string }>('studio_create', { p_brief: b });
+/** 공식 시험 의뢰: 서버가 연결 작업에 is_test 표식을 붙인다(생성 때만) */
+export const createStudioTest = (b: NewBrief) => rpc<{ content_id: string; task_id: string }>('studio_create_test', { p_brief: b });
+export const studioIsTest = (contentId: string) => rpc<unknown>('studio_is_test', { p_content_id: contentId });
 export const updatePlan = (contentId: string, plan: Record<string, unknown> | null, concept: Record<string, unknown> | null) =>
   rpc<{ ok: boolean }>('studio_update_plan', { p_content_id: contentId, p_plan: plan, p_concept: concept });
 export const setStage = (contentId: string, to: string, note: string | null) =>
@@ -126,6 +130,40 @@ export async function verifyAssetOnServer(assetId: string): Promise<{ sha256_sou
   const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; sha256_source?: string } | null;
   if (!res.ok || !body?.ok) throw new DataError('invalid', `서버 검증 실패: ${body?.error ?? res.status}`);
   return { sha256_source: body.sha256_source ?? 'unknown' };
+}
+
+async function requestIngest(contentId: string): Promise<string> {
+  const { data } = await requireSupabase().auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new DataError('forbidden', '로그인이 필요합니다.');
+  let res: Response;
+  try {
+    res = await fetch('/api/studio-asset-ingest', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ content_id: contentId, fixture_id: INGEST_FIXTURE.id, sha256: INGEST_FIXTURE.sha256 }),
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch {
+    throw new DataError('network', '적재 결과를 받지 못했습니다. 다시 누르면 이미 적재된 경우 같은 자산을 재사용합니다.');
+  }
+  const body: unknown = await res.json().catch(() => null);
+  if (res.status !== 200) throw new DataError('invalid', ingestErrorMessage(res.status, body));
+  const assetId = verifiedAssetId(contentId, body);
+  if (!assetId) throw new DataError('invalid', '서버 검증 증거가 부족해 성공으로 처리하지 않습니다.');
+  const detail = await getStudio(contentId);
+  if (!findIngested(detail.assets, assetId)) throw new DataError('invalid', '재조회한 자산 목록에서 적재 결과를 확인하지 못했습니다.');
+  return assetId;
+}
+
+const ingesting = new Map<string, Promise<string>>();
+/** 고정 합성 PNG 적재 → 재조회 확인. 의뢰별 진행 중 요청은 1건(연속 클릭·탭 이동 포함) */
+export function ingestTestPng(contentId: string): Promise<string> {
+  const running = ingesting.get(contentId);
+  if (running) return running;
+  const p = requestIngest(contentId).finally(() => ingesting.delete(contentId));
+  ingesting.set(contentId, p);
+  return p;
 }
 
 export async function fetchPlanLinks(contentId: string) {

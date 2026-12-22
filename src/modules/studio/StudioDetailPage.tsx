@@ -15,6 +15,7 @@ import { DataError, toDataError } from '../../services/errors';
 import { useAsyncData } from '../collaboration/useAsyncData';
 import { AssetsPanel } from './AssetsPanel';
 import { Editor } from './Editor';
+import { IngestTestPanel } from './IngestTestPanel';
 import { PagePreview } from './Preview';
 import { useAssetUrls } from './useAssetUrls';
 import { PostPackagePanel } from './PostPackagePanel';
@@ -114,6 +115,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
             </Panel>
           )}
           <AssetsPanel contentId={d.content.id} assets={d.assets} canEdit={canEdit} open={assetsOpen} onChanged={reload} />
+          {canEdit && assetsOpen && <IngestTestPanel key={d.content.id} contentId={d.content.id} stage={b.stage} renderAssets={renderAssets} onChanged={reload} />}
         </>
       )}
       {tab === 'compare' && <CompareTab d={d} assets={renderAssets} canRestore={canEdit && (b.stage === 'production' || b.stage === 'revision')} onRestored={reload} />}
@@ -133,6 +135,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
 function VersionView({ v, title, assets }: { v: StudioVersion; title: string; assets: RenderAssets }) {
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const doc = v.body;
   const final = v.locked_at !== null && !v.has_mock;
   const base = `${safeName(title)}_v${v.version_no}`;
@@ -142,6 +145,7 @@ function VersionView({ v, title, assets }: { v: StudioVersion; title: string; as
   };
   const dl = async (kind: 'png' | 'jpg' | 'svg' | 'json') => {
     setBusy(true);
+    setFailed(false);
     try {
       if (kind === 'json') {
         downloadBlob(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }), `${base}.json`);
@@ -152,6 +156,8 @@ function VersionView({ v, title, assets }: { v: StudioVersion; title: string; as
         if (kind === 'svg') downloadBlob(svgBlob(svgOf(i)), `${name}.svg`);
         else downloadBlob(await rasterize(svgOf(i), doc.format.width, doc.format.height, kind === 'png' ? 'image/png' : 'image/jpeg'), `${name}.${kind}`);
       }
+    } catch {
+      setFailed(true);
     } finally {
       setBusy(false);
     }
@@ -174,6 +180,7 @@ function VersionView({ v, title, assets }: { v: StudioVersion; title: string; as
         {(['png', 'jpg', 'svg', 'json'] as const).map((k) => <button key={k} className="btn btn-sm" disabled={busy} onClick={() => void dl(k)}>{DELIVERY_LABELS[k]} 내려받기</button>)}
         <span className="muted small">{final ? '최종본(승인·잠금)' : '승인 전: "검수용 초안" 표시 포함'} · PDF 미구현</span>
       </div>
+      {failed && <div className="alert alert-error" role="alert">내려받기 실패: 이미지를 변환하지 못했습니다. 새로고침 후 다시 시도하십시오.</div>}
       {v.lint && v.lint.issues.length > 0 && (
         <ul className="compact-list small">
           {v.lint.issues.map((i, k) => <li key={k}>{i.severity === 'block' ? '차단' : '경고'} · {LINT_LABELS[i.code] ?? i.code}{typeof i.detail === 'string' ? `: ${i.detail}` : ''}</li>)}

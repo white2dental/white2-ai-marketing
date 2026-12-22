@@ -28,6 +28,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-22 · Claude · 합성 PNG 적재 화면 연결(515f34b4, 1차) · review — #36 `studio_create_test`(의뢰서 체크)·`studio_is_test`(표식 true+열린 단계에서만 버튼)와 기존 `/api/studio-asset-ingest`를 Content Studio에 연결. 고정 fixture 1개만 전송, 의뢰별 진행 중 요청 1건, 서버 증거+`studio_get` 재조회가 맞을 때만 성공·미리보기. 함께 발견한 기존 결함 수정: 운영 CSP가 `fetch(blob:)`를 막아 비공개 이미지 포함 PNG/JPG 내보내기가 무표시 실패 → `<img>`+캔버스로 변환, 실패 표시(CSP 무변경). mock 시험·check·build 통과, DB·서버 변경 없음, 미배포. 남은 위험: #36 마이그레이션 운영 적용 전에는 시험 의뢰 생성·적재 불가, 실제 저장·RLS 미실증, SVG 내려받기는 비공개 이미지를 포함하지 못함(기존)
 ### 2026-12-21 · Claude · 시험 의뢰 표식·공백 제목 거부(b340d78b, 3차) · review — #35(ae4090f) 이식 + 제목 앞뒤 [[:space:]] 제거를 접두어 전후 적용. 1차 검수(88점) 반영: 정상 생성 본문에서 title 만 바꾼 8종의 22023·제목 오류 문구·생성 0건 + 같은 본문 정상 생성 대조. check·build·test-db 통과, 운영 미적용. 2차는 run_id 유실로 미제출, 3차는 구현·시험 변경 없이 같은 브랜치에서 재검증 후 제출. 위험: DB 적용 전 적재 502
 ### 2026-12-21 · Claude · #29 main 정합(a62dc999, 2차) · review — 최신 main(a752259, #27/#28 병합 후)에 #29 검수본(010444f, GPT 95·CI 통과)을 병합 커밋으로 재현. 구현 2개·시험 1개 전체 blob 이 010444f 와 동일(0b92357b512c·72af4e8eabfa·b885dca6ccda). 1차 검수(88점) 지적대로 #29 에서 딸려온 #24 충돌 해소 1줄을 제거해 HANDOFF 는 이 기록 한 단락만 추가. 새 구현 없음, check·build 통과, DB·운영 변경 없음. 실행기 브랜치 제약으로 #29 대신 PR #32 사용(#29 는 이력 보존). 남은 위험: 병합 직전 main 재변경 시 재확인 필요
 ### 2026-12-21 · Claude · PNG 내부 업로드 인증 진입점(276767d4, 2차) · review — `/api/studio-asset-ingest`가 #26 코어(무수정)+verifyAsset 연결, 비환자 근거는 서버 fixture 허용 목록(미승인 PNG 403·Storage 0회). check·build 통과, 미배포. 남은 위험: 실제 작업물 PNG 는 목록 추가 전 불가, 실제 라우팅·RLS 미입증
