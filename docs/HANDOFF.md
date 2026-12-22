@@ -190,3 +190,5 @@
 - 결과: React/Vite/TS 관리자 SPA, 인증 게이트, 종합 대시보드, 운영 설정(이력/복원), DB 스키마 22개 테이블 + RLS + RPC, Netlify 설정/함수, 문서
 - 검증: typecheck, lint, 단위 테스트 29개, 로컬 PostgreSQL 마이그레이션 + RLS 테스트, 빌드, 민감정보 검사, Playwright UI 점검(목업 응답)
 - 다음 작업(Phase 2 권장): 관리자 계정 관리 RPC/화면 → AI Collaboration Engine 작업 큐 UI + 서버 워커(예산 가드 포함) → Quality Control
+
+### 2026-12-22 · Claude · 내보내기 PNG/JPG 변환 CSP 호환(171fa756, 1차) · review — 운영 CSP(connect-src)가 막는 `fetch(blob:)` 를 `src/lib/studio/export.ts` 에서 제거하고 `<img>`→캔버스(img-src blob: 허용 경로)로 원본을 data: URL 로 변환. 로드 실패·빈 크기·캔버스 실패는 각각 한국어 오류로 중단. 호출 계약·다운로드·자산 승인 안전장치·CSP 무변경. 새 회귀 시험 `tests/studio-export-csp.test.ts`(브라우저 객체는 모의). #37 과 겹치는 파일은 HANDOFF 뿐이며 충돌을 피하려고 끝에 기록. check·build 통과, 로컬 Chromium 에 운영 CSP 를 걸어 이전 코드 차단·새 코드 PNG/JPG 생성 확인. 남은 위험: 실제 화면의 내보내기 실증은 통합 후 별도 검증, 운영 미배포
