@@ -10,6 +10,7 @@ const DEP = 'a'.repeat(24);
 const NEXT = 'c'.repeat(24);
 const S = `/sites/${SITE}`;
 const L = `${S}/deploys?production=true&latest-published=true`;
+const D = `/deploys/${DEP}`;
 const site = { id: SITE, published_deploy: { id: DEP } };
 const moved = { ...site, published_deploy: { id: NEXT } };
 const dep = { id: DEP, site_id: SITE, state: 'ready', locked: true };
@@ -17,7 +18,7 @@ type Route = unknown | ((n: number) => unknown);
 
 /** 경로별 모의 응답. Response 면 그대로, 함수면 호출 횟수(0부터)를 받는다. 없는 경로는 404 */
 function netlify(over: Record<string, Route> = {}) {
-  const routes: Record<string, Route> = { [S]: site, [L]: [dep], ...over };
+  const routes: Record<string, Route> = { [S]: site, [L]: [dep], [D]: dep, ...over };
   const calls: Array<{ method?: string; url: string; redirect?: string }> = [];
   const api: NetlifyRead = {
     token: 'mock',
@@ -36,21 +37,21 @@ function netlify(over: Record<string, Route> = {}) {
 const status = (code: number) => new Response('{}', { status: code });
 
 describe('Netlify 게시본 잠금', () => {
-  it('게시본과 같은 배포의 locked === true 만 인정, 정해진 GET 4회만 사용', async () => {
+  it('게시본과 같은 배포의 locked === true 만 인정, 정해진 GET 6회만 사용', async () => {
     const n = netlify();
     expect(await readDeployLock(n.api, SITE)).toEqual({ ok: true, value: { siteId: SITE, deployId: DEP } });
-    expect(n.calls).toEqual([S, L, S, L].map((p) => ({ method: 'GET', url: BASE + p, redirect: 'error' })));
+    expect(n.calls).toEqual([S, L, D, S, L, D].map((p) => ({ method: 'GET', url: BASE + p, redirect: 'error' })));
   });
 
   it.each<[string, Record<string, Route>, string]>([
-    ['잠금 해제', { [L]: [{ ...dep, locked: false }] }, 'NETLIFY_UNLOCKED'],
-    ['locked 없음', { [L]: [{ ...dep, locked: undefined }] }, 'NETLIFY_LOCK_UNKNOWN'],
-    ['locked 문자열', { [L]: [{ ...dep, locked: 'true' }] }, 'NETLIFY_LOCK_UNKNOWN'],
-    ['다른 배포', { [L]: [{ ...dep, id: NEXT }] }, 'NETLIFY_DEPLOY_MISMATCH'],
-    ['다른 사이트의 배포', { [L]: [{ ...dep, site_id: 'other' }] }, 'NETLIFY_DEPLOY_MISMATCH'],
-    ['site_id 없음', { [L]: [{ ...dep, site_id: undefined }] }, 'NETLIFY_DEPLOY_MISMATCH'],
-    ['목록 원소 null', { [L]: [null] }, 'NETLIFY_DEPLOY_MISMATCH'],
-    ['준비되지 않은 배포', { [L]: [{ ...dep, state: 'processing' }] }, 'NETLIFY_DEPLOY_NOT_READY'],
+    ['잠금 해제', { [L]: [{ ...dep, locked: false }] }, 'NETLIFY_DEPLOYS_UNLOCKED'],
+    ['locked 없음', { [L]: [{ ...dep, locked: undefined }] }, 'NETLIFY_DEPLOYS_LOCK_UNKNOWN'],
+    ['locked 문자열', { [L]: [{ ...dep, locked: 'true' }] }, 'NETLIFY_DEPLOYS_LOCK_UNKNOWN'],
+    ['다른 배포', { [L]: [{ ...dep, id: NEXT }] }, 'NETLIFY_DEPLOYS_MISMATCH'],
+    ['다른 사이트의 배포', { [L]: [{ ...dep, site_id: 'other' }] }, 'NETLIFY_DEPLOYS_MISMATCH'],
+    ['site_id 없음', { [L]: [{ ...dep, site_id: undefined }] }, 'NETLIFY_DEPLOYS_MISMATCH'],
+    ['목록 원소 null', { [L]: [null] }, 'NETLIFY_DEPLOYS_MISMATCH'],
+    ['준비되지 않은 배포', { [L]: [{ ...dep, state: 'processing' }] }, 'NETLIFY_DEPLOYS_NOT_READY'],
     ['빈 목록', { [L]: [] }, 'NETLIFY_DEPLOYS_AMBIGUOUS'],
     ['여러 건', { [L]: [dep, dep] }, 'NETLIFY_DEPLOYS_AMBIGUOUS'],
     ['목록 아님', { [L]: dep }, 'NETLIFY_DEPLOYS_AMBIGUOUS'],
@@ -61,11 +62,23 @@ describe('Netlify 게시본 잠금', () => {
     ['사이트 ID 불일치', { [S]: { ...site, id: 'other' } }, 'NETLIFY_SITE_MISMATCH'],
     ['게시본 없음', { [S]: { id: SITE } }, 'NETLIFY_PUBLISHED_UNKNOWN'],
     ['게시본 ID 형식 오류', { [S]: { ...site, published_deploy: { id: 1 } } }, 'NETLIFY_PUBLISHED_UNKNOWN'],
-    ['조회 중 게시본 변경', { [S]: (n: number) => (n ? moved : site) }, 'NETLIFY_DEPLOY_MISMATCH'],
-    ['조회 중 새 게시본도 잠김', { [S]: (n: number) => (n ? moved : site), [L]: (n: number) => [n ? { ...dep, id: NEXT } : dep] }, 'NETLIFY_PUBLISHED_CHANGED'],
-    ['같은 배포에서 잠금만 해제', { [L]: (n: number) => [{ ...dep, locked: n === 0 }] }, 'NETLIFY_UNLOCKED'],
+    ['조회 중 게시본 변경', { [S]: (n: number) => (n ? moved : site) }, 'NETLIFY_DEPLOYS_MISMATCH'],
+    ['조회 중 새 게시본도 잠김', { [S]: (n: number) => (n ? moved : site), [L]: (n: number) => [n ? { ...dep, id: NEXT } : dep], [`/deploys/${NEXT}`]: { ...dep, id: NEXT } }, 'NETLIFY_PUBLISHED_CHANGED'],
+    ['같은 배포에서 잠금만 해제', { [L]: (n: number) => [{ ...dep, locked: n === 0 }] }, 'NETLIFY_DEPLOYS_UNLOCKED'],
     ['사이트 재조회 실패', { [S]: (n: number) => (n ? status(503) : site) }, 'NETLIFY_SITE_HTTP_503'],
     ['잠금 재조회 실패', { [L]: (n: number) => (n ? status(500) : [dep]) }, 'NETLIFY_DEPLOYS_HTTP_500'],
+    // 개별 배포(getDeploy): 목록은 정상이어도 어긋나면 거부
+    ['개별: 없음', { [D]: status(404) }, 'NETLIFY_DEPLOY_HTTP_404'],
+    ['개별: JSON 아님', { [D]: new Response('<html>') }, 'NETLIFY_DEPLOY_UNREADABLE'],
+    ['개별: 빈 객체', { [D]: {} }, 'NETLIFY_DEPLOY_MISMATCH'],
+    ['개별: 배열', { [D]: [dep] }, 'NETLIFY_DEPLOY_MISMATCH'],
+    ['개별: 다른 배포', { [D]: { ...dep, id: NEXT } }, 'NETLIFY_DEPLOY_MISMATCH'],
+    ['개별: 다른 사이트', { [D]: { ...dep, site_id: 'other' } }, 'NETLIFY_DEPLOY_MISMATCH'],
+    ['개별: 준비되지 않음', { [D]: { ...dep, state: 'processing' } }, 'NETLIFY_DEPLOY_NOT_READY'],
+    ['개별: 목록과 달리 잠금 해제', { [D]: { ...dep, locked: false } }, 'NETLIFY_DEPLOY_UNLOCKED'],
+    ['개별: locked 없음', { [D]: { ...dep, locked: undefined } }, 'NETLIFY_DEPLOY_LOCK_UNKNOWN'],
+    ['개별: 재조회에서 잠금 해제', { [D]: (n: number) => ({ ...dep, locked: n === 0 }) }, 'NETLIFY_DEPLOY_UNLOCKED'],
+    ['개별: 재조회 실패', { [D]: (n: number) => (n ? status(500) : dep) }, 'NETLIFY_DEPLOY_HTTP_500'],
   ])('%s → 거부', async (_n, over, reason) => {
     expect(await readDeployLock(netlify(over).api, SITE)).toEqual({ ok: false, reason });
   });
