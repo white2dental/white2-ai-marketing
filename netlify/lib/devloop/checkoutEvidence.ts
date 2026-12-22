@@ -1,10 +1,12 @@
 /**
- * 지정한 run/attempt 의 verify job 이 어느 merge 커밋·워크플로로 돌았는지 확인하는 GET 전용 helper(미연결, 단독 승인 불가).
- * 1. 러너가 쓴 job 이름 다음이 checkout 이다. run 단계는 `with:` 로 시작할 수 없어 흉내 낼 수 없고, ref·env 가 없으면 GITHUB_SHA 를 받는다.
- * 2. pull_request 는 그 merge 커밋의 워크플로로 실행된다. 부모가 [base, head], blob 이 양쪽과 같아야 한다.
- * 3. 트리거가 main 전용이라 SHA 만 같은 다른 base ref 에서는 실행될 수 없다.
- * 근거: docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+ * 지정한 run/attempt 가 승인된 merge 커밋·워크플로와 어긋나는지 보는 GET 전용 helper(미연결). ok: true 는 없다.
+ * GitHub 문서(events-that-trigger-workflows, re-run-workflows-and-jobs): pull_request 의 GITHUB_SHA 는 PR merge 브랜치의
+ * 마지막 merge 커밋이고, 재실행도 최초 이벤트의 SHA·ref 를 쓴다. 그러나 여기서 읽는 run·job 응답에는 그 값이 없고(head_sha 는 PR head),
+ * 로그 구간이 checkout 단계의 출력이라는 판단은 실행된 워크플로를 이미 안다고 가정한다(순환).
+ * 그래서 로그 대조는 불일치를 거부하는 데만 쓰고, 모두 맞아도 EXECUTION_UNPROVEN 으로 거부한다.
  */
+import { isDeepStrictEqual } from 'node:util';
+import { parse } from 'yaml';
 import type { FetchLike } from '../worker/providers.ts';
 import { CI_VERIFY_JOB, CI_WORKFLOW_PATH } from './review.ts';
 
@@ -13,7 +15,7 @@ const SHA = /^[0-9a-f]{40}$/;
 
 export interface CheckoutTarget { repo: string; pr: number; runId: number; attempt: number; baseSha: string; headSha: string }
 type Run = Record<'id' | 'run_id' | 'run_attempt', number> & Record<'name' | 'status' | 'conclusion' | 'head_sha' | 'event' | 'path', string>
-  & { pull_requests: Array<{ number: number; base: { ref: string } }>; steps: Array<{ name: string; conclusion: string }> };
+  & { pull_requests: Array<{ number: number; base: { ref: string } }>; steps: Array<{ number: number; name: string; conclusion: string }> };
 
 /** 남은 바이트만 복사하고 상한에서 바로 멈춘다. 취소 응답은 기다리지 않는다 */
 async function readBounded(body: ReadableStream<Uint8Array>, limit: number, stop: Promise<never>) {
@@ -35,8 +37,8 @@ async function readBounded(body: ReadableStream<Uint8Array>, limit: number, stop
   }
 }
 
-/** checkout 구간이 다음 단계 시작까지 온전할 때만 실제 checkout 한 merge SHA */
-export function checkoutMergeSha(log: string, repo: string, pr: number): string | null {
+/** checkout 구간이 다음 단계 시작까지 온전할 때만 로그에 적힌 merge SHA(출처 증명은 아님) */
+function checkoutMergeSha(log: string, repo: string, pr: number): string | null {
   const text = log.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z /gm, '');
   // 러너가 쓴 첫 줄 기준. env: 나 받는 커밋을 바꾸는 입력이 있으면 거부
   const [, inputs, body, next] = /^.*\n##\[group\]Run actions\/checkout@v4\nwith:\n((?: {2}(?!ref:|github-server-url:)[a-z-]+: .*\n)+)##\[endgroup\]\n([^]*?\n)##\[group\]Run (.*)\n/
@@ -49,9 +51,12 @@ export function checkoutMergeSha(log: string, repo: string, pr: number): string 
     .exec(body)?.[1] ?? null;
 }
 
-/** 트리거가 정확히 main 전용 pull_request 하나인지(다른 표기는 거부) */
-const isMainOnlyPullRequest = (yaml: string) => /^on:\n {2}pull_request:\n {4}branches: \[main\]\n(?=[a-z])/m.test(yaml)
-  && yaml.match(/^["']?(on|true)["']?\s*:/gm)?.length === 1;
+/** YAML 전체를 해석해 main 전용 pull_request 와 ref 없는 첫 checkout 만 허용. 해석 오류·중복 키는 예외 */
+function isApprovedContract(text: string): boolean {
+  const doc = parse(text) as { on?: unknown; true?: unknown; jobs?: Record<string, { steps?: unknown[] }> } | null;
+  return isDeepStrictEqual(doc?.on, { pull_request: { branches: ['main'] } }) && doc?.true === undefined
+    && isDeepStrictEqual(doc?.jobs?.[CI_VERIFY_JOB]?.steps?.[0], { uses: 'actions/checkout@v4', with: { 'persist-credentials': false } });
+}
 
 export async function verifyCheckoutEvidence(token: string, target: CheckoutTarget, fetchFn: FetchLike = fetch, timeoutMs = 15_000) {
   const t = { ...target };
@@ -84,19 +89,21 @@ export async function verifyCheckoutEvidence(token: string, target: CheckoutTarg
     const list = await json<{ total_count: number; jobs: Run[] }>(`${attempt}/jobs?per_page=100`);
     const [job, otherJob] = list.jobs.filter((j) => j.name === CI_VERIFY_JOB);
     if (list.total_count !== list.jobs.length || !job || otherJob || !Number.isSafeInteger(job.id) || job.run_id !== t.runId || !passed(job)
-        || job.steps[1]?.name !== 'Run actions/checkout@v4' || job.steps[1].conclusion !== 'success') return deny('JOB_MISMATCH');
+        || job.steps[1]?.number !== 2 || job.steps[1].name !== 'Run actions/checkout@v4' || job.steps[1].conclusion !== 'success') return deny('JOB_MISMATCH');
 
     // 로그는 저장소 밖 임시 주소로 이동한다. fetch 는 다른 출처로 이동할 때 authorization 을 뗀다
     const mergeSha = checkoutMergeSha(await get(`actions/jobs/${job.id}/logs`, LOG_LIMIT, 'follow'), t.repo, t.pr);
-    if (!mergeSha) return deny('CHECKOUT_UNPROVEN');
+    if (!mergeSha) return deny('CHECKOUT_LOG_INVALID');
 
     const commit = await json<{ sha: string; parents: Array<{ sha: string }> }>(`git/commits/${mergeSha}`);
     if (commit.sha !== mergeSha || commit.parents.map((p) => p.sha).join() !== `${t.baseSha},${t.headSha}`) return deny('MERGE_MISMATCH');
 
     const [ran, base, head] = await Promise.all([mergeSha, t.baseSha, t.headSha].map(workflowAt));
     if (ran.type !== 'file' || !SHA.test(ran.sha) || ran.sha !== base.sha || ran.sha !== head.sha
-        || !isMainOnlyPullRequest(Buffer.from(ran.content, 'base64').toString())) return deny('WORKFLOW_UNPROVEN');
-    return { ok: true as const, evidence: { ...t, jobId: job.id, mergeSha, workflowBlob: ran.sha }, approval: 'not_evaluated' as const };
+        || !isApprovedContract(Buffer.from(ran.content, 'base64').toString())) return deny('WORKFLOW_MISMATCH');
+    // 세 파일이 같아도 이 attempt 가 그 파일로 실행됐다는 증거는 아니다
+    return { ...deny('EXECUTION_UNPROVEN'), missing: ['executed_workflow_sha', 'checkout_step_origin'] as const,
+      observed: { ...t, jobId: job.id, loggedMergeSha: mergeSha, workflowBlob: ran.sha } };
   } catch {
     return deny('UNREADABLE');
   }
