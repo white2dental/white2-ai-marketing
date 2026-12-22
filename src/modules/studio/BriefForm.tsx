@@ -26,6 +26,7 @@ export function BriefForm({ onCreated }: { onCreated: (contentId: string) => voi
   const [tone, setTone] = useState('');
   const [prohibit, setProhibit] = useState('');
   const [delivery, setDelivery] = useState<DeliveryFormat[]>(['png', 'svg']);
+  const [isTest, setIsTest] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<DataError | null>(null);
 
@@ -60,7 +61,7 @@ export function BriefForm({ onCreated }: { onCreated: (contentId: string) => voi
         tone,
         prohibitions: lines(prohibit),
         delivery_formats: delivery,
-      });
+      }, isTest);
       onCreated(r.content_id);
     } catch (err) {
       setError(err instanceof DataError ? err : toDataError(err));
@@ -143,6 +144,7 @@ export function BriefForm({ onCreated }: { onCreated: (contentId: string) => voi
             </div>
           </div>
         </div>
+        <label className="check"><input type="checkbox" checked={isTest} onChange={(e) => setIsTest(e.target.checked)} /> 공식 시험 의뢰(합성 자료 전용, 등록 후 변경 불가)</label>
         <div className="row-gap">
           <button className="btn btn-primary" disabled={busy || delivery.length === 0}>{busy ? '등록 중…' : '의뢰 등록'}</button>
         </div>
