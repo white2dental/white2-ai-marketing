@@ -68,6 +68,16 @@
 - 검증: 로컬 npm ci/check/build 통과, 같은 격리 절차로 DB 6종 통과. 실제 GitHub Actions 결과는 PR 의 verify job 으로 확인(제출 요약에 run/job ID 기록)
 - 남은 위험: CI 워크플로 변경이므로 GPT 독립 소스 검수·관리자 승인 전 main 반영 금지
 
+### 2026-12-14 · Claude(devloop 실행기) · [TEST] 개발 협업 자동화 최초 모의 리허설(56bc53d3) · 2차 시도(재작업) · review (모의 재검수 대기)
+- 작업 ID `56bc53d3-…`, attempt 2. 1차 모의 불합격(40점, `716a195`, 결함 지적 없는 테스트 규칙 불합격) 후 새 세션이 원격 기존 브랜치를 이어받고 기존 draft PR #1 유지. `docs/devloop/REHEARSAL.md` 4절에 1차 판정·의견, 2차 실행 결과, 재검수 확인 문구 추가. 실행 코드·마이그레이션 변경 없음
+- 검증: npm ci·check·build 통과, DB not_needed. 스냅샷 잘림·생략 없음, 이전 검수 의견 1건 반영
+- 남은 위험: 테스트 결과는 자기보고(ci_required=false), 모의 검수라 실제 AI 검수 아님
+
+### 2026-12-14 · Claude(devloop 실행기) · [TEST] 개발 협업 자동화 최초 모의 리허설(56bc53d3) · 1차 시도 · review (모의 검수 대기)
+- 작업 ID `56bc53d3-…`, attempt 1, 브랜치 `claude/devloop-56bc53d3`(origin/main `773e832` 에서 생성). `docs/devloop/REHEARSAL.md` 추가(검증 목적·범위·1차 결과, 재검수 확인 절 자리). 실행 코드·마이그레이션 변경 없음
+- 검증: npm ci·check·build 통과, DB not_needed. 스냅샷 잘림·생략 없음, 이전 검수 의견 없음
+- 남은 위험: 테스트 결과는 자기보고(ci_required=false), 모의 검수라 실제 AI 검수 아님. 재검수 경로는 다음 세션에서 확인
+
 ### 2026-12-14 · Claude · [개발 협업 자동화] GPT 3차 검수(89점) 반영 — 4번째 시도 · review (GPT 재검수 대기)
 - 차단 결함: 점유 후 모든 브리지 동작에 작업 in_progress·실행기 잠금 보유·임대 유효·현재 시도=실행·현재 모드 fence(`RUN_LEASE_INVALID`), 점유 전은 assigned·잠금 없음·모드 일치
 - dev loop 보류 시 진행 중 실행 취소·진행 중 발사 취소·잠금 해제·재개 상태 assigned(점유 후 민감 차단 포함) → 재개 후 새 발사 가능, 이전 run·dispatch 재사용 불가
