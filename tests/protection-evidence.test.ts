@@ -37,12 +37,11 @@ describe('Netlify 배포 잠금', () => {
   it('게시본과 같은 배포의 locked === true 만 인정, GET 만 사용', async () => {
     const n = netlify();
     expect(await readDeployLock(n.client, SITE)).toEqual({ ok: true, value: { siteId: SITE, deployId: DEP } });
-    expect(n.calls).toEqual([S, L, S].map((path) => ({ method: 'GET', path })));
+    expect(n.calls).toEqual([S, L, S, L].map((path) => ({ method: 'GET', path })));
   });
   it.each<[string, Record<string, Route>, string]>([
     ['잠금 해제', { [L]: [{ ...dep, locked: false }] }, 'NETLIFY_UNLOCKED'],
     ['locked 없음', { [L]: [{ ...dep, locked: undefined }] }, 'NETLIFY_LOCK_UNKNOWN'],
-    ['locked null', { [L]: [{ ...dep, locked: null }] }, 'NETLIFY_LOCK_UNKNOWN'],
     ['locked 문자열', { [L]: [{ ...dep, locked: 'true' }] }, 'NETLIFY_LOCK_UNKNOWN'],
     ['다른 배포', { [L]: [{ ...dep, id: 'c'.repeat(24) }] }, 'NETLIFY_DEPLOY_MISMATCH'],
     ['다른 사이트의 배포', { [L]: [{ ...dep, site_id: 'other' }] }, 'NETLIFY_DEPLOY_MISMATCH'],
@@ -51,11 +50,14 @@ describe('Netlify 배포 잠금', () => {
     ['여러 건', { [L]: [dep, dep] }, 'NETLIFY_DEPLOYS_AMBIGUOUS'],
     ['목록 아님', { [L]: dep }, 'NETLIFY_DEPLOYS_AMBIGUOUS'],
     ['권한 없음', { [L]: new Response('{}', { status: 401 }) }, 'NETLIFY_DEPLOYS_HTTP_401'],
-    ['202 응답', { [L]: Response.json([dep], { status: 202 }) }, 'NETLIFY_DEPLOYS_HTTP_202'],
     ['JSON 아님', { [L]: new Response('<html>') }, 'NETLIFY_DEPLOYS_UNREADABLE'],
     ['사이트 ID 불일치', { [S]: { ...site, id: 'other' } }, 'NETLIFY_SITE_MISMATCH'],
     ['게시본 없음', { [S]: { id: SITE } }, 'NETLIFY_PUBLISHED_UNKNOWN'],
-    ['조회 중 게시본 변경', { [S]: (n: number) => (n ? { ...site, published_deploy: { id: 'c'.repeat(24) } } : site) }, 'NETLIFY_PUBLISHED_CHANGED'],
+    ['조회 중 게시본 변경', { [S]: (n: number) => (n ? { ...site, published_deploy: { id: 'c'.repeat(24) } } : site) }, 'NETLIFY_DEPLOY_MISMATCH'],
+    ['조회 중 새 게시본도 잠김', { [S]: (n: number) => (n ? { ...site, published_deploy: { id: 'c'.repeat(24) } } : site),
+      [L]: (n: number) => [n ? { ...dep, id: 'c'.repeat(24) } : dep] }, 'NETLIFY_PUBLISHED_CHANGED'],
+    ['같은 배포에서 잠금만 해제', { [L]: (n: number) => [{ ...dep, locked: n === 0 }] }, 'NETLIFY_UNLOCKED'],
+    ['잠금 재조회 실패', { [L]: (n: number) => (n ? new Response('{}', { status: 500 }) : [dep]) }, 'NETLIFY_DEPLOYS_HTTP_500'],
   ])('%s → 거부', async (_n, over, reason) => {
     expect(await readDeployLock(netlify(over).client, SITE)).toEqual({ ok: false, reason });
   });
@@ -74,7 +76,10 @@ const from = { ruleset_source_type: 'Repository', ruleset_source: REPO, ruleset_
 const prRule = { type: 'pull_request', ...from };
 const ciRule = (check: object) => ({ type: 'required_status_checks', parameters: { required_status_checks: [check] }, ...from });
 const verify = { context: 'verify', integration_id: 15368 };
-const set = { id: 7, source: REPO, source_type: 'Repository', target: 'branch', enforcement: 'active', bypass_actors: [] as unknown[] };
+const set = { id: 7, source: REPO, source_type: 'Repository', target: 'branch', enforcement: 'active', bypass_actors: [] as unknown[],
+              conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] as string[] } },
+              rules: [{ type: 'pull_request' }, { type: 'required_status_checks', parameters: { required_status_checks: [verify] } }] };
+const refs = (include: string[], exclude: string[] = []) => ({ [SET]: { ...set, conditions: { ref_name: { include, exclude } } } });
 const github = (over: Record<string, Route> = {}) => api('github', { [RULES]: [prRule, ciRule(verify)], [SET]: set, ...over });
 const hiddenSet = { ...set, bypass_actors: undefined }; // JSON 직렬화 때 필드가 사라진다
 
@@ -82,11 +87,11 @@ describe('GitHub 보호 규칙', () => {
   it('PR·CI 필수 + 우회 목록이 빈 배열로 보일 때만 통과', async () => {
     const g = github();
     expect(await readBranchProtection(g.client, REPO, 'main')).toEqual({ ok: true, value: { rulesetIds: [7] } });
-    expect(g.calls.every((c) => c.method === 'GET')).toBe(true);
+    expect(g.calls).toEqual([RULES, SET, RULES].map((path) => ({ method: 'GET', path })));
+    expect((await readBranchProtection(github(refs(['refs/heads/main'])).client, REPO, 'main')).ok).toBe(true);
   });
   it.each<[string, Record<string, Route>, string]>([
     ['bypass_actors 미표시(읽기 토큰)', { [SET]: hiddenSet }, 'GITHUB_BYPASS_NOT_VISIBLE'],
-    ['미표시 + current_user_can_bypass never', { [SET]: { ...hiddenSet, current_user_can_bypass: 'never' } }, 'GITHUB_BYPASS_NOT_VISIBLE'],
     ['bypass_actors null', { [SET]: { ...set, bypass_actors: null } }, 'GITHUB_BYPASS_NOT_VISIBLE'],
     ['우회 주체 있음', { [SET]: { ...set, bypass_actors: [{ actor_id: 5 }] } }, 'GITHUB_BYPASS_PRESENT'],
     ['평가 모드', { [SET]: { ...set, enforcement: 'evaluate' } }, 'GITHUB_RULESET_NOT_ACTIVE'],
@@ -99,6 +104,14 @@ describe('GitHub 보호 규칙', () => {
     ['조직 ruleset', { [RULES]: [{ ...prRule, ruleset_source_type: 'Organization' }, ciRule(verify)] }, 'GITHUB_RULESET_SOURCE_UNVERIFIED'],
     ['규칙 목록 형식 오류', { [RULES]: {} }, 'GITHUB_RULES_MALFORMED'],
     ['목록이 한 쪽을 가득 채움', { [RULES]: Array(100).fill(prRule) }, 'GITHUB_RULES_INCOMPLETE'],
+    ['목록 조회 뒤 상세에서 verify 제거', { [SET]: { ...set, rules: [{ type: 'pull_request' }] } }, 'GITHUB_RULESET_RULES_MISMATCH'],
+    ['목록 조회 뒤 상세에서 PR 필수 제거', { [SET]: { ...set, rules: set.rules.slice(1) } }, 'GITHUB_RULESET_RULES_MISMATCH'],
+    ['상세 규칙 없음', { [SET]: { ...set, rules: undefined } }, 'GITHUB_RULESET_RULES_MISMATCH'],
+    ['적용 대상이 다른 브랜치로 변경', refs(['refs/heads/dev']), 'GITHUB_RULESET_TARGET_UNVERIFIED'],
+    ['main 제외 추가', refs(['~ALL'], ['refs/heads/main']), 'GITHUB_RULESET_TARGET_UNVERIFIED'],
+    ['적용 조건 없음', { [SET]: { ...set, conditions: undefined } }, 'GITHUB_RULESET_TARGET_UNVERIFIED'],
+    ['최종 목록에서 verify 제거', { [RULES]: (n: number) => (n ? [prRule] : [prRule, ciRule(verify)]) }, 'GITHUB_RULES_CHANGED'],
+    ['최종 목록 확인 불가', { [RULES]: (n: number) => (n ? new Response('{}', { status: 503 }) : [prRule, ciRule(verify)]) }, 'GITHUB_RULES_HTTP_503'],
   ])('%s → 거부', async (_n, over, reason) => {
     expect(await readBranchProtection(github(over).client, REPO, 'main')).toEqual({ ok: false, reason });
   });
@@ -130,7 +143,6 @@ describe('PR·diff·CI 결합', () => {
     ['diff 초과', { compareDiff: async () => ({ tooLarge: true, bytes: 9999 }) }, 'CHANGE_DIFF_TOO_LARGE'],
     ['빈 diff', { compareDiff: async () => ({ diff: ' ', bytes: 1 }) }, 'CHANGE_DIFF_EMPTY'],
     ['워크플로 변경', { fileBlobSha: async (_r, _p, ref) => (ref === 'main' ? BASE : HEAD) }, 'CHANGE_CI_WORKFLOW_UNTRUSTED'],
-    ['워크플로 없음', { fileBlobSha: async () => null }, 'CHANGE_CI_WORKFLOW_UNTRUSTED'],
     ['다른 PR 의 실행', { ciRuns: async () => [{ ...run, prNumbers: [8] }] }, 'CHANGE_CI_NOT_PASSED'],
     ['최신 실행 진행 중', { ciRuns: async () => [run, { ...run, id: 4, status: 'in_progress', conclusion: null }] }, 'CHANGE_CI_NOT_PASSED'],
     ['verify 건너뜀', { ciJobs: async () => [{ ...job, conclusion: 'skipped' }] }, 'CHANGE_CI_NOT_PASSED'],

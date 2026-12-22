@@ -1,10 +1,12 @@
 /**
  * 보호 규칙·배포 잠금·PR 증거 조회 코어 (읽기 전용, 미연결 — 어떤 함수·예약 작업에서도 부르지 않는다)
  *   - GET 만 보낸다. 잠금·해제·배포·병합·승인 기능이 없다. 토큰은 호출자가 주입하며 여기서 환경변수를 읽지 않는다.
+ *   - 여러 조회는 원자적이지 않다. ok 는 조회 시점의 관측 증거일 뿐 이후 상태를 보장하지 않는다.
  *   - 응답이 없거나 형식이 불명확하면 모두 거부한다(fail-closed). 결과에는 사유 코드만 담고 원문·토큰은 담지 않는다.
  * 근거: Netlify OpenAPI(listSiteDeploys·getSite·lockDeploy), GitHub REST(rules/branches, rulesets — bypass_actors 는 쓰기 권한자에게만 반환)
  */
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { FetchLike } from '../worker/providers.ts';
 import type { CompareInfo, GitHubReader } from './github.ts';
 import { CI_VERIFY_JOB, CI_WORKFLOW_NAME, CI_WORKFLOW_PATH } from './review.ts';
@@ -45,7 +47,7 @@ export class ReadOnlyJson {
   }
 }
 
-/** 지금 게시된 배포가 잠겨 있는가: 사이트의 published_deploy.id 와 목록의 배포가 같고 locked === true, 조회 전후로 게시본이 그대로일 때만 */
+/** 지금 게시된 배포가 잠겨 있는가: 사이트의 published_deploy.id 와 목록의 배포가 같고 locked === true, 재조회에서도 게시본·잠금이 그대로일 때만 */
 export async function readDeployLock(api: ReadOnlyJson, siteId: string): Promise<Evidence<{ siteId: string; deployId: string }>> {
   if (!ID.test(siteId)) return deny('NETLIFY_INVALID_SITE');
   const published = async (): Promise<Evidence<string>> => {
@@ -56,34 +58,52 @@ export async function readDeployLock(api: ReadOnlyJson, siteId: string): Promise
     const id = obj(site.published_deploy)?.id;
     return typeof id === 'string' && ID.test(id) ? { ok: true, value: id } : deny('NETLIFY_PUBLISHED_UNKNOWN');
   };
-  const before = await published();
+  const locked = async (): Promise<Evidence<string>> => {
+    const pub = await published();
+    if (!pub.ok) return pub;
+    const list = await api.get(`/sites/${siteId}/deploys?production=true&latest-published=true`);
+    if (!list.ok) return deny(`NETLIFY_DEPLOYS_${list.reason}`);
+    if (!Array.isArray(list.value) || list.value.length !== 1) return deny('NETLIFY_DEPLOYS_AMBIGUOUS');
+    const d = obj(list.value[0]);
+    if (!d || d.id !== pub.value || d.site_id !== siteId) return deny('NETLIFY_DEPLOY_MISMATCH');
+    if (d.state !== 'ready') return deny('NETLIFY_DEPLOY_NOT_READY');
+    if (d.locked !== true) return deny(d.locked === false ? 'NETLIFY_UNLOCKED' : 'NETLIFY_LOCK_UNKNOWN');
+    return pub;
+  };
+  const before = await locked();
   if (!before.ok) return before;
-  const list = await api.get(`/sites/${siteId}/deploys?production=true&latest-published=true`);
-  if (!list.ok) return deny(`NETLIFY_DEPLOYS_${list.reason}`);
-  if (!Array.isArray(list.value) || list.value.length !== 1) return deny('NETLIFY_DEPLOYS_AMBIGUOUS');
-  const d = obj(list.value[0]);
-  if (!d || d.id !== before.value || d.site_id !== siteId) return deny('NETLIFY_DEPLOY_MISMATCH');
-  if (d.state !== 'ready') return deny('NETLIFY_DEPLOY_NOT_READY');
-  if (d.locked !== true) return deny(d.locked === false ? 'NETLIFY_UNLOCKED' : 'NETLIFY_LOCK_UNKNOWN');
-  const after = await published();
+  // 게시 ID 가 그대로여도 잠금만 풀릴 수 있으므로 잠금까지 다시 읽는다
+  const after = await locked();
   if (!after.ok) return after;
   if (after.value !== before.value) return deny('NETLIFY_PUBLISHED_CHANGED');
   return { ok: true, value: { siteId, deployId: before.value } };
 }
 
+const isPrRule = (x: Obj | null) => x?.type === 'pull_request';
+const isCiRule = (x: Obj | null) => {
+  const checks = x?.type === 'required_status_checks' ? obj(x.parameters)?.required_status_checks : null;
+  return Array.isArray(checks) && checks.some((c) => obj(c)?.context === CI_VERIFY_JOB && obj(c)?.integration_id === GITHUB_ACTIONS_APP_ID);
+};
+/** ruleset 상세의 적용 조건이 기준 브랜치를 포함하는가. 제외 목록·패턴은 해석하지 않고 거부한다 */
+const targets = (conditions: unknown, branch: string) => {
+  const ref = obj(obj(conditions)?.ref_name);
+  return Array.isArray(ref?.include) && Array.isArray(ref.exclude) && ref.exclude.length === 0
+    && ref.include.some((v) => v === `refs/heads/${branch}` || v === '~DEFAULT_BRANCH' || v === '~ALL');
+};
+
 /** 기준 브랜치에 PR 필수 + CI 필수 규칙이 실제 적용되고, 그 규칙을 담은 ruleset 에 우회 주체가 없음이 보이는가 */
 export async function readBranchProtection(api: ReadOnlyJson, repo: string, branch: string): Promise<Evidence<{ rulesetIds: number[] }>> {
   if (!REPO.test(repo) || repo.includes('..') || !BRANCH.test(branch) || branch.includes('..')) return deny('GITHUB_INVALID_REF');
-  const r = await api.get(`/repos/${repo}/rules/branches/${branch}?per_page=${PAGE}`);
-  if (!r.ok) return deny(`GITHUB_RULES_${r.reason}`);
-  if (!Array.isArray(r.value)) return deny('GITHUB_RULES_MALFORMED');
-  if (r.value.length >= PAGE) return deny('GITHUB_RULES_INCOMPLETE');
-  const rules = r.value.map(obj);
-  const pr = rules.filter((x) => x?.type === 'pull_request');
-  const ci = rules.filter((x) => {
-    const checks = x?.type === 'required_status_checks' ? obj(x.parameters)?.required_status_checks : null;
-    return Array.isArray(checks) && checks.some((c) => obj(c)?.context === CI_VERIFY_JOB && obj(c)?.integration_id === GITHUB_ACTIONS_APP_ID);
-  });
+  const applied = async (): Promise<Evidence<Array<Obj | null>>> => {
+    const r = await api.get(`/repos/${repo}/rules/branches/${branch}?per_page=${PAGE}`);
+    if (!r.ok) return deny(`GITHUB_RULES_${r.reason}`);
+    if (!Array.isArray(r.value)) return deny('GITHUB_RULES_MALFORMED');
+    return r.value.length >= PAGE ? deny('GITHUB_RULES_INCOMPLETE') : { ok: true, value: r.value.map(obj) };
+  };
+  const rules = await applied();
+  if (!rules.ok) return rules;
+  const pr = rules.value.filter(isPrRule);
+  const ci = rules.value.filter(isCiRule);
   if (!pr.length) return deny('GITHUB_PR_NOT_REQUIRED');
   if (!ci.length) return deny('GITHUB_CI_NOT_REQUIRED');
 
@@ -104,7 +124,16 @@ export async function readBranchProtection(api: ReadOnlyJson, repo: string, bran
     // 필드 없음 = 쓰기 권한이 없어 숨겨짐. 빈 배열로 해석하지 않는다
     if (!Array.isArray(set.bypass_actors)) return deny('GITHUB_BYPASS_NOT_VISIBLE');
     if (set.bypass_actors.length > 0) return deny('GITHUB_BYPASS_PRESENT');
+    // 목록을 읽은 뒤 규칙·적용 조건이 바뀌었을 수 있으므로 상세에도 같은 필수 규칙이 있어야 한다
+    if (!targets(set.conditions, branch)) return deny('GITHUB_RULESET_TARGET_UNVERIFIED');
+    const own = Array.isArray(set.rules) ? set.rules.map(obj) : [];
+    if ((pr.some((x) => x?.ruleset_id === id) && !own.some(isPrRule)) || (ci.some((x) => x?.ruleset_id === id) && !own.some(isCiRule))) {
+      return deny('GITHUB_RULESET_RULES_MISMATCH');
+    }
   }
+  const again = await applied();
+  if (!again.ok) return again;
+  if (!isDeepStrictEqual(again.value, rules.value)) return deny('GITHUB_RULES_CHANGED');
   return { ok: true, value: { rulesetIds: [...ids] } };
 }
 
@@ -151,7 +180,7 @@ export async function readChange(gh: GitHubReader, t: ChangeTarget): Promise<Evi
 export interface EvidenceReport {
   /** 승인 주체의 자격. 이 코어에는 인증된 주체·검수자 신원을 확인할 수단이 없어 항상 불가(호출자의 주장도 받지 않는다) */
   approval: { possible: false; reasons: string[] };
-  /** 병합해도 되는 외부 조건이 모두 입증됐는가. 승인 가능성을 뜻하지 않으며 병합을 실행하지도 않는다 */
+  /** 병합에 필요한 외부 조건이 조회 시점에 모두 관측됐는가. 승인 가능성을 뜻하지 않으며 병합을 실행하지도 않는다 */
   merge: { evidenceComplete: boolean; reasons: string[] };
   protection: Evidence<{ rulesetIds: number[] }>;
   deployLock: Evidence<{ siteId: string; deployId: string }>;
