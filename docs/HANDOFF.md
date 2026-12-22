@@ -29,6 +29,7 @@
 
 ## 작업 기록
 ### 2026-12-22 · Claude · GPT 승인 의사 위임 1단계(00498be7, 1차) · review — DB만, 기본 OFF·운영 미적용. check·build·test-db 통과. 위험: UI·수신 API 2단계, 승인 정체 미해소
+### 2026-12-22 · Claude · 시험 의뢰 생성 폼(462be443, 1차, #39 분할 1) · review — 5f24e86 에서 의뢰 폼 체크박스·`createStudio` RPC 선택·실제 폼 기본/체크/해제 회귀만 이식. 적재·미리보기 화면과 회귀는 5f24e86(#39)에 보존, 후속 분할. check·build 통과, DB 변경 없음. 위험: #36 DB 운영 적용 전에는 시험 의뢰 등록이 오류로 끝남(일반 의뢰 무관)
 ### 2026-12-21 · Claude · 시험 의뢰 표식·공백 제목 거부(b340d78b, 3차) · review — #35(ae4090f) 이식 + 제목 앞뒤 [[:space:]] 제거를 접두어 전후 적용. 1차 검수(88점) 반영: 정상 생성 본문에서 title 만 바꾼 8종의 22023·제목 오류 문구·생성 0건 + 같은 본문 정상 생성 대조. check·build·test-db 통과, 운영 미적용. 2차는 run_id 유실로 미제출, 3차는 구현·시험 변경 없이 같은 브랜치에서 재검증 후 제출. 위험: DB 적용 전 적재 502
 ### 2026-12-21 · Claude · #29 main 정합(a62dc999, 2차) · review — 최신 main(a752259, #27/#28 병합 후)에 #29 검수본(010444f, GPT 95·CI 통과)을 병합 커밋으로 재현. 구현 2개·시험 1개 전체 blob 이 010444f 와 동일(0b92357b512c·72af4e8eabfa·b885dca6ccda). 1차 검수(88점) 지적대로 #29 에서 딸려온 #24 충돌 해소 1줄을 제거해 HANDOFF 는 이 기록 한 단락만 추가. 새 구현 없음, check·build 통과, DB·운영 변경 없음. 실행기 브랜치 제약으로 #29 대신 PR #32 사용(#29 는 이력 보존). 남은 위험: 병합 직전 main 재변경 시 재확인 필요
 ### 2026-12-21 · Claude · PNG 내부 업로드 인증 진입점(276767d4, 2차) · review — `/api/studio-asset-ingest`가 #26 코어(무수정)+verifyAsset 연결, 비환자 근거는 서버 fixture 허용 목록(미승인 PNG 403·Storage 0회). check·build 통과, 미배포. 남은 위험: 실제 작업물 PNG 는 목록 추가 전 불가, 실제 라우팅·RLS 미입증
@@ -191,3 +192,5 @@
 - 결과: React/Vite/TS 관리자 SPA, 인증 게이트, 종합 대시보드, 운영 설정(이력/복원), DB 스키마 22개 테이블 + RLS + RPC, Netlify 설정/함수, 문서
 - 검증: typecheck, lint, 단위 테스트 29개, 로컬 PostgreSQL 마이그레이션 + RLS 테스트, 빌드, 민감정보 검사, Playwright UI 점검(목업 응답)
 - 다음 작업(Phase 2 권장): 관리자 계정 관리 RPC/화면 → AI Collaboration Engine 작업 큐 UI + 서버 워커(예산 가드 포함) → Quality Control
+
+### 2026-12-22 · Claude · 내보내기 PNG/JPG 변환 CSP 호환(171fa756, 1차) · review — 운영 CSP(connect-src)가 막는 `fetch(blob:)` 를 `src/lib/studio/export.ts` 에서 제거하고 `<img>`→캔버스(img-src blob: 허용 경로)로 원본을 data: URL 로 변환. 로드 실패·빈 크기·캔버스 실패는 각각 한국어 오류로 중단. 호출 계약·다운로드·자산 승인 안전장치·CSP 무변경. 새 회귀 시험 `tests/studio-export-csp.test.ts`(브라우저 객체는 모의). #37 과 겹치는 파일은 HANDOFF 뿐이며 충돌을 피하려고 끝에 기록. check·build 통과, 로컬 Chromium 에 운영 CSP 를 걸어 이전 코드 차단·새 코드 PNG/JPG 생성 확인. 남은 위험: 실제 화면의 내보내기 실증은 통합 후 별도 검증, 운영 미배포

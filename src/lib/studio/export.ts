@@ -15,18 +15,43 @@ export function downloadBlob(blob: Blob, filename: string) {
 
 export const svgBlob = (svg: string) => new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
 
-/** blob: 이미지 URL 을 data: URL 로 바꾼다(SVG 를 <img> 로 그릴 때 하위 리소스 로드가 막히므로) */
+async function loadImage(src: string, failMessage: string): Promise<HTMLImageElement> {
+  const img = new Image();
+  img.decoding = 'async';
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error(failMessage));
+    img.src = src;
+  });
+  return img;
+}
+
+/** 로컬 이미지 1장을 원본 크기 그대로 PNG data: URL 로 바꾼다 */
+async function imageToDataUrl(src: string): Promise<string> {
+  const img = await loadImage(src, '원본 이미지를 불러오지 못했습니다');
+  const { naturalWidth: w, naturalHeight: h } = img;
+  if (!w || !h) throw new Error('원본 이미지의 크기가 비어 있습니다');
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('캔버스를 사용할 수 없습니다');
+  ctx.drawImage(img, 0, 0);
+  const dataUrl = canvas.toDataURL('image/png');
+  // 캔버스 한도 초과 등으로 실패하면 예외 없이 'data:,' 가 온다 — 빈 그림으로 내보내지 않는다
+  if (!dataUrl.startsWith('data:image/png;base64,')) throw new Error('원본 이미지 변환 실패');
+  return dataUrl;
+}
+
+/**
+ * blob: 이미지 URL 을 data: URL 로 바꾼다(SVG 를 <img> 로 그릴 때 하위 리소스 로드가 막히므로).
+ * 운영 CSP connect-src 가 fetch(blob:) 를 막으므로, 허용된 img-src 경로(<img> → 캔버스)로만 읽는다.
+ */
 async function inlineImages(svg: string): Promise<string> {
   const hrefs = [...new Set([...svg.matchAll(/href="(blob:[^"]+)"/g)].map((m) => m[1]))];
   let out = svg;
   for (const h of hrefs) {
-    const blob = await fetch(h).then((r) => r.blob());
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = () => resolve(String(fr.result));
-      fr.onerror = () => reject(fr.error);
-      fr.readAsDataURL(blob);
-    });
+    const dataUrl = await imageToDataUrl(h);
     out = out.split(`href="${h}"`).join(`href="${dataUrl}"`);
   }
   return out;
@@ -36,13 +61,7 @@ export async function rasterize(svg: string, width: number, height: number, type
   const inlined = await inlineImages(svg);
   const url = URL.createObjectURL(svgBlob(inlined));
   try {
-    const img = new Image();
-    img.decoding = 'async';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('SVG 이미지 변환 실패'));
-      img.src = url;
-    });
+    const img = await loadImage(url, 'SVG 이미지 변환 실패');
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
