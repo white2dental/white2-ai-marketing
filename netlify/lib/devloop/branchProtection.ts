@@ -79,7 +79,8 @@ const UNORDERED = new Map<unknown, string>([['pull_request', 'allowed_merge_meth
 /** 규칙 목록 = 순서 없는 다중집합 */
 const multiset = (list: Obj[]) => canon(list.map((x) => {
   const p = obj(x.parameters);
-  const key = UNORDERED.get(x.type) ?? '';
+  const key = UNORDERED.get(x.type);
+  if (key === undefined) return canon(x);
   const v = p?.[key];
   return canon(Array.isArray(v) ? { ...x, parameters: { ...p, [key]: v.map(canon).sort() } } : x);
 }).sort());
@@ -105,7 +106,8 @@ async function readOnce(api: GitHubRead, repo: string, branch: string) {
   if (!rules.some(isPr)) return deny('PR_NOT_REQUIRED');
   if (!rules.some(isCi)) return deny('CI_NOT_REQUIRED');
 
-  const ids = [...new Set(rules.map((x) => x.ruleset_id as number))];
+  // 목록 순서와 무관하게 ID 순으로 조회·비교
+  const ids = [...new Set(rules.map((x) => x.ruleset_id as number))].sort((a, b) => a - b);
   const seen: unknown[] = [multiset(rules)];
   for (const id of ids) {
     const s = await getJson(api, 'RULESET', `/repos/${repo}/rulesets/${id}`);

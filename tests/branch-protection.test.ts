@@ -67,8 +67,8 @@ it('PR·CI 없는 ruleset 도 조회, 삭제 규칙 일치 인정', async () => 
   expect((await read({ ...rules(other, ...good), ...own(...good, del) })).ok).toBe(true);
 });
 it('미확인 배열은 순서까지 같아야 인정, 규칙 순서는 무관', async () => {
-  // 허용 필드와 이름만 같은 다른 종류의 배열·중첩 배열 포함
-  const wrap = [(v: unknown) => ({ workflows: v }), (v: unknown) => ({ [HOW]: v, [LIST]: v }), (v: unknown) => ({ x: [{ y: v }] })];
+  // 허용 필드와 이름만 같은 다른 종류의 배열·중첩 배열·빈 문자열 키 포함
+  const wrap = [(v: unknown) => ({ workflows: v }), (v: unknown) => ({ [HOW]: v, [LIST]: v }), (v: unknown) => ({ x: [{ y: v }] }), (v: unknown) => ({ '': v })];
   const [ab, ba] = [['a', 'b'], ['b', 'a']].map((v) => wrap.map((w) => ({ type: 'workflows', parameters: w(v) })));
   for (const [i, rule] of ab.entries()) {
     expect((await read(second({}, rule))).ok).toBe(true);
@@ -78,6 +78,12 @@ it('미확인 배열은 순서까지 같아야 인정, 규칙 순서는 무관',
   expect(await read({ ...later(RULES, a[RULES], b[RULES]), ...later(SET8, a[SET8], b[SET8]) })).toEqual(denied('RULES_CHANGED'));
   expect(await read({ ...rules(prWith({ r: [1, 2] }), ci), ...own(prWith({ r: [2, 1] }), ci) })).toEqual(denied('RULESET_RULES_MISMATCH'));
   expect((await read({ ...later(RULES, good, [ci, pr]), ...later(SET, set, { ...set, rules: [...set.rules].reverse() }) })).ok).toBe(true);
+});
+it('재조회에서 ruleset 간 순서만 바뀌면 인정, 상세가 바뀌면 거부', async () => {
+  const two = second();
+  const swapped = later(RULES, two[RULES], [...(two[RULES] as unknown[])].reverse());
+  expect(await read({ ...two, ...swapped })).toEqual({ ok: true, value: { rulesetIds: [7, 8] } });
+  expect(await read({ ...two, ...swapped, ...later(SET8, two[SET8], { ...(two[SET8] as object), updated_at: 'x' }) })).toEqual(denied('RULES_CHANGED'));
 });
 it('잘못된 목록 항목 → 거부', async () => {
   const bad = [null, 'deletion', [], from, { ...from, type: 1 }, { ...other, parameters: 'x' }, { type: 'deletion' }, ...['7', 0, -7, 1.5, 2 ** 53].map((v) => ({ ...other, ruleset_id: v })),
