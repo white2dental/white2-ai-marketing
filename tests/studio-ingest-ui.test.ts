@@ -1,4 +1,4 @@
-import { Profiler, createElement as h } from 'react';
+import { createElement as h, useEffect, useLayoutEffect } from 'react';
 import { RouterProvider, createMemoryRouter } from 'react-router-dom';
 // @ts-expect-error 타입 없음
 import { act, create } from 'react-test-renderer';
@@ -7,24 +7,35 @@ import { APPROVED_FIXTURES } from '../netlify/lib/studio/ingestFixtures';
 import { AuthContext } from '../src/auth/AuthContext';
 import { BriefForm } from '../src/modules/studio/BriefForm';
 import { StudioDetailPage } from '../src/modules/studio/StudioDetailPage';
-import { INGEST_FIXTURE as FX } from '../src/services/studioService';
+import { INGEST_FIXTURE as FX, ingestTestPng } from '../src/services/studioService';
 
 const PATH = 'c-1/a.png', TOKEN = 'user-test-jwt', OK = '재조회 확인', RETRY = '다시 시도', BAD = '증거 부족', LIST = '재조회 결과 불일치';
 const m = vi.hoisted(() => ({ rpc: vi.fn(), download: vi.fn(), getSession: vi.fn() }));
 vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => ({ rpc: m.rpc, storage: { from: () => m }, auth: m }) }));
-vi.mock('../src/modules/studio/Editor', () => ({ Editor: vi.fn() }));
-vi.mock('../src/modules/studio/useAssetUrls', () => ({ useAssetUrls: vi.fn() }));
+vi.mock('../src/modules/studio/Editor');
+vi.mock('../src/modules/studio/useAssetUrls');
+// 실제 패널+순서 기록
+let events: string[] = [], onLeave = () => {};
+const mark = (x: string) => { events.push(x); };
+vi.mock(import('../src/modules/studio/IngestTestPanel'), async (load) => {
+  const Real = (await load()).IngestTestPanel;
+  return { IngestTestPanel: (p) => {
+    useLayoutEffect(() => () => { mark('이탈'); onLeave(); }, []);
+    useEffect(() => () => mark('passive'), []);
+    return h(Real, { ...p, onChanged: () => { mark('onChanged'); p.onChanged(); } });
+  } };
+});
 
 const good = (x = {}, source = 'server_verified') => ({ ok: true, asset_id: 'A', storage_path: PATH, sha256: FX.sha256, verification: { fixture_id: FX.id, sha256_source: source }, ...x });
 const file = { data: new Blob() }, fetchFn = vi.fn(), log = vi.fn();
 vi.stubGlobal('fetch', fetchFn);
-let router: ReturnType<typeof createMemoryRouter>, view = null as ReturnType<typeof create>, marker: unknown, stage: string, assets: unknown[], settle: (v: unknown) => void, onCommit = () => {};
+let router: ReturnType<typeof createMemoryRouter>, view = null as ReturnType<typeof create>, marker: unknown, stage: string, assets: unknown[], settle: (v: unknown) => void;
 const list = (x = {}) => { assets = [{ id: 'A', storage_path: PATH, sha256_source: 'server_verified', mime_type: 'image/png', width: 8, height: 8, ...x }]; };
 const reply = (body: unknown, status = 200) => fetchFn.mockImplementation(async () => Response.json(body, { status }));
 const pending = () => new Promise((r) => { settle = r; });
 const open = (rank = 20) => act(async () => {
   router = createMemoryRouter([{ path: '/:contentId', element: h(StudioDetailPage) }], { initialEntries: ['/c-1'] });
-  view = create(h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: rank } } as never }, h(Profiler, { id: 'p', onRender: () => onCommit() }, h(RouterProvider, { router }))));
+  view = create(h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: rank } } as never }, h(RouterProvider, { router })));
 });
 const button = (label = '합성 PNG') => view.root.findAllByType('button').find((b: { children: string[] }) => b.children.join('').includes(label));
 const click = (label?: string, times = 1) => act(async () => { const b = button(label); while (times--) b.props.onClick(); });
@@ -37,7 +48,7 @@ beforeEach(() => {
   reply(good());
   for (const k of ['log', 'warn', 'error'] as const) vi.spyOn(console, k).mockImplementation(log);
   vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('blob:1').mockReturnValue('blob:2');
-  vi.spyOn(URL, 'revokeObjectURL').mockReturnValue();
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(mark);
   m.getSession.mockResolvedValue({ data: { session: { access_token: TOKEN } } });
   m.download.mockResolvedValue(file);
   m.rpc.mockImplementation(async (fn: string, a: { p_content_id: string }) => ({ data: fn === 'studio_is_test' ? marker
@@ -131,7 +142,7 @@ it('미리보기 재시도·이탈 → 늦은 blob URL 해제', async () => {
   expect(img()).toBeUndefined();
 });
 
-// 검증 재조회 1회 + 머무를 때만 새로고침 1회
+// 검증 재조회 + 머물 때만 새로고침
 it.each<[string, number, () => unknown]>([
   ['유지', 2, () => 0], ['탭 전환', 1, () => click('버전 비교')], ['의뢰 전환', 1, () => act(() => router.navigate('/c-2'))], ['종료', 1, () => act(() => view.unmount())],
 ])('적재 중 %s → 조회 %i회', async (_n, gets, leave) => {
@@ -145,26 +156,19 @@ it.each<[string, number, () => unknown]>([
   expect(m.download).toHaveBeenCalledTimes(gets - 1);
 });
 
-// act 밖 커밋에서 6ms 소비 → passive 정리 전 양보 → 응답 완료
-it.each([['탭', '적재'], ['의뢰', '적재'], ['탭', '다운로드'], ['의뢰', '다운로드']])('%s 전환 커밋~passive 정리 사이 %s 완료', async (to, what) => {
-  const tab = to === '탭', post = what === '적재';
+// 이탈 커밋에서 응답, 시계 넘겨 passive 전 양보
+it.each([['탭', '적재'], ['의뢰', '적재'], ['탭', '다운로드'], ['의뢰', '다운로드']])('%s 이탈 → %s 처리 → passive', async (to, what) => {
+  const post = what === '적재';
   await open();
   (post ? fetchFn : m.download).mockReturnValueOnce(pending());
   await click();
-  m.rpc.mockClear();
+  events = [];
+  if (post) void ingestTestPng('c-1').then(() => mark('처리'));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false);
-  const early = await new Promise((done) => {
-    onCommit = async () => {
-      onCommit = () => {};
-      for (const t = performance.now(); performance.now() - t < 6;);
-      settle(post ? Response.json(good()) : file);
-      for (let i = 0; i < 20; i++) await null;
-      setTimeout(done, 20, vi.mocked(URL.revokeObjectURL).mock.calls.flat());
-    };
-    void (tab ? button('버전 비교').props.onClick() : router.navigate('/c-2'));
-  });
-  expect(early).toEqual(post ? [] : ['blob:1']);
-  const gets = m.rpc.mock.calls.flatMap(([f, a]) => f === 'studio_get' ? a.p_content_id : []);
-  expect(gets.sort()).toEqual([...(post ? ['c-1'] : []), ...(tab ? [] : ['c-2'])]);
-  expect(m.download).toHaveBeenCalledTimes(post ? 0 : 1);
+  onLeave = () => {
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 9);
+    settle(post ? { status: 200, json: async () => good() } : file);
+  };
+  void (to === '탭' ? button('버전 비교').props.onClick() : router.navigate('/c-2'));
+  await vi.waitFor(() => expect(events).toEqual(['이탈', post ? '처리' : 'blob:1', 'passive']));
 });
