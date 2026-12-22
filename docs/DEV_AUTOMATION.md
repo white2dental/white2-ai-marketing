@@ -43,6 +43,21 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 | `scripts/devloop.sh` | 세션이 브리지를 부르는 도구(인증 헤더는 프록시가 붙임) |
 | 관리자 화면 `자동 실행 관리 → 개발 협업 자동화` | 상태·연결·토큰 발급/폐기·켜기/끄기·비상 정지·검수 모드·최근 발사/검수 |
 
+### 3-1. 선택형 점유 요약 (`scripts/devloop-claim-summary.mjs`)
+
+긴 응답이 잘려 `run_id` 를 잃을 수 있을 때만 `devloop.sh claim` 대신 쓴다.
+
+1. `preflight`(task_id·dispatch_id)로 점유 가능 여부와 작업 지시를 확인한다.
+2. `node scripts/devloop-claim-summary.mjs '{"task_id":"…","dispatch_id":"…","session":"…"}'` 를 한 번 실행한다.
+3. 성공하면 `get_task`(task_id·dispatch_id·run_id)로 `result.task.snapshot.instruction`, `snapshot.messages`, `reviews` 를 **모두** 읽는다.
+   - **화면 잘림**(응답에는 있음): `| jq -r '.result.task.snapshot.instruction'` 처럼 항목별로 다시 불러 끝까지 읽는다.
+   - **서버 생략**(응답에 없음): `instruction_truncated`·`messages[].truncated`·`omitted_older_messages` 표시, 또는 표시 없이 잘리는 `reviews`(의견당 3,000자·최근 5건)가 한도에 닿은 경우. 다른 항목으로도 전체를 확인할 수 없으면 **개발을 시작하지 않고** `message`(question) 후 `fail`(retryable=false)로 끝낸다.
+
+| 종료 코드(0 성공·2 인자 오류) | `claim` | 뜻과 조치 |
+|---|---|---|
+| 1 | `rejected` | 점유 전 거부. `NO_FIRED_DISPATCH` 만 프롬프트 규칙대로 30초 뒤 재시도, 그 밖은 종료 |
+| 3 | `unknown` | 통신 단절·HTTP 5xx(본문 무관)·상태/형식/식별자 불일치·미등록 오류. **점유됐을 수 있으므로** 재claim·ID 추정 없이 종료 |
+
 ## 4. 요구사항 ↔ 구현
 
 | 요구 | 구현 |
