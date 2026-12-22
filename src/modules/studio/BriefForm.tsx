@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { CHANNEL_DEFAULT_RATIO, CHANNEL_LABELS, DELIVERABLE_LABELS, DELIVERY_LABELS, RATIO_LABELS, RATIO_PRESETS, fmtFormat, ratioOk } from '../../lib/studio/formats';
 import type { Channel, Deliverable, DeliveryFormat, Format, Ratio } from '../../lib/studio/types';
-import { createStudio, createStudioTest } from '../../services/studioService';
+import { createStudio } from '../../services/studioService';
 import { DataError, toDataError } from '../../services/errors';
 
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
@@ -26,7 +26,6 @@ export function BriefForm({ onCreated }: { onCreated: (contentId: string) => voi
   const [tone, setTone] = useState('');
   const [prohibit, setProhibit] = useState('');
   const [delivery, setDelivery] = useState<DeliveryFormat[]>(['png', 'svg']);
-  const [isTest, setIsTest] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<DataError | null>(null);
 
@@ -45,7 +44,7 @@ export function BriefForm({ onCreated }: { onCreated: (contentId: string) => voi
     if (formats.length === 0) return setError(new DataError('invalid', '규격을 1개 이상 지정하십시오.'));
     setBusy(true);
     try {
-      const r = await (isTest ? createStudioTest : createStudio)({
+      const r = await createStudio({
         title: title.trim(),
         deliverable,
         brand: brand.trim(),
@@ -61,7 +60,7 @@ export function BriefForm({ onCreated }: { onCreated: (contentId: string) => voi
         tone,
         prohibitions: lines(prohibit),
         delivery_formats: delivery,
-      });
+      }, new FormData(e.currentTarget as HTMLFormElement).has('is_test'));
       onCreated(r.content_id);
     } catch (err) {
       setError(err instanceof DataError ? err : toDataError(err));
@@ -144,10 +143,7 @@ export function BriefForm({ onCreated }: { onCreated: (contentId: string) => voi
             </div>
           </div>
         </div>
-        <label className="check">
-          <input type="checkbox" checked={isTest} onChange={(e) => setIsTest(e.target.checked)} />
-          공식 시험 의뢰(합성 자료 전용, 등록 후 변경 불가)
-        </label>
+        <label className="check"><input type="checkbox" name="is_test" /> 공식 시험 의뢰(합성 자료 전용, 등록 후 변경 불가)</label>
         <div className="row-gap">
           <button className="btn btn-primary" disabled={busy || delivery.length === 0}>{busy ? '등록 중…' : '의뢰 등록'}</button>
         </div>

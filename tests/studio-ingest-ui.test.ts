@@ -1,86 +1,131 @@
-// 화면 → 적재 서비스(모의 Supabase·fetch, 가상 id·토큰) + CSP 호환 내보내기
+// 상세 화면 → 적재(모의 Supabase·fetch)
+import { createElement as h } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+// @ts-expect-error 타입 없음
+import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { APPROVED_FIXTURES } from '../netlify/lib/studio/ingestFixtures';
-import { inlineImages } from '../src/lib/studio/export';
-import { INGEST_FIXTURE, canIngestTest } from '../src/lib/studio/ingestTest';
-import { ingestTestPng } from '../src/services/studioService';
+import { AuthContext } from '../src/auth/AuthContext';
+import { StudioDetailPage } from '../src/modules/studio/StudioDetailPage';
+import { INGEST_FIXTURE as FX, createStudio } from '../src/services/studioService';
 
-const CID = '11111111-1111-4111-8111-111111111111', AID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', TOKEN = 'user-test-jwt';
-const m = vi.hoisted(() => ({ rpc: vi.fn(), session: vi.fn() }));
-vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => ({ rpc: m.rpc, auth: { getSession: m.session } }) }));
+const PATH = 'c-1/a.png', TOKEN = 'user-test-jwt', OK = '재조회 확인', RETRY = '다시 시도', EVIDENCE = '증거 부족', LIST = '재조회 결과 불일치';
+const m = vi.hoisted(() => ({ rpc: vi.fn(), download: vi.fn(), getSession: vi.fn() }));
+vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => ({ rpc: m.rpc, storage: { from: () => m }, auth: m }) }));
+vi.mock('../src/modules/studio/Editor', () => ({ Editor: vi.fn() }));
+vi.mock('../src/modules/studio/useAssetUrls', () => ({ useAssetUrls: vi.fn() }));
 
-const good = (x = {}, v = {}) => ({ ok: true, asset_id: AID, storage_path: `${CID}/a.png`, sha256: INGEST_FIXTURE.sha256, ...x,
-  verification: { fixture_id: INGEST_FIXTURE.id, sha256_source: 'server_verified', ...v } });
-const asset = (x = {}) => ({ id: AID, sha256_source: 'server_verified', is_mock: false, storage_path: `${CID}/a.png`, mime_type: 'image/png', width: 8, height: 8, ...x });
-const fetchFn = vi.fn<(u: string, i: RequestInit) => Promise<Response>>();
-const reply = (status: number, body: unknown) => fetchFn.mockImplementation(async () => new Response(JSON.stringify(body), { status }));
-const listed = (...assets: unknown[]) => m.rpc.mockResolvedValue({ data: { assets }, error: null });
-const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((k) => vi.spyOn(console, k));
+const good = (x = {}, source = 'server_verified') => ({ ok: true, asset_id: 'A', storage_path: PATH, sha256: FX.sha256, verification: { fixture_id: FX.id, sha256_source: source }, ...x });
+const file = { data: new Blob() }, fetchFn = vi.fn(), log = vi.fn();
+vi.stubGlobal('fetch', fetchFn);
+let view = null as ReturnType<typeof create>, marker: unknown, stage: string, assets: unknown[], settle: (v: unknown) => void;
+const list = (x = {}) => { assets = [{ id: 'A', storage_path: PATH, sha256_source: 'server_verified', mime_type: 'image/png', width: 8, height: 8, ...x }]; };
+const reply = (body: unknown, status = 200) => fetchFn.mockImplementation(async () => new Response(JSON.stringify(body), { status }));
+const pending = () => new Promise((r) => { settle = r; });
+const open = (rank = 20) => act(async () => {
+  view = create(h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: rank } } as never }, h(MemoryRouter, null, h(StudioDetailPage))));
+});
+const button = (label = '합성 PNG') => view.root.findAllByType('button').find((b: { children: string[] }) => b.children.join('').includes(label));
+const click = (label?: string, times = 1) => act(async () => { const b = button(label); while (times--) b.props.onClick(); });
+const img = () => view.root.findAllByType('img')[0];
+const has = (x: string) => JSON.stringify(view.toJSON()).includes(x);
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', fetchFn);
-  m.session.mockResolvedValue({ data: { session: { access_token: TOKEN } } });
-  reply(200, good());
-  listed(asset());
+  [marker, stage] = [true, 'review'];
+  list();
+  reply(good());
+  for (const k of ['log', 'warn', 'error'] as const) vi.spyOn(console, k).mockImplementation(log);
+  vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('blob:1').mockReturnValue('blob:2');
+  vi.spyOn(URL, 'revokeObjectURL').mockReturnValue();
+  m.getSession.mockResolvedValue({ data: { session: { access_token: TOKEN } } });
+  m.download.mockResolvedValue(file);
+  m.rpc.mockImplementation(async (fn: string) => ({ data: fn === 'studio_is_test' ? marker
+    : { content: { id: 'c-1' }, versions: [], reviews: [], assets, brief: { stage, formats: [{}] } } }));
 });
 afterEach(() => {
-  for (const l of logs) expect(l).not.toHaveBeenCalled(); // 토큰 포함 어떤 로그도 없음
-  vi.clearAllMocks();
-  vi.unstubAllGlobals();
+  expect(log.mock.calls.join()).not.toContain(TOKEN);
+  vi.resetAllMocks();
 });
 
-it('화면 fixture = 서버 허용 목록, 버튼은 표식 true + 열린 단계만', () => {
-  expect(APPROVED_FIXTURES[INGEST_FIXTURE.id].sha256).toBe(INGEST_FIXTURE.sha256);
-  expect(canIngestTest(true, 'production')).toBe(true);
-  for (const x of [false, 'true', 1, null]) expect(canIngestTest(x, 'production')).toBe(false);
-  for (const s of ['approved', 'rejected', 'cancelled', 'withdrawn']) expect(canIngestTest(true, s)).toBe(false);
+it('시험 의뢰는 공식 RPC 로 생성, fixture = 서버 허용 목록', async () => {
+  for (const test of [true, false]) await createStudio({} as never, test);
+  expect(m.rpc.mock.calls.map((c) => c[0])).toEqual(['studio_create_test', 'studio_create']);
+  expect(APPROVED_FIXTURES[FX.id].sha256).toBe(FX.sha256);
 });
 
-it('연속 클릭 → 고정 본문 요청 1건, 재조회로 확인, 완료 후 재요청 가능', async () => {
-  expect(await Promise.all([ingestTestPng(CID), ingestTestPng(CID)])).toEqual([AID, AID]);
-  expect(fetchFn).toHaveBeenCalledTimes(1);
-  const [url, init] = fetchFn.mock.calls[0];
-  expect(url).toBe('/api/studio-asset-ingest');
-  expect(init.headers).toEqual({ authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' });
-  expect(JSON.parse(String(init.body))).toEqual({ content_id: CID, fixture_id: INGEST_FIXTURE.id, sha256: INGEST_FIXTURE.sha256 });
-  expect(m.rpc.mock.calls).toEqual([['studio_get', { p_content_id: CID }]]);
-  await ingestTestPng(CID);
+it('버튼은 편집자 + 표식 true + 열린 단계만', async () => {
+  const check = async (shown: boolean, rank: number) => { await open(rank); expect(!!button()).toBe(shown); };
+  await check(false, 10);
+  for (stage of ['approved', 'rejected', 'cancelled', 'withdrawn']) await check(false, 40);
+  for (stage of ['brief', 'plan', 'copy_concept', 'production', 'revision', 'review']) await check(true, 20);
+  for (marker of [false, 'true', 1, null]) await check(false, 40);
+});
+
+it('연속 클릭 → 요청 1건, 완료 후 재요청 가능', async () => {
+  await open();
+  await click(undefined, 3);
+  expect(has(OK)).toBe(true);
+  expect(fetchFn).toHaveBeenCalledExactlyOnceWith('/api/studio-asset-ingest', expect.objectContaining({
+    body: JSON.stringify({ content_id: 'c-1', fixture_id: FX.id, sha256: FX.sha256 }), headers: expect.objectContaining({ authorization: `Bearer ${TOKEN}` }) }));
+  await click();
   expect(fetchFn).toHaveBeenCalledTimes(2);
 });
 
-it.each([
-  ['다른 의뢰 경로', good({ storage_path: 'other/a.png' })], ['다른 SHA', good({ sha256: '0' })],
-  ['미검증', good({}, { sha256_source: 'client_declared' })], ['빈 응답', null],
-])('200 이어도 증거 부족은 실패: %s', async (_n, body) => {
-  reply(200, body);
-  await expect(ingestTestPng(CID)).rejects.toThrow('검증 증거가 부족');
-  expect(m.rpc).not.toHaveBeenCalled();
+it.each<[string, string, () => unknown]>([
+  ['다른 의뢰 경로', EVIDENCE, () => reply(good({ storage_path: 'x/a.png' }))], ['다른 SHA', EVIDENCE, () => reply(good({ sha256: '0' }))],
+  ['미검증', EVIDENCE, () => reply(good({}, 'client_declared'))], ['빈 응답', EVIDENCE, () => reply(null)],
+  ['목록에 없음', LIST, () => (assets = [])], ['목록 미검증', LIST, () => list({ sha256_source: 'mismatch' })], ['다른 크기', LIST, () => list({ width: 9 })],
+  ['같은 id·다른 경로', LIST, () => list({ storage_path: 'c-1/b.png' })], ['같은 경로·다른 id', LIST, () => list({ id: 'B' })],
+  ['서버 거부', '(NOT_TEST_CONTENT)', () => reply({ error: 'NOT_TEST_CONTENT' }, 403)], ['코드 없음', '(500)', () => reply({}, 500)],
+  ['비정상 코드', '(502)', () => reply({ error: `Bearer ${TOKEN}` }, 502)], ['연결 실패', '응답 없음', () => fetchFn.mockRejectedValue(new Error(TOKEN))],
+  ['로그아웃', '로그인이 필요합니다', () => m.getSession.mockResolvedValue({ data: {} })],
+])('적재 실패 표시: %s', async (_n, message, arrange) => {
+  arrange();
+  await open();
+  await click();
+  expect([message, OK, TOKEN].map(has)).toEqual([true, false, false]);
+  expect(m.download).not.toHaveBeenCalled();
+  expect(button().props.disabled).toBe(false);
 });
 
-it.each([['목록에 없음', []], ['미검증', [asset({ sha256_source: 'mismatch' })]], ['다른 크기', [asset({ width: 9 })]]])(
-  '재조회 불일치는 실패: %s', async (_n, assets) => {
-    listed(...assets);
-    await expect(ingestTestPng(CID)).rejects.toThrow('확인하지 못했습니다');
-  });
-
-it('서버 거부·비정상 코드·연결 실패·로그아웃: 실패 표시, 토큰 비노출, 이후 재시도 가능', async () => {
-  reply(403, { ok: false, error: 'NOT_TEST_CONTENT' });
-  await expect(ingestTestPng(CID)).rejects.toThrow('적재 실패(NOT_TEST_CONTENT): 공식 시험 의뢰가 아닙니다.');
-  reply(502, { error: `Bearer ${TOKEN}` });
-  await expect(ingestTestPng(CID)).rejects.toThrow(/^적재 실패\(HTTP_502\)$/);
-  fetchFn.mockRejectedValue(new Error(TOKEN));
-  await expect(ingestTestPng(CID)).rejects.toThrow(/^적재 결과를 받지 못했습니다/);
-  fetchFn.mockClear();
-  m.session.mockResolvedValueOnce({ data: { session: null } });
-  await expect(ingestTestPng(CID)).rejects.toThrow('로그인이 필요합니다');
-  expect(fetchFn).not.toHaveBeenCalled();
-  reply(200, good());
-  expect(await ingestTestPng(CID)).toBe(AID);
+it('URL 조회 실패 → 이미지 실패 → 성공: 적재는 1건', async () => {
+  await open();
+  m.download.mockResolvedValueOnce({});
+  await click();
+  expect(has(OK) && has('주소 조회 실패')).toBe(true);
+  await click(RETRY);
+  await act(async () => img().props.onError());
+  expect(has('이미지 표시 실패')).toBe(true);
+  await click(RETRY);
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1');
+  expect(img().props.src).toBe('blob:2');
+  expect(m.download.mock.calls).toEqual([[PATH], [PATH], [PATH]]);
+  expect(fetchFn).toHaveBeenCalledTimes(1);
 });
 
-it('내보내기: blob 이미지를 fetch 없이(CSP connect-src) data URL 로 포함', async () => {
-  vi.stubGlobal('Image', class { naturalWidth = 8; naturalHeight = 8; onload = () => {}; set src(_: string) { queueMicrotask(() => this.onload()); } });
-  vi.stubGlobal('document', { createElement: () => ({ getContext: () => ({ drawImage: () => {} }), toDataURL: () => 'data:image/png;base64,AA==' }) });
-  expect(await inlineImages('<image href="blob:x/1"/>')).toBe('<image href="data:image/png;base64,AA=="/>');
-  expect(fetchFn).not.toHaveBeenCalled();
+it('미리보기 재시도·이탈 → 늦은 결과 폐기', async () => {
+  await open();
+  m.download.mockReturnValueOnce(pending());
+  await click();
+  await click(RETRY);
+  await act(async () => settle(file));
+  expect(img().props.src).toBe('blob:1');
+  m.download.mockReturnValueOnce(pending());
+  await click();
+  await click('버전 비교');
+  await act(async () => settle(file));
+  await click('제작');
+  expect(img()).toBeUndefined();
+});
+
+it('적재 중 이탈 → 새로고침·미리보기 없음', async () => {
+  await open();
+  fetchFn.mockReturnValue(pending());
+  await click();
+  act(() => view.unmount());
+  m.rpc.mockClear();
+  settle(Response.json(good()));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(m.rpc).toHaveBeenCalledExactlyOnceWith('studio_get', { p_content_id: 'c-1' });
+  expect(m.download).not.toHaveBeenCalled();
 });

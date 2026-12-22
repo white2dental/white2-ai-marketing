@@ -1,55 +1,42 @@
-import { useEffect, useState } from 'react';
-import { Badge } from '../../components/ui/Badge';
-import { Panel } from '../../components/ui/Panel';
-import { INGEST_FIXTURE, canIngestTest } from '../../lib/studio/ingestTest';
-import type { RenderAssets } from '../../lib/studio/render';
-import { ingestTestPng, studioIsTest } from '../../services/studioService';
-import { toDataError } from '../../services/errors';
+import { useCallback, useEffect, useState } from 'react';
+import { assetBlobUrl, ingestTestPng, studioIsTest } from '../../services/studioService';
+import { useAsyncData } from '../collaboration/useAsyncData';
 
-const messageOf = (e: unknown) => (e instanceof Error ? e : toDataError(e)).message;
+/** 비공개 미리보기. 재시도는 URL 재조회만 한다 */
+function IngestPreview({ path }: { path: string }) {
+  const { data: url, error, loading, reload } = useAsyncData(useCallback(() => assetBlobUrl(path), [path]));
+  const [broken, setBroken] = useState('');
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  if (!loading && !error && url && url !== broken) return <img src={url} alt="적재된 합성 PNG" width={64} onError={() => setBroken(url)} />;
+  return (
+    <div>
+      {loading ? '미리보기 불러오는 중…' : error ? '미리보기 주소 조회 실패' : '이미지 표시 실패'}
+      <button className="btn btn-sm" onClick={reload}>미리보기 다시 시도</button>
+    </div>
+  );
+}
 
-/** 공식 시험 의뢰(studio_is_test)에서만 보이는 합성 PNG 적재. 일반 의뢰에는 아무것도 표시하지 않는다 */
-export function IngestTestPanel({ contentId, stage, renderAssets, onChanged }: {
-  contentId: string; stage: string; renderAssets: RenderAssets; onChanged: () => void;
-}) {
-  const [marker, setMarker] = useState<unknown>(null);
-  const [assetId, setAssetId] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    studioIsTest(contentId).then((v) => alive && setMarker(v), (e) => alive && setError(`시험 의뢰 여부 확인 실패: ${messageOf(e)}`));
-    return () => { alive = false; };
-  }, [contentId]);
-
+const IDLE = { busy: false, path: '', error: '' };
+/** 역할·단계는 자산 패널이 거른다 */
+export function IngestTestPanel({ contentId, onChanged }: { contentId: string; onChanged: () => void }) {
+  const marker = useAsyncData(useCallback(() => studioIsTest(contentId), [contentId]));
+  const [state, setState] = useState(IDLE);
   const run = async () => {
-    setBusy(true);
-    setError(null);
-    setAssetId(null);
+    setState({ ...IDLE, busy: true });
     try {
-      setAssetId(await ingestTestPng(contentId));
+      setState({ ...IDLE, path: await ingestTestPng(contentId) });
       onChanged();
     } catch (e) {
-      setError(messageOf(e));
-    } finally {
-      setBusy(false);
+      setState({ ...IDLE, error: (e as Error).message });
     }
   };
 
-  const allowed = canIngestTest(marker, stage);
-  if (!allowed && !error) return null;
-  const url = assetId && renderAssets.url(assetId);
+  const error = state.error || marker.error?.message;
   return (
-    <Panel title="합성 PNG 적재 시험" subtitle={`공식 시험 의뢰 전용 · 비환자 고정 이미지 ${INGEST_FIXTURE.id} 1개`}>
+    <>
       {error && <div className="alert alert-error" role="alert">{error}</div>}
-      {allowed && <button className="btn" disabled={busy} onClick={() => void run()}>{busy ? '적재 중…' : '합성 PNG 적재'}</button>}
-      {assetId && (
-        <div className="small" role="status">
-          <Badge tone="good">서버 검증·재조회 확인</Badge> <code>{assetId}</code>
-          <div>{url ? <img src={url} alt="적재된 합성 PNG" width={64} height={64} /> : '미리보기를 불러오는 중입니다(계속 보이지 않으면 새로고침).'}</div>
-          <div className="muted">제작 단계의 배경 이미지에서 이 자산(기타)을 선택해 새 버전으로 저장하면, 검수 단계의 현재 버전에서 PNG로 내려받을 수 있습니다.</div>
-        </div>
-      )}
-    </Panel>
+      {marker.data === true && <button className="btn" disabled={state.busy} onClick={run}>합성 PNG 적재</button>}
+      {state.path && <div role="status">서버 검증·재조회 확인 <IngestPreview path={state.path} /></div>}
+    </>
   );
 }

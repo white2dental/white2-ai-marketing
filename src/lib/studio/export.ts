@@ -15,33 +15,19 @@ export function downloadBlob(blob: Blob, filename: string) {
 
 export const svgBlob = (svg: string) => new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
 
-async function loadImage(src: string): Promise<HTMLImageElement> {
-  const img = new Image();
-  img.decoding = 'async';
-  await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error('이미지를 불러오지 못했습니다'));
-    img.src = src;
-  });
-  return img;
-}
-
-/**
- * blob: 이미지 URL 을 data: URL 로 바꾼다(SVG 를 <img> 로 그릴 때 하위 리소스 로드가 막히므로).
- * 운영 CSP connect-src 가 fetch(blob:) 를 막으므로 허용된 img-src 경로(<img> → 캔버스)로 읽는다.
- */
-export async function inlineImages(svg: string): Promise<string> {
+/** blob: 이미지 URL 을 data: URL 로 바꾼다(SVG 를 <img> 로 그릴 때 하위 리소스 로드가 막히므로) */
+async function inlineImages(svg: string): Promise<string> {
   const hrefs = [...new Set([...svg.matchAll(/href="(blob:[^"]+)"/g)].map((m) => m[1]))];
   let out = svg;
   for (const h of hrefs) {
-    const img = await loadImage(h);
-    const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('캔버스를 사용할 수 없습니다');
-    ctx.drawImage(img, 0, 0);
-    out = out.split(`href="${h}"`).join(`href="${canvas.toDataURL('image/png')}"`);
+    const blob = await fetch(h).then((r) => r.blob());
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result));
+      fr.onerror = () => reject(fr.error);
+      fr.readAsDataURL(blob);
+    });
+    out = out.split(`href="${h}"`).join(`href="${dataUrl}"`);
   }
   return out;
 }
@@ -50,7 +36,13 @@ export async function rasterize(svg: string, width: number, height: number, type
   const inlined = await inlineImages(svg);
   const url = URL.createObjectURL(svgBlob(inlined));
   try {
-    const img = await loadImage(url);
+    const img = new Image();
+    img.decoding = 'async';
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('SVG 이미지 변환 실패'));
+      img.src = url;
+    });
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
