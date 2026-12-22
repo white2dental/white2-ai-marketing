@@ -68,7 +68,9 @@ export interface NewBrief {
 
 export const listStudio = () => rpc<StudioListRow[]>('studio_list', { p_limit: 200 });
 export const getStudio = (contentId: string) => rpc<StudioDetail>('studio_get', { p_content_id: contentId });
-export const createStudio = (b: NewBrief) => rpc<{ content_id: string; task_id: string }>('studio_create', { p_brief: b });
+export const createStudio = (b: NewBrief, test = false) =>
+  rpc<{ content_id: string; task_id: string }>(test ? 'studio_create_test' : 'studio_create', { p_brief: b });
+export const studioIsTest = (contentId: string) => rpc<unknown>('studio_is_test', { p_content_id: contentId });
 export const updatePlan = (contentId: string, plan: Record<string, unknown> | null, concept: Record<string, unknown> | null) =>
   rpc<{ ok: boolean }>('studio_update_plan', { p_content_id: contentId, p_plan: plan, p_concept: concept });
 export const setStage = (contentId: string, to: string, note: string | null) =>
@@ -194,4 +196,34 @@ export async function assetBlobUrl(storagePath: string): Promise<string> {
   const { data, error } = await requireSupabase().storage.from(BUCKET).download(storagePath);
   if (error || !data) throw new DataError('forbidden', '파일을 불러올 수 없습니다.');
   return URL.createObjectURL(data);
+}
+
+export const INGEST_FIXTURE = { id: 'w2-synthetic-gray-8x8', sha256: 'da8c6a6c73ec7901ba90ec48adf2bf1ea6a8e2f9bd0751620240df2b41749ae9' };
+
+async function requestIngest(contentId: string): Promise<string> {
+  const token = (await requireSupabase().auth.getSession()).data.session?.access_token;
+  if (!token) throw new DataError('forbidden', '로그인이 필요합니다.');
+  const res = await fetch('/api/studio-asset-ingest', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ content_id: contentId, fixture_id: INGEST_FIXTURE.id, sha256: INGEST_FIXTURE.sha256 }),
+    signal: AbortSignal.timeout(60_000),
+  }).catch(() => { throw new DataError('network', '적재 응답 없음'); });
+  const b = (await res.json().catch(() => null) ?? {}) as { [k: string]: unknown; verification?: Record<string, unknown> };
+  const { asset_id: id, storage_path: path, verification: v } = b, code = String(b.error ?? '');
+  if (res.status !== 200) throw new DataError('invalid', `적재 실패(${/^\w{1,40}$/.test(code) ? code : res.status})`);
+  if (b.ok !== true || typeof path !== 'string' || !path.startsWith(`${contentId}/`) || b.sha256 !== INGEST_FIXTURE.sha256
+    || v?.fixture_id !== INGEST_FIXTURE.id || v.sha256_source !== 'server_verified') throw new DataError('invalid', '서버 검증 증거 부족');
+  const { assets } = await getStudio(contentId);
+  if (!assets.some((a) => a.id === id && a.storage_path === path && a.sha256_source === 'server_verified' && !a.is_mock
+    && a.mime_type === 'image/png' && a.width === 8 && a.height === 8)) throw new DataError('invalid', '재조회 결과 불일치');
+  return path;
+}
+
+const ingesting = new Map<string, Promise<string>>();
+/** 의뢰별 진행 중 요청은 1건 */
+export function ingestTestPng(contentId: string): Promise<string> {
+  const p = ingesting.get(contentId) ?? requestIngest(contentId).finally(() => ingesting.delete(contentId));
+  ingesting.set(contentId, p);
+  return p;
 }
