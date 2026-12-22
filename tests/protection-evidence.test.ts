@@ -2,14 +2,11 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { CompareInfo, GitHubReader } from '../netlify/lib/devloop/github';
-import { collectEvidence, readBranchProtection, readChange, readDeployLock, ReadOnlyJson } from '../netlify/lib/devloop/protectionEvidence';
+import { collectEvidence, readBranchProtection, readDeployLock, ReadOnlyJson } from '../netlify/lib/devloop/protectionEvidence';
 
 const SITE = '00000000-1111-4222-8333-444444444444';
 const DEP = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const REPO = 'example/repo';
-const HEAD = 'a'.repeat(40);
-const BASE = 'b'.repeat(40);
 type Route = unknown | ((n: number) => unknown);
 
 /** 경로별 모의 응답. Response 면 그대로, 함수면 호출 횟수(0부터)를 받는다. 없는 경로는 404 */
@@ -117,55 +114,18 @@ describe('GitHub 보호 규칙', () => {
   });
 });
 
-const target = { repo: REPO, pr: 9, headSha: HEAD, baseBranch: 'main', maxDiffBytes: 1000 };
-const pull = { state: 'open', headSha: HEAD, headRef: 'x', headRepo: REPO, baseRef: 'main', baseRepo: REPO };
-const run = { id: 3, name: 'devloop-ci', path: '.github/workflows/devloop-ci.yml', event: 'pull_request', status: 'completed',
-              conclusion: 'success' as string | null, headSha: HEAD, prNumbers: [9] };
-const job = { name: 'verify', status: 'completed', conclusion: 'success' as string | null, headSha: HEAD };
-const cmp = { mergeBase: BASE, status: 'ahead' as const, aheadBy: 1, behindBy: 0 };
-const reader = (over: Partial<GitHubReader> = {}): GitHubReader => ({
-  branchHead: async () => HEAD, pullRequest: async () => pull, compareInfo: async () => cmp,
-  compareDiff: async () => ({ diff: 'diff --git a b', bytes: 14 }), fileBlobSha: async () => BASE,
-  ciRuns: async () => [run], ciJobs: async () => [job], ...over,
-});
-/** 첫 호출과 이후 호출의 값이 다른 조회 */
-const then = <T>(a: T, b: T) => { let n = 0; return async () => (n++ ? b : a); };
-
-describe('PR·diff·CI 결합', () => {
-  it('같은 repo·PR·head SHA 로 묶는다', async () => {
-    expect(await readChange(reader(), target)).toMatchObject({ ok: true, value: { repo: REPO, pr: 9, headSha: HEAD, mergeBase: BASE, ciRunId: 3 } });
-  });
-  it.each<[string, Partial<GitHubReader>, string]>([
-    ['PR 없음', { pullRequest: async () => null }, 'CHANGE_PR_MISMATCH'],
-    ['다른 head', { pullRequest: async () => ({ ...pull, headSha: BASE }) }, 'CHANGE_PR_MISMATCH'],
-    ['fork PR', { pullRequest: async () => ({ ...pull, headRepo: 'other/repo' }) }, 'CHANGE_PR_MISMATCH'],
-    ['main 보다 뒤처짐', { compareInfo: async () => ({ ...cmp, status: 'diverged', behindBy: 1 }) }, 'CHANGE_NOT_UP_TO_DATE'],
-    ['diff 초과', { compareDiff: async () => ({ tooLarge: true, bytes: 9999 }) }, 'CHANGE_DIFF_TOO_LARGE'],
-    ['빈 diff', { compareDiff: async () => ({ diff: ' ', bytes: 1 }) }, 'CHANGE_DIFF_EMPTY'],
-    ['워크플로 변경', { fileBlobSha: async (_r, _p, ref) => (ref === 'main' ? BASE : HEAD) }, 'CHANGE_CI_WORKFLOW_UNTRUSTED'],
-    ['다른 PR 의 실행', { ciRuns: async () => [{ ...run, prNumbers: [8] }] }, 'CHANGE_CI_NOT_PASSED'],
-    ['최신 실행 진행 중', { ciRuns: async () => [run, { ...run, id: 4, status: 'in_progress', conclusion: null }] }, 'CHANGE_CI_NOT_PASSED'],
-    ['verify 건너뜀', { ciJobs: async () => [{ ...job, conclusion: 'skipped' }] }, 'CHANGE_CI_NOT_PASSED'],
-    ['조회 중 새 push', { pullRequest: then(pull, { ...pull, headSha: BASE }) }, 'CHANGE_MOVED'],
-    ['조회 중 기준 변경', { compareInfo: then(cmp, { ...cmp, mergeBase: HEAD }) }, 'CHANGE_MOVED'],
-    ['조회 중 main 전진(merge-base 는 그대로)', { compareInfo: then<CompareInfo>(cmp, { ...cmp, status: 'diverged', behindBy: 1 }) }, 'CHANGE_MOVED'],
-    ['조회 실패', { ciRuns: () => Promise.reject(new Error('x')) }, 'CHANGE_UNREADABLE'],
-  ])('%s → 거부', async (_n, over, reason) => {
-    expect(await readChange(reader(over), target)).toEqual({ ok: false, reason });
-  });
-});
-
 describe('종합', () => {
   const all = (g = github(), n = netlify()) =>
-    collectEvidence({ github: g.client, netlify: n.client, reader: reader() }, { ...target, siteId: SITE });
-  it('병합 증거가 모두 있어도 승인 가능으로 바뀌지 않는다', async () => {
+    collectEvidence({ github: g.client, netlify: n.client }, { repo: REPO, baseBranch: 'main', siteId: SITE });
+  it('보호·잠금이 확인돼도 승인 가능·병합 증거 충족으로 바뀌지 않는다', async () => {
     const r = await all();
-    expect(r.merge).toEqual({ evidenceComplete: true, reasons: [] });
+    expect([r.protection.ok, r.deployLock.ok]).toEqual([true, true]);
+    expect(r.merge).toEqual({ evidenceComplete: false, reasons: ['CHANGE_NOT_COLLECTED'] });
     expect(r.approval).toEqual({ possible: false, reasons: ['ACTOR_NOT_AUTHENTICATED', 'REVIEWER_IDENTITY_UNVERIFIED'] });
   });
-  it('불명확한 보호·잠금은 병합 증거 불충분', async () => {
+  it('불명확한 보호·잠금은 사유로 남는다', async () => {
     const r = await all(github({ [SET]: hiddenSet }), netlify({ [L]: [] }));
-    expect(r.merge).toEqual({ evidenceComplete: false, reasons: ['GITHUB_BYPASS_NOT_VISIBLE', 'NETLIFY_DEPLOYS_AMBIGUOUS'] });
+    expect(r.merge).toEqual({ evidenceComplete: false, reasons: ['CHANGE_NOT_COLLECTED', 'GITHUB_BYPASS_NOT_VISIBLE', 'NETLIFY_DEPLOYS_AMBIGUOUS'] });
   });
   it('어디에도 연결되지 않았고 환경변수·쓰기 메서드를 쓰지 않는다', () => {
     const files = (readdirSync('netlify', { recursive: true }) as string[]).filter((f) => f.endsWith('.ts') && !f.endsWith('protectionEvidence.ts'));

@@ -1,15 +1,13 @@
 /**
- * 보호 규칙·배포 잠금·PR 증거 조회 코어 (읽기 전용, 미연결 — 어떤 함수·예약 작업에서도 부르지 않는다)
+ * 보호 규칙·배포 잠금 증거 조회 코어 (읽기 전용, 미연결 — 어떤 함수·예약 작업에서도 부르지 않는다)
  *   - GET 만 보낸다. 잠금·해제·배포·병합·승인 기능이 없다. 토큰은 호출자가 주입하며 여기서 환경변수를 읽지 않는다.
  *   - 여러 조회는 원자적이지 않다. ok 는 조회 시점의 관측 증거일 뿐 이후 상태를 보장하지 않는다.
  *   - 응답이 없거나 형식이 불명확하면 모두 거부한다(fail-closed). 결과에는 사유 코드만 담고 원문·토큰은 담지 않는다.
  * 근거: Netlify OpenAPI(listSiteDeploys·getSite·lockDeploy), GitHub REST(rules/branches, rulesets — bypass_actors 는 쓰기 권한자에게만 반환)
  */
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { FetchLike } from '../worker/providers.ts';
-import type { CompareInfo, GitHubReader } from './github.ts';
-import { CI_VERIFY_JOB, CI_WORKFLOW_NAME, CI_WORKFLOW_PATH } from './review.ts';
+import { CI_VERIFY_JOB } from './review.ts';
 
 /** github.com 의 GitHub Actions 앱 ID. 필수 검사가 이 앱에 묶이지 않으면 다른 주체가 같은 이름의 성공을 만들 수 있다 */
 export const GITHUB_ACTIONS_APP_ID = 15368;
@@ -17,7 +15,6 @@ const PAGE = 100;
 const ID = /^[A-Za-z0-9-]{8,64}$/;
 const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const BRANCH = /^[A-Za-z0-9._-]{1,100}$/;
-const SHA = /^[0-9a-f]{40}$/;
 
 export type Evidence<T> = { ok: true; value: T } | { ok: false; reason: string };
 type Obj = Record<string, unknown>;
@@ -137,66 +134,23 @@ export async function readBranchProtection(api: ReadOnlyJson, repo: string, bran
   return { ok: true, value: { rulesetIds: [...ids] } };
 }
 
-export interface ChangeTarget { repo: string; pr: number; headSha: string; baseBranch: string; maxDiffBytes: number }
-export interface ChangeEvidence { repo: string; pr: number; headSha: string; mergeBase: string; diffSha256: string; ciRunId: number }
-
-const upToDate = (c: CompareInfo) => c.status === 'ahead' && c.aheadBy > 0 && c.behindBy === 0;
-
-/** 같은 repo·PR·head SHA 에 전체 diff 와 CI 를 묶는다. 조회기와 신뢰 조건은 개발 검수(review.ts)와 같다 */
-export async function readChange(gh: GitHubReader, t: ChangeTarget): Promise<Evidence<ChangeEvidence>> {
-  if (!SHA.test(t.headSha)) return deny('CHANGE_INVALID_SHA');
-  try {
-    const current = async () => {
-      const p = await gh.pullRequest(t.repo, t.pr);
-      return p?.state === 'open' && p.headSha === t.headSha && p.headRepo === t.repo && p.baseRepo === t.repo && p.baseRef === t.baseBranch;
-    };
-    if (!(await current())) return deny('CHANGE_PR_MISMATCH');
-    const cmp = await gh.compareInfo(t.repo, t.baseBranch, t.headSha);
-    if (!upToDate(cmp)) return deny('CHANGE_NOT_UP_TO_DATE');
-    const d = await gh.compareDiff(t.repo, cmp.mergeBase, t.headSha, t.maxDiffBytes);
-    if ('tooLarge' in d) return deny('CHANGE_DIFF_TOO_LARGE');
-    if (!d.diff.trim()) return deny('CHANGE_DIFF_EMPTY');
-
-    const wfHead = await gh.fileBlobSha(t.repo, CI_WORKFLOW_PATH, t.headSha);
-    if (!wfHead || wfHead !== (await gh.fileBlobSha(t.repo, CI_WORKFLOW_PATH, t.baseBranch))) return deny('CHANGE_CI_WORKFLOW_UNTRUSTED');
-    const run = (await gh.ciRuns(t.repo, t.headSha))
-      .filter((x) => x.name === CI_WORKFLOW_NAME && x.path === CI_WORKFLOW_PATH && x.event === 'pull_request' && x.headSha === t.headSha
-                     && x.prNumbers.includes(t.pr))
-      .sort((a, b) => b.id - a.id)[0];
-    if (!run || run.status !== 'completed' || run.conclusion !== 'success') return deny('CHANGE_CI_NOT_PASSED');
-    const job = (await gh.ciJobs(t.repo, run.id)).find((j) => j.name === CI_VERIFY_JOB && j.headSha === t.headSha);
-    if (job?.status !== 'completed' || job.conclusion !== 'success') return deny('CHANGE_CI_NOT_PASSED');
-
-    // main 이 전진해도 merge-base 는 그대로이므로 최신 반영 여부까지 다시 본다
-    const again = await gh.compareInfo(t.repo, t.baseBranch, t.headSha);
-    if (!(await current()) || !upToDate(again) || again.mergeBase !== cmp.mergeBase) return deny('CHANGE_MOVED');
-    return { ok: true, value: { repo: t.repo, pr: t.pr, headSha: t.headSha, mergeBase: cmp.mergeBase, ciRunId: run.id,
-                                diffSha256: createHash('sha256').update(d.diff, 'utf8').digest('hex') } };
-  } catch {
-    return deny('CHANGE_UNREADABLE');
-  }
-}
-
 export interface EvidenceReport {
   /** 승인 주체의 자격. 이 코어에는 인증된 주체·검수자 신원을 확인할 수단이 없어 항상 불가(호출자의 주장도 받지 않는다) */
   approval: { possible: false; reasons: string[] };
-  /** 병합에 필요한 외부 조건이 조회 시점에 모두 관측됐는가. 승인 가능성을 뜻하지 않으며 병합을 실행하지도 않는다 */
-  merge: { evidenceComplete: boolean; reasons: string[] };
+  /** 병합에 필요한 외부 조건. 같은 PR·head SHA 의 diff·CI 결합이 후속이라 보호·잠금이 확인돼도 항상 불충분 */
+  merge: { evidenceComplete: false; reasons: string[] };
   protection: Evidence<{ rulesetIds: number[] }>;
   deployLock: Evidence<{ siteId: string; deployId: string }>;
-  change: Evidence<ChangeEvidence>;
 }
 
 /** 호출할 때마다 새로 조회한다(저장·재사용 없음) */
-export async function collectEvidence(src: { github: ReadOnlyJson; netlify: ReadOnlyJson; reader: GitHubReader },
-                                      t: ChangeTarget & { siteId: string }): Promise<EvidenceReport> {
-  const change = await readChange(src.reader, t);
+export async function collectEvidence(src: { github: ReadOnlyJson; netlify: ReadOnlyJson },
+                                      t: { repo: string; baseBranch: string; siteId: string }): Promise<EvidenceReport> {
   const protection = await readBranchProtection(src.github, t.repo, t.baseBranch);
   const deployLock = await readDeployLock(src.netlify, t.siteId);
-  const reasons = [change, protection, deployLock].flatMap((e) => (e.ok ? [] : [e.reason]));
   return {
     approval: { possible: false, reasons: ['ACTOR_NOT_AUTHENTICATED', 'REVIEWER_IDENTITY_UNVERIFIED'] },
-    merge: { evidenceComplete: reasons.length === 0, reasons },
-    protection, deployLock, change,
+    merge: { evidenceComplete: false, reasons: ['CHANGE_NOT_COLLECTED', ...[protection, deployLock].flatMap((e) => (e.ok ? [] : [e.reason]))] },
+    protection, deployLock,
   };
 }
