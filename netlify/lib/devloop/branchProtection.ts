@@ -1,23 +1,17 @@
 /**
- * GitHub 기준 브랜치 보호 규칙 조회 (GET 전용, 미연결)
- *   - 응답이 없거나 형식이 불명확하면 모두 거부한다. 결과에는 사유 코드만 담는다.
- *   - ok 는 조회 시점에 규칙이 "등록"돼 있다는 관측일 뿐이며 여러 조회는 원자적이지 않다. 승인·병합 근거로 단독 사용 금지.
- *   - GitHub 은 건너뛴(skipped) verify 도 통과로 본다. verify 성공 표시만으로 실제 검증을 인정하면 안 되고,
- *     같은 head SHA 에서 실제 실행됐는지 따로 확인해야 한다(PR·diff·CI 결합은 후속).
+ * GitHub 브랜치 보호 규칙 조회 (GET 전용, 미연결). 불명확한 응답은 모두 거부한다.
+ *   - ok 는 조회 시점의 관측일 뿐이다. 승인·병합 근거로 단독 사용 금지.
+ *   - GitHub 은 건너뛴(skipped) verify 도 통과로 본다. verify 성공만으로 실제 검증을 인정하지 말고
+ *     같은 head SHA 의 실제 실행을 따로 확인해야 한다(후속).
  * 근거: https://docs.github.com/en/rest/repos/rules?apiVersion=2026-03-10
- *   rules/branches/{branch} = 활성 적용 규칙(per_page 최대 100), rulesets/{id} = 상세(bypass_actors 는 쓰기 권한자에게만 반환)
  */
-import { isDeepStrictEqual } from 'node:util';
 import type { FetchLike } from '../worker/providers.ts';
 import { CI_VERIFY_JOB } from './review.ts';
 
-/** GitHub Actions 앱 ID. 묶이지 않으면 다른 앱이 같은 이름의 성공을 만들 수 있다 */
-const GITHUB_ACTIONS_APP_ID = 15368;
-const GITHUB_API_VERSION = '2026-03-10';
-const BASE = 'https://api.github.com';
+/** 앱을 묶지 않으면 다른 앱이 verify 성공을 만들 수 있다 */
+const ACTIONS_APP_ID = 15368;
 const PAGE = 100;
-const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
-const BRANCH = /^[A-Za-z0-9._-]{1,100}$/;
+const REF = /^[\w.-]{1,100}\/[\w.-]{1,100} [\w.-]{1,100}$/;
 
 export type Evidence<T> = { ok: true; value: T } | { ok: false; reason: string };
 export interface GitHubRead { token: string; fetchFn: FetchLike; timeoutMs?: number }
@@ -26,69 +20,84 @@ const deny = (reason: string) => ({ ok: false as const, reason: `GITHUB_${reason
 const obj = (v: unknown): Obj | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Obj) : null);
 const text = (v: unknown): v is string => typeof v === 'string' && v !== '';
 
-/** GET 전용 JSON 조회. 200 이 아니거나 다음 쪽이 있으면 거부 */
+/** GitHub 이 쓰는 rel 전용 형식만 해석한다 */
+const LINK = /^\s*<[^<>\s]+>\s*;\s*rel\s*=\s*("\s*\w[\w\s-]*"|[\w-]+)\s*$/i;
+const linkProblem = (header: string | null) => {
+  const links = header === null ? [] : header.split(',').map((x) => LINK.exec(x));
+  if (links.includes(null)) return 'LINK_MALFORMED';
+  return links.some((m) => /\bnext\b/i.test(m?.[1] ?? '')) ? 'INCOMPLETE' : null;
+};
+
 async function getJson(api: GitHubRead, name: string, path: string): Promise<Evidence<unknown>> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), api.timeoutMs ?? 10_000);
   try {
-    const res = await api.fetchFn(`${BASE}${path}`, {
-      method: 'GET', redirect: 'error', signal: ctrl.signal,
-      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': GITHUB_API_VERSION,
-                 authorization: `Bearer ${api.token}`, 'user-agent': 'white2-ai-marketing-devloop' },
+    const res = await api.fetchFn(`https://api.github.com${path}`, {
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(api.timeoutMs ?? 10_000),
+      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2026-03-10',
+        authorization: `Bearer ${api.token}`, 'user-agent': 'white2-ai-marketing-devloop' },
     });
     if (res.status !== 200) return deny(`${name}_HTTP_${res.status}`);
-    if (/\brel="?next\b/i.test(res.headers.get('link') ?? '')) return deny(`${name}_INCOMPLETE`);
+    const problem = linkProblem(res.headers.get('link'));
+    if (problem) return deny(`${name}_${problem}`);
     return { ok: true, value: await res.json() };
   } catch {
     return deny(`${name}_UNREADABLE`);
-  } finally {
-    clearTimeout(timer);
   }
 }
 
-/** 규칙 배열. 항목이 하나라도 형식이 어긋나면 전체를 null(거부)로 본다 */
+const isPr = (x: Obj) => x.type === 'pull_request';
+const isChecks = (x: Obj) => x.type === 'required_status_checks';
+const bool = (v: unknown) => typeof v === 'boolean';
+const validPr = (p: Obj) => {
+  const { required_approving_review_count: n, allowed_merge_methods: how = ['merge'] } = p;
+  return [p.dismiss_stale_reviews_on_push, p.require_code_owner_review, p.require_last_push_approval, p.required_review_thread_resolution].every(bool)
+    && Number.isInteger(n) && Number(n) >= 0 && Number(n) <= 10
+    && Array.isArray(how) && how.every((m) => ['merge', 'squash', 'rebase'].includes(m));
+};
+const validChecks = ({ strict_required_status_checks_policy: strict, do_not_enforce_on_create: skip = false, required_status_checks: list }: Obj) =>
+  bool(strict) && bool(skip) && Array.isArray(list) && list.map(obj).every((c) => c !== null && text(c.context)
+    && (c.integration_id === undefined || Number.isSafeInteger(c.integration_id)));
+/** 하나라도 형식이 어긋나면 전체를 null(거부)로 본다 */
 const ruleList = (v: unknown): Obj[] | null => {
-  if (!Array.isArray(v)) return null;
   const valid = (x: Obj | null): x is Obj => {
     if (!x || !text(x.type) || (x.parameters !== undefined && !obj(x.parameters))) return false;
-    if (x.type !== 'required_status_checks') return true;
-    const checks = obj(x.parameters)?.required_status_checks;
-    return Array.isArray(checks) && checks.map(obj).every((c) => c !== null && text(c.context)
-      && (c.integration_id === undefined || Number.isSafeInteger(c.integration_id)));
+    const p = obj(x.parameters) ?? {};
+    return isPr(x) ? validPr(p) : !isChecks(x) || validChecks(p);
   };
-  const list = v.map(obj);
+  const list = Array.isArray(v) ? v.map(obj) : [null];
   return list.every(valid) ? list : null;
 };
-const hasSource = (x: Obj) => text(x.ruleset_source_type) && text(x.ruleset_source) && Number.isSafeInteger(x.ruleset_id);
-const isPrRule = (x: Obj) => x.type === 'pull_request';
-const isCiRule = (x: Obj) => x.type === 'required_status_checks'
-  && (obj(x.parameters)?.required_status_checks as Obj[]).some((c) => c.context === CI_VERIFY_JOB && c.integration_id === GITHUB_ACTIONS_APP_ID);
+const isCi = (x: Obj) => isChecks(x)
+  && ((x.parameters as Obj).required_status_checks as Obj[]).some((c) => c.context === CI_VERIFY_JOB && c.integration_id === ACTIONS_APP_ID);
 
-/** 적용 조건이 기준 브랜치를 포함하는가. default = 실제 기본 브랜치 확인 필요. */
+/** 키·배열 순서와 무관한 비교용 문자열 */
+const canon = (v: unknown): string => {
+  if (Array.isArray(v)) return `[${v.map(canon).sort()}]`;
+  const o = obj(v);
+  return o ? `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canon(o[k])}`)}}` : JSON.stringify(v);
+};
+const settings = (list: Obj[]) => canon(list.filter((x) => isPr(x) || isChecks(x)).map((x) => [x.type, x.parameters]));
+
+/** default = 실제 기본 브랜치 확인 필요 */
 const targets = (conditions: unknown, branch: string): 'yes' | 'default' | 'no' => {
-  const ref = obj(obj(conditions)?.ref_name);
-  const include = ref?.include;
-  if (!Array.isArray(include) || !Array.isArray(ref?.exclude) || ref.exclude.length > 0) return 'no';
-  if (!include.every((v) => v === '~ALL' || v === '~DEFAULT_BRANCH' || (typeof v === 'string' && /^refs\/heads\/\S+$/.test(v)))) return 'no';
+  const { include, exclude } = obj(obj(conditions)?.ref_name) ?? {};
+  if (!Array.isArray(include) || !Array.isArray(exclude) || exclude.length > 0) return 'no';
+  if (!include.every((v) => typeof v === 'string' && /^(~ALL|~DEFAULT_BRANCH|refs\/heads\/\S+)$/.test(v))) return 'no';
   if (include.includes('~ALL') || include.includes(`refs/heads/${branch}`)) return 'yes';
   return include.includes('~DEFAULT_BRANCH') ? 'default' : 'no';
 };
 
-/** 목록·상세 1회 조회. seen = 비교용 원본 */
-async function readOnce(api: GitHubRead, repo: string, branch: string): Promise<Evidence<{ ids: number[]; seen: unknown[] }>> {
+async function readOnce(api: GitHubRead, repo: string, branch: string) {
   const r = await getJson(api, 'RULES', `/repos/${repo}/rules/branches/${branch}?per_page=${PAGE}`);
   if (!r.ok) return r;
   const rules = ruleList(r.value);
-  if (!rules?.every(hasSource)) return deny('RULES_MALFORMED');
+  if (!rules?.every((x) => text(x.ruleset_source_type) && text(x.ruleset_source) && Number.isSafeInteger(x.ruleset_id))) return deny('RULES_MALFORMED');
   if (rules.length >= PAGE) return deny('RULES_INCOMPLETE');
-  // 상위(조직 등) ruleset 은 우회 목록을 입증하지 못하므로 섞이면 거부
+  // 상위(조직 등) ruleset 은 우회 목록을 입증하지 못한다
   if (rules.some((x) => x.ruleset_source_type !== 'Repository' || x.ruleset_source !== repo)) return deny('RULESET_SOURCE_UNVERIFIED');
-  const pr = rules.filter(isPrRule);
-  const ci = rules.filter(isCiRule);
-  if (!pr.length) return deny('PR_NOT_REQUIRED');
-  if (!ci.length) return deny('CI_NOT_REQUIRED');
+  if (!rules.some(isPr)) return deny('PR_NOT_REQUIRED');
+  if (!rules.some(isCi)) return deny('CI_NOT_REQUIRED');
 
-  const ids = [...new Set([...pr, ...ci].map((x) => x.ruleset_id as number))];
+  const ids = [...new Set(rules.filter((x) => isPr(x) || isCi(x)).map((x) => x.ruleset_id as number))];
   const seen: unknown[] = [rules];
   for (const id of ids) {
     const s = await getJson(api, 'RULESET', `/repos/${repo}/rulesets/${id}`);
@@ -96,7 +105,7 @@ async function readOnce(api: GitHubRead, repo: string, branch: string): Promise<
     const set = obj(s.value);
     if (!set || set.id !== id || set.source !== repo || set.source_type !== 'Repository' || set.target !== 'branch') return deny('RULESET_MISMATCH');
     if (set.enforcement !== 'active') return deny('RULESET_NOT_ACTIVE');
-    // 필드 없음 = 쓰기 권한이 없어 숨겨짐. 빈 배열로 해석하지 않는다
+    // 필드 없음 = 쓰기 권한이 없어 숨겨짐
     if (!Array.isArray(set.bypass_actors)) return deny('BYPASS_NOT_VISIBLE');
     if (set.bypass_actors.length > 0) return deny('BYPASS_PRESENT');
     const target = targets(set.conditions, branch);
@@ -108,21 +117,19 @@ async function readOnce(api: GitHubRead, repo: string, branch: string): Promise<
       if (info?.full_name !== repo || info.default_branch !== branch) return deny('DEFAULT_BRANCH_UNVERIFIED');
     }
     const own = ruleList(set.rules);
-    const lost = (is: typeof isPrRule) => rules.some((x) => x.ruleset_id === id && is(x)) && !own?.some(is);
-    if (!own || lost(isPrRule) || lost(isCiRule)) return deny('RULESET_RULES_MISMATCH');
+    if (!own || settings(own) !== settings(rules.filter((x) => x.ruleset_id === id))) return deny('RULESET_RULES_MISMATCH');
     seen.push(set);
   }
-  return { ok: true, value: { ids, seen } };
+  return { ok: true as const, value: { ids, seen: canon(seen) } };
 }
 
-/** PR 필수 + CI(verify) 필수가 적용되고 우회 주체가 없음이 보이며, 전체 재조회에서도 그대로일 때만 ok */
+/** PR·CI(verify) 필수, 우회 주체 없음이 재조회에서도 그대로일 때만 ok */
 export async function readBranchProtection(api: GitHubRead, repo: string, branch: string): Promise<Evidence<{ rulesetIds: number[] }>> {
-  if (!REPO.test(repo) || repo.includes('..') || !BRANCH.test(branch) || branch.includes('..')) return deny('INVALID_REF');
+  if (!REF.test(`${repo} ${branch}`) || `${repo}${branch}`.includes('..')) return deny('INVALID_REF');
   const before = await readOnce(api, repo, branch);
   if (!before.ok) return before;
-  // 목록이 같아도 우회 목록·적용 조건만 바뀔 수 있어 상세까지 다시 읽는다
   const after = await readOnce(api, repo, branch);
   if (!after.ok) return after;
-  if (!isDeepStrictEqual(after.value.seen, before.value.seen)) return deny('RULES_CHANGED');
+  if (after.value.seen !== before.value.seen) return deny('RULES_CHANGED');
   return { ok: true, value: { rulesetIds: before.value.ids } };
 }
