@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { useAuth } from '../../auth/AuthContext';
 import { Badge } from '../../components/ui/Badge';
 import { Panel } from '../../components/ui/Panel';
 import { sha256Hex } from '../../lib/studio/export';
@@ -6,6 +7,7 @@ import { buildBackgroundPrompt, mockImageProvider } from '../../lib/studio/image
 import type { StudioAsset } from '../../lib/studio/types';
 import { addMockBackground, checkUpload, uploadAsset, verifyAssetOnServer } from '../../services/studioService';
 import { DataError, toDataError } from '../../services/errors';
+import { IngestTestPanel } from './IngestTestPanel';
 import { assetLabel } from './studioLogic';
 
 const SENS_LABEL: Record<string, string> = { none: '일반', staff_face: '의료진 얼굴', clinical: '임상', patient_identifiable: '환자 식별 가능' };
@@ -18,6 +20,10 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
   open: boolean;
   onChanged: () => void;
 }) {
+  // 세션 세대: 토큰이 바뀔 때마다(로그아웃 포함) 1 증가. 토큰은 비교에만 쓴다
+  const token = useAuth().session?.access_token;
+  const [session, setSession] = useState({ token, gen: 0 });
+  if (session.token !== token) setSession({ token, gen: session.gen + 1 });
   const [file, setFile] = useState<File | null>(null);
   const [role, setRole] = useState('facility_photo');
   const [sens, setSens] = useState('none');
@@ -140,6 +146,8 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
           </div>
         </>
       )}
+      {/* 활성 세션에서만 표시. 같은 사용자라도 세션이 바뀌면 적재·미리보기를 모두 버린다 */}
+      {token && canEdit && open && <IngestTestPanel key={`${contentId}:${session.gen}`} contentId={contentId} onChanged={onChanged} />}
     </Panel>
   );
 }
