@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { FetchLike } from '../worker/providers.ts';
-import type { GitHubReader } from './github.ts';
+import type { CompareInfo, GitHubReader } from './github.ts';
 import { CI_VERIFY_JOB, CI_WORKFLOW_NAME, CI_WORKFLOW_PATH } from './review.ts';
 
 /** github.com 의 GitHub Actions 앱 ID. 필수 검사가 이 앱에 묶이지 않으면 다른 주체가 같은 이름의 성공을 만들 수 있다 */
@@ -111,6 +111,8 @@ export async function readBranchProtection(api: ReadOnlyJson, repo: string, bran
 export interface ChangeTarget { repo: string; pr: number; headSha: string; baseBranch: string; maxDiffBytes: number }
 export interface ChangeEvidence { repo: string; pr: number; headSha: string; mergeBase: string; diffSha256: string; ciRunId: number }
 
+const upToDate = (c: CompareInfo) => c.status === 'ahead' && c.aheadBy > 0 && c.behindBy === 0;
+
 /** 같은 repo·PR·head SHA 에 전체 diff 와 CI 를 묶는다. 조회기와 신뢰 조건은 개발 검수(review.ts)와 같다 */
 export async function readChange(gh: GitHubReader, t: ChangeTarget): Promise<Evidence<ChangeEvidence>> {
   if (!SHA.test(t.headSha)) return deny('CHANGE_INVALID_SHA');
@@ -121,7 +123,7 @@ export async function readChange(gh: GitHubReader, t: ChangeTarget): Promise<Evi
     };
     if (!(await current())) return deny('CHANGE_PR_MISMATCH');
     const cmp = await gh.compareInfo(t.repo, t.baseBranch, t.headSha);
-    if (cmp.status !== 'ahead' || cmp.aheadBy <= 0 || cmp.behindBy !== 0) return deny('CHANGE_NOT_UP_TO_DATE');
+    if (!upToDate(cmp)) return deny('CHANGE_NOT_UP_TO_DATE');
     const d = await gh.compareDiff(t.repo, cmp.mergeBase, t.headSha, t.maxDiffBytes);
     if ('tooLarge' in d) return deny('CHANGE_DIFF_TOO_LARGE');
     if (!d.diff.trim()) return deny('CHANGE_DIFF_EMPTY');
@@ -136,7 +138,9 @@ export async function readChange(gh: GitHubReader, t: ChangeTarget): Promise<Evi
     const job = (await gh.ciJobs(t.repo, run.id)).find((j) => j.name === CI_VERIFY_JOB && j.headSha === t.headSha);
     if (job?.status !== 'completed' || job.conclusion !== 'success') return deny('CHANGE_CI_NOT_PASSED');
 
-    if (!(await current()) || (await gh.compareInfo(t.repo, t.baseBranch, t.headSha)).mergeBase !== cmp.mergeBase) return deny('CHANGE_MOVED');
+    // main 이 전진해도 merge-base 는 그대로이므로 최신 반영 여부까지 다시 본다
+    const again = await gh.compareInfo(t.repo, t.baseBranch, t.headSha);
+    if (!(await current()) || !upToDate(again) || again.mergeBase !== cmp.mergeBase) return deny('CHANGE_MOVED');
     return { ok: true, value: { repo: t.repo, pr: t.pr, headSha: t.headSha, mergeBase: cmp.mergeBase, ciRunId: run.id,
                                 diffSha256: createHash('sha256').update(d.diff, 'utf8').digest('hex') } };
   } catch {

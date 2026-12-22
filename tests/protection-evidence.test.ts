@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { GitHubReader } from '../netlify/lib/devloop/github';
+import type { CompareInfo, GitHubReader } from '../netlify/lib/devloop/github';
 import { collectEvidence, readBranchProtection, readChange, readDeployLock, ReadOnlyJson } from '../netlify/lib/devloop/protectionEvidence';
 
 const SITE = '00000000-1111-4222-8333-444444444444';
@@ -136,6 +136,7 @@ describe('PR·diff·CI 결합', () => {
     ['verify 건너뜀', { ciJobs: async () => [{ ...job, conclusion: 'skipped' }] }, 'CHANGE_CI_NOT_PASSED'],
     ['조회 중 새 push', { pullRequest: then(pull, { ...pull, headSha: BASE }) }, 'CHANGE_MOVED'],
     ['조회 중 기준 변경', { compareInfo: then(cmp, { ...cmp, mergeBase: HEAD }) }, 'CHANGE_MOVED'],
+    ['조회 중 main 전진(merge-base 는 그대로)', { compareInfo: then<CompareInfo>(cmp, { ...cmp, status: 'diverged', behindBy: 1 }) }, 'CHANGE_MOVED'],
     ['조회 실패', { ciRuns: () => Promise.reject(new Error('x')) }, 'CHANGE_UNREADABLE'],
   ])('%s → 거부', async (_n, over, reason) => {
     expect(await readChange(reader(over), target)).toEqual({ ok: false, reason });
