@@ -28,7 +28,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
-### 2026-12-22 · Claude · 동일 head CI 관측 코어(675b0404, 2차, #53 축소) · review — 83점 지적 반영: created_at 최신(동률 거부), ref 경로·workflow_id 대조, Link 완결 확인. 미연결, check·build 통과, DB 무변경. 위험: CI 후보만 보장(base·blob·승인 미증명), 비원자적, 문서는 공식 OpenAPI 로 대조
+### 2026-12-22 · Claude · CI 관측 코어(675b0404, 3차) · review — 87점 지적 반영: run·job 상태·결론 허용값·null 검증, 이전 실행 오류 거부 회귀(고정 fixture만). check·build 통과, DB 무변경. 위험: 미연결·CI 후보만 보장, 비원자적, 허용값 공식 문서 대조 확인 실패(접속 차단)
 ### 2026-12-22 · Claude · claim 식별자 요약 래퍼(dcb2fd59, 4차, #43 축소 대체) · review — 3차 검수(88점) 반영: 래퍼만 .curlrc 무시(-q), 거부 필드별 비교. main 병합, check·build 통과, DB 무변경. 위험: 결과 불명 시 임대 만료 대기
 ### 2026-12-22 · Claude · 합성 PNG 적재 서비스(5a7d0435, 3차) · review — 최신 main(fd37bb0) 병합, 이 문서 충돌만 해소(양쪽 기록 보존). 2차 코드·시험은 변경 없이 재검증, check·build 통과, DB 변경 없음. 위험: 2차와 같음
 ### 2026-12-22 · Claude · 합성 PNG 적재 서비스(5a7d0435, 2차) · in_progress(미제출) — 1차 검수(87점) 반영: 호출마다 세션 확인, 같은 토큰·의뢰만 병합, 응답 뒤·재조회 뒤 세션이 바뀌었으면 결과 폐기, 서버 오류는 등록된 코드만 표시(그 밖은 HTTP 상태). 진행 중 로그아웃·계정 전환·미등록 코드 회귀 추가. check·build 통과, DB 변경 없음. **claim 응답 출력을 잘라 run_id 를 잃어 제출하지 못함** — 다음 시도가 이 브랜치를 재검증 후 제출(claim 출력은 파일로 전부 저장할 것). 위험: 진행 중 토큰 갱신도 폐기(재시도 필요), 화면 미연결, 실제 Storage·RLS 미입증

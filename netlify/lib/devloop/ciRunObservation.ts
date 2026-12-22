@@ -1,7 +1,7 @@
 /**
- * 같은 head 의 CI 관측 코어(미연결): 실행 목록 → 최신 실행의 정확한 attempt job → 목록 재조회.
- * "CI 성공 후보"만 뜻한다. 실행 당시 base·checkout·워크플로 blob·독립 검수·승인 증명이 아니며
- * 승인 판정에 연결 금지. 마지막 조회 뒤 재실행은 알 수 없다. 계약: github/rest-api-description
+ * 같은 head 의 CI 관측(미연결): 실행 목록 → 최신 실행의 정확한 attempt job → 목록 재조회.
+ * "CI 성공 후보"일 뿐 base·checkout·워크플로 blob·독립 검수·승인 증명이 아니다(승인 판정 연결 금지).
+ * 마지막 조회 뒤 재실행은 알 수 없다.
  */
 import { CI_VERIFY_JOB, CI_WORKFLOW_NAME, CI_WORKFLOW_PATH } from './review.ts';
 
@@ -12,6 +12,10 @@ export type CiRunDenial = 'INVALID_TARGET' | 'UNREADABLE' | 'LATEST_AMBIGUOUS' |
 
 type Row = Record<string, unknown>;
 const PAGE = 100;
+/** 허용 상태·결론. 그 밖(startup_failure 포함)은 거부 */
+const PENDING = ['queued', 'in_progress', 'waiting', 'requested', 'pending'];
+const JOB_END = ['success', 'failure', 'neutral', 'cancelled', 'skipped', 'timed_out', 'action_required'];
+const END = { workflow_runs: [...JOB_END, 'stale'], jobs: JOB_END };
 const SHA = /^[0-9a-f]{40}$/;
 const REPO = /^(?!\.+\/)[\w.-]{1,100}\/(?!\.+$)[\w.-]{1,100}$/;
 /** `[owner/repo/].github/workflows/x.yml[@ref]` 또는 `dynamic/...` */
@@ -28,21 +32,21 @@ function check(ok: boolean): asserts ok {
   if (!ok) throw new Error();
 }
 
-async function readAll(read: ReadGitHub, path: string, key: string, headSha: string): Promise<Row[]> {
+async function readAll(read: ReadGitHub, path: string, key: keyof typeof END, headSha: string): Promise<Row[]> {
   const { status, link, body } = await read(`${path}per_page=${PAGE}`);
-  // 한 페이지로 끝나면 Link 가 없다. 있거나 미전달(undefined)이면 완결 불명
+  // Link 가 있거나 미전달(undefined)이면 완결 불명
   check(status === 200 && link === null && isRow(body));
   const rows = body[key];
   check(Array.isArray(rows) && rows.length <= PAGE && body.total_count === rows.length);
   for (const r of rows as unknown[]) {
-    check(isRow(r) && isId(r.id) && isId(r.run_attempt) && r.head_sha === headSha && isText(r.name) && isText(r.status));
-    check(r.status === 'completed' ? isText(r.conclusion) : r.conclusion === null);
+    check(isRow(r) && isId(r.id) && isId(r.run_attempt) && r.head_sha === headSha && isText(r.name));
+    check(r.status === 'completed' ? END[key].includes(r.conclusion as string) : PENDING.includes(r.status as string) && r.conclusion === null);
   }
   check(new Set(rows.map((r: Row) => r.id)).size === rows.length);
   return rows as Row[];
 }
 
-/** 이 PR 의 실행(PR 불명 포함), 최초 생성 최신순. ID 순서는 계약에 없다 */
+/** 이 PR 의 실행(PR 불명 포함), 생성 최신순(ID 순서는 미보장) */
 async function readRuns(read: ReadGitHub, t: CiRunTarget) {
   const rows = await readAll(read, `/repos/${t.repo}/actions/runs?head_sha=${t.headSha}&`, 'workflow_runs', t.headSha);
   const all = rows.map((r) => {

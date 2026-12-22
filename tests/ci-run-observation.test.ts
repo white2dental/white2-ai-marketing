@@ -13,6 +13,8 @@ const run = { ...done, ...at(3), id: 3, name: 'devloop-ci', path: CI, workflow_i
 const job = { ...done, id: 70, name: 'verify', run_id: 3 };
 const pending = { status: 'in_progress', conclusion: null };
 const failure = { conclusion: 'failure' };
+const badState = [{ conclusion: 'typo' }, { conclusion: 'Success' }, { conclusion: ['success'] }, { conclusion: null }, { status: 'typo', conclusion: null },
+  { status: null, conclusion: null }, { status: 'queued' }];
 const other = { path: '.github/workflows/x.yml', workflow_id: 51 };
 
 const RUNS = `/repos/e/r/actions/runs?head_sha=${HEAD}&per_page=100`;
@@ -48,6 +50,7 @@ it.each<[string, Case, object?]>([
   ['이전 취소·재실행 성공', { first: withRuns({ id: 1, conclusion: 'cancelled' }, { id: 2, run_attempt: 2 }) }],
   ['무관한 실행', { first: withRuns({ id: 4, ...failure, ...prs(8) }, { id: 5, ...pending, ...other }, { id: 6, ...failure, event: 'push' },
     { id: 7, ...failure, ...other, path: `f/r/${CI}@main` }, { id: 8, ...failure, ...other, path: 'dynamic/x' }) }],
+  ['이전 실행의 계약 내 결론', { first: withRuns(...['neutral', 'skipped', 'timed_out', 'action_required', 'stale'].map((conclusion, i) => ({ id: i + 10, ...at(i % 3), conclusion }))) }],
   ['무관한 job', { job: jobs([{}, { id: 71, name: 'x', ...failure }]) }],
 ])('허용: %s', async (_, c, value = { runId: 3, verifyJobId: 70 }) => {
   expect((await observe(c)).result).toMatchObject({ ok: true, value });
@@ -58,10 +61,10 @@ const denied: Record<string, Case[]> = {
     runs([]),
     ...[{ event: 'push' }, other, { name: 'x' }, { head_branch: 'x' }, { head_repository: null }, { head_repository: { full_name: 'f/r' } },
       { conclusion: 'skipped' }, { pull_requests: null }, prs(), prs(8), prs(8, 9), pending].map((o) => runs([o])),
-    // 최신 실패는 ref 가 붙거나 ID 가 작아도 숨지 않는다
+    // ref·작은 ID 의 최신 실패
     ...[pending, failure, prs(), { ...failure, path: `${CI}@main` }, { ...failure, path: `e/r/${CI}@main` }].map((o) => withRuns({ id: 4, ...o })),
     withRuns({ id: 2, ...at(4), ...failure }),
-    // 이전 실행의 재실행 경합
+    // 이전 실행 경합
     ...[{ run_attempt: 2, ...pending }, { run_attempt: 2, ...failure }, pending].map((o) => withRuns({ id: 2, ...o })),
   ].map((first) => ({ first })),
   LATEST_AMBIGUOUS: [{}, failure].map((o) => ({ first: withRuns({ id: 4, ...at(3), ...o }) })),
@@ -70,16 +73,18 @@ const denied: Record<string, Case[]> = {
     ...[null, [], {}, { total_count: 1, workflow_runs: [null] },
       runs([{}], 2), runs([{}], '1'), runs(many(101)), runs(many(100), 101), runs([{}, {}]),
       withRuns({ id: 4, workflow_id: 51 }), withRuns({ id: 4, path: other.path }),
-      ...[{ id: '3' }, { run_attempt: 0 }, { head_sha: OTHER }, { status: null }, { conclusion: null },
-        { status: 'queued' }, { name: null }, { path: null }, { path: 'x' }, { path: `${CI}@` }, { workflow_id: null }, { event: 1 },
+      ...[{ id: '3' }, { run_attempt: 0 }, { head_sha: OTHER }, ...badState, { name: null }, { path: null }, { path: 'x' }, { path: `${CI}@` }, { workflow_id: null }, { event: 1 },
         ...[null, '2026-01-01', '2026-02-30T00:00:00Z'].map((created_at) => ({ created_at })),
         { repository: { full_name: 'x/y' } }, { pull_requests: {} }, { pull_requests: [{ number: '9' }] }].map((o) => runs([o])),
     ].map((first) => ({ first })),
     ...[null, jobs([{}], 2), jobs(many(101)), jobs(many(100), 101), jobs([{}, {}]), jobs([{}, { name: 'x' }]),
-      ...[{ run_id: 4 }, { run_attempt: 2 }, { head_sha: OTHER }, { conclusion: null }].map((o) => jobs([o]))].map((j) => ({ job: j })),
+      ...[{ run_id: 4 }, { run_attempt: 2 }, { head_sha: OTHER }, ...badState, { conclusion: 'stale' }].map((o) => jobs([o])),
+      ...badState.map((o) => jobs([{}, { id: 71, name: 'x', ...o }]))].map((j) => ({ job: j })),
+    // 이전 실행 오류: 둘 다·최초만·재조회만
+    ...badState.map((o) => withRuns({ id: 2, ...o })).flatMap((bad) => [{ first: bad }, { first: bad, again: withRuns({ id: 2 }) }, { first: withRuns({ id: 2 }), again: bad }]),
     ...[null, runs([{}], 2)].map((again) => ({ again })),
     { status: 206 }, { status: 500 },
-    // 개수가 맞아도 다음 페이지·Link 미전달은 거부
+    // 다음 페이지·Link 미전달
     ...['<https://x/?page=2>; rel="next"', undefined].flatMap((l) => [[l, null, null], [null, l, null], [null, null, l]]).map((links) => ({ links })),
   ],
   RUNS_CHANGED: [
