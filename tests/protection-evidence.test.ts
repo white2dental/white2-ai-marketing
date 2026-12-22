@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { collectEvidence, readBranchProtection, readDeployLock, ReadOnlyJson } from '../netlify/lib/devloop/protectionEvidence';
+import { collectEvidence, GITHUB_API_VERSION, readBranchProtection, readDeployLock, ReadOnlyJson } from '../netlify/lib/devloop/protectionEvidence';
 
 const SITE = '00000000-1111-4222-8333-444444444444';
 const DEP = 'aaaaaaaaaaaaaaaaaaaaaaaa';
@@ -12,17 +12,19 @@ type Route = unknown | ((n: number) => unknown);
 /** 경로별 모의 응답. Response 면 그대로, 함수면 호출 횟수(0부터)를 받는다. 없는 경로는 404 */
 function api(kind: 'netlify' | 'github', routes: Record<string, Route>) {
   const calls: Array<{ method?: string; path: string }> = [];
+  const headers: Headers[] = [];
   const base = kind === 'netlify' ? 'https://api.netlify.com/api/v1' as const : 'https://api.github.com' as const;
   const client = new ReadOnlyJson(base, 'mock', async (url, init) => {
     const path = url.slice(base.length);
     const n = calls.filter((c) => c.path === path).length;
     calls.push({ method: init.method, path });
+    headers.push(new Headers(init.headers));
     if (!(path in routes)) return new Response('{}', { status: 404 });
     const r = routes[path];
     const v = typeof r === 'function' ? (r as (n: number) => unknown)(n) : r;
     return v instanceof Response ? v : Response.json(v);
   });
-  return { client, calls };
+  return { client, calls, headers };
 }
 const S = `/sites/${SITE}`;
 const L = `${S}/deploys?production=true&latest-published=true`;
@@ -76,17 +78,47 @@ const verify = { context: 'verify', integration_id: 15368 };
 const set = { id: 7, source: REPO, source_type: 'Repository', target: 'branch', enforcement: 'active', bypass_actors: [] as unknown[],
               conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] as string[] } },
               rules: [{ type: 'pull_request' }, { type: 'required_status_checks', parameters: { required_status_checks: [verify] } }] };
-const refs = (include: string[], exclude: string[] = []) => ({ [SET]: { ...set, conditions: { ref_name: { include, exclude } } } });
-const github = (over: Record<string, Route> = {}) => api('github', { [RULES]: [prRule, ciRule(verify)], [SET]: set, ...over });
+const INFO = `/repos/${REPO}`;
+const info = { full_name: REPO, default_branch: 'main' };
+const refs = (include: unknown[], exclude: string[] = []) => ({ [SET]: { ...set, conditions: { ref_name: { include, exclude } } } });
+const github = (over: Record<string, Route> = {}) => api('github', { [RULES]: [prRule, ciRule(verify)], [SET]: set, [INFO]: info, ...over });
 const hiddenSet = { ...set, bypass_actors: undefined }; // JSON 직렬화 때 필드가 사라진다
 
 describe('GitHub 보호 규칙', () => {
   it('PR·CI 필수 + 우회 목록이 빈 배열로 보일 때만 통과', async () => {
     const g = github();
     expect(await readBranchProtection(g.client, REPO, 'main')).toEqual({ ok: true, value: { rulesetIds: [7] } });
-    expect(g.calls).toEqual([RULES, SET, RULES].map((path) => ({ method: 'GET', path })));
-    expect((await readBranchProtection(github(refs(['refs/heads/main'])).client, REPO, 'main')).ok).toBe(true);
+    expect(g.calls).toEqual([RULES, SET, INFO, RULES].map((path) => ({ method: 'GET', path })));
   });
+  it.each(['refs/heads/main', '~ALL'])('기본 브랜치와 무관한 조건 %s 은 저장소 조회 없이 인정', async (v) => {
+    const g = github({ ...refs([v]), [INFO]: new Response('{}', { status: 500 }) });
+    expect((await readBranchProtection(g.client, REPO, 'main')).ok).toBe(true);
+  });
+  it('모든 GitHub 요청에 확인한 API 버전을 고정하고 Netlify 에는 보내지 않는다', async () => {
+    const [g, n] = [github(), netlify()];
+    await readBranchProtection(g.client, REPO, 'main');
+    await readDeployLock(n.client, SITE);
+    expect(GITHUB_API_VERSION).toBe('2026-03-10');
+    expect(g.headers.map((h) => [h.get('x-github-api-version'), h.get('accept')])).toEqual(Array(4).fill(['2026-03-10', 'application/vnd.github+json']));
+    expect(n.headers.map((h) => h.get('x-github-api-version'))).toEqual(Array(4).fill(null));
+  });
+  // 두 번의 목록 조회가 같은 값을 돌려줘도 형식이 어긋난 항목이 섞이면 거부한다
+  it.each<[string, unknown]>([
+    ['null', null], ['문자열', 'deletion'], ['배열', []], ['type 없음', { ...from }], ['type 숫자', { ...from, type: 1 }],
+    ['parameters 문자열', { ...from, type: 'deletion', parameters: 'x' }], ['ruleset 출처 없음', { type: 'deletion' }],
+    ['ruleset_id 문자열', { ...from, type: 'deletion', ruleset_id: '7' }],
+    ['검사 항목 null', { ...ciRule(verify), parameters: { required_status_checks: [verify, null] } }],
+    ['검사 앱 ID 문자열', ciRule({ ...verify, integration_id: '15368' })], ['검사 목록 없음', { ...ciRule(verify), parameters: {} }],
+  ])('정상 PR·CI 규칙 옆의 잘못된 항목(%s) → 거부', async (_n, bad) => {
+    const listed = github({ [RULES]: [prRule, ciRule(verify), bad] });
+    expect(await readBranchProtection(listed.client, REPO, 'main')).toEqual({ ok: false, reason: 'GITHUB_RULES_MALFORMED' });
+  });
+  it.each<[string, unknown]>([['null', null], ['숫자', 1], ['객체', {}], ['빈 문자열', ''], ['모르는 별칭', '~OTHER'], ['접두어 없음', 'main']])(
+    '유효한 조건 옆의 잘못된 include 원소(%s) → 거부', async (_n, bad) => {
+      for (const good of ['refs/heads/main', '~ALL', '~DEFAULT_BRANCH']) {
+        expect(await readBranchProtection(github(refs([good, bad])).client, REPO, 'main')).toEqual({ ok: false, reason: 'GITHUB_RULESET_TARGET_UNVERIFIED' });
+      }
+    });
   it.each<[string, Record<string, Route>, string]>([
     ['bypass_actors 미표시(읽기 토큰)', { [SET]: hiddenSet }, 'GITHUB_BYPASS_NOT_VISIBLE'],
     ['bypass_actors null', { [SET]: { ...set, bypass_actors: null } }, 'GITHUB_BYPASS_NOT_VISIBLE'],
@@ -106,6 +138,11 @@ describe('GitHub 보호 규칙', () => {
     ['상세 규칙 없음', { [SET]: { ...set, rules: undefined } }, 'GITHUB_RULESET_RULES_MISMATCH'],
     ['적용 대상이 다른 브랜치로 변경', refs(['refs/heads/dev']), 'GITHUB_RULESET_TARGET_UNVERIFIED'],
     ['main 제외 추가', refs(['~ALL'], ['refs/heads/main']), 'GITHUB_RULESET_TARGET_UNVERIFIED'],
+    ['상세 규칙에 잘못된 항목', { [SET]: { ...set, rules: [...set.rules, null] } }, 'GITHUB_RULESET_RULES_MISMATCH'],
+    ['~DEFAULT_BRANCH 인데 기본 브랜치가 다름', { [INFO]: { ...info, default_branch: 'dev' } }, 'GITHUB_DEFAULT_BRANCH_UNVERIFIED'],
+    ['~DEFAULT_BRANCH 인데 기본 브랜치 값 없음', { [INFO]: { full_name: REPO } }, 'GITHUB_DEFAULT_BRANCH_UNVERIFIED'],
+    ['~DEFAULT_BRANCH 인데 다른 저장소 응답', { [INFO]: { ...info, full_name: 'example/other' } }, 'GITHUB_DEFAULT_BRANCH_UNVERIFIED'],
+    ['~DEFAULT_BRANCH 인데 저장소 조회 실패', { [INFO]: new Response('{}', { status: 403 }) }, 'GITHUB_REPO_HTTP_403'],
     ['적용 조건 없음', { [SET]: { ...set, conditions: undefined } }, 'GITHUB_RULESET_TARGET_UNVERIFIED'],
     ['최종 목록에서 verify 제거', { [RULES]: (n: number) => (n ? [prRule] : [prRule, ciRule(verify)]) }, 'GITHUB_RULES_CHANGED'],
     ['최종 목록 확인 불가', { [RULES]: (n: number) => (n ? new Response('{}', { status: 503 }) : [prRule, ciRule(verify)]) }, 'GITHUB_RULES_HTTP_503'],

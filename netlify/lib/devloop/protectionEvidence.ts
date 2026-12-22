@@ -3,7 +3,7 @@
  *   - GET 만 보낸다. 잠금·해제·배포·병합·승인 기능이 없다. 토큰은 호출자가 주입하며 여기서 환경변수를 읽지 않는다.
  *   - 여러 조회는 원자적이지 않다. ok 는 조회 시점의 관측 증거일 뿐 이후 상태를 보장하지 않는다.
  *   - 응답이 없거나 형식이 불명확하면 모두 거부한다(fail-closed). 결과에는 사유 코드만 담고 원문·토큰은 담지 않는다.
- * 근거: Netlify OpenAPI(listSiteDeploys·getSite·lockDeploy), GitHub REST(rules/branches, rulesets — bypass_actors 는 쓰기 권한자에게만 반환)
+ * 근거: Netlify OpenAPI(listSiteDeploys·getSite·lockDeploy), GitHub REST 2026-03-10(rules/branches, rulesets, repos — bypass_actors 는 쓰기 권한자에게만 반환)
  */
 import { isDeepStrictEqual } from 'node:util';
 import type { FetchLike } from '../worker/providers.ts';
@@ -11,6 +11,8 @@ import { CI_VERIFY_JOB } from './review.ts';
 
 /** github.com 의 GitHub Actions 앱 ID. 필수 검사가 이 앱에 묶이지 않으면 다른 주체가 같은 이름의 성공을 만들 수 있다 */
 export const GITHUB_ACTIONS_APP_ID = 15368;
+/** 계약을 확인한 GitHub REST 버전. 생략하면 서버 기본 버전이 바뀔 수 있어 모든 GitHub 요청에 고정한다 */
+export const GITHUB_API_VERSION = '2026-03-10';
 const PAGE = 100;
 const ID = /^[A-Za-z0-9-]{8,64}$/;
 const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
@@ -29,10 +31,12 @@ export class ReadOnlyJson {
   async get(path: string): Promise<Evidence<unknown>> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
+    const contract: Record<string, string> = this.base === 'https://api.github.com'
+      ? { accept: 'application/vnd.github+json', 'x-github-api-version': GITHUB_API_VERSION } : { accept: 'application/json' };
     try {
       const res = await this.fetchFn(`${this.base}${path}`, {
         method: 'GET', redirect: 'error', signal: ctrl.signal,
-        headers: { accept: 'application/json', authorization: `Bearer ${this.token}`, 'user-agent': 'white2-ai-marketing-devloop' },
+        headers: { ...contract, authorization: `Bearer ${this.token}`, 'user-agent': 'white2-ai-marketing-devloop' },
       });
       if (res.status !== 200) return deny(`HTTP_${res.status}`);
       return { ok: true, value: await res.json() };
@@ -76,26 +80,46 @@ export async function readDeployLock(api: ReadOnlyJson, siteId: string): Promise
   return { ok: true, value: { siteId, deployId: before.value } };
 }
 
-const isPrRule = (x: Obj | null) => x?.type === 'pull_request';
-const isCiRule = (x: Obj | null) => {
-  const checks = x?.type === 'required_status_checks' ? obj(x.parameters)?.required_status_checks : null;
-  return Array.isArray(checks) && checks.some((c) => obj(c)?.context === CI_VERIFY_JOB && obj(c)?.integration_id === GITHUB_ACTIONS_APP_ID);
+const text = (v: unknown): v is string => typeof v === 'string' && v !== '';
+/** 규칙 배열. 원소가 하나라도 규칙 객체가 아니거나 상태 검사 항목 형식이 어긋나면 전체를 null(거부)로 본다 */
+const ruleList = (v: unknown): Obj[] | null => {
+  if (!Array.isArray(v)) return null;
+  const list = v.map(obj);
+  const valid = (x: Obj | null): x is Obj => {
+    if (!x || !text(x.type) || (x.parameters !== undefined && !obj(x.parameters))) return false;
+    if (x.type !== 'required_status_checks') return true;
+    const checks = obj(x.parameters)?.required_status_checks;
+    return Array.isArray(checks) && checks.map(obj).every((c) => c !== null && text(c.context)
+      && (c.integration_id === undefined || Number.isSafeInteger(c.integration_id)));
+  };
+  return list.every(valid) ? list : null;
 };
-/** ruleset 상세의 적용 조건이 기준 브랜치를 포함하는가. 제외 목록·패턴은 해석하지 않고 거부한다 */
-const targets = (conditions: unknown, branch: string) => {
+const hasSource = (x: Obj) => text(x.ruleset_source_type) && text(x.ruleset_source) && Number.isSafeInteger(x.ruleset_id);
+const isPrRule = (x: Obj) => x.type === 'pull_request';
+const isCiRule = (x: Obj) => x.type === 'required_status_checks'
+  && (obj(x.parameters)?.required_status_checks as Obj[]).some((c) => c.context === CI_VERIFY_JOB && c.integration_id === GITHUB_ACTIONS_APP_ID);
+/** ruleset 적용 조건이 기준 브랜치를 포함하는가. default = 실제 기본 브랜치 확인이 더 필요. 제외 목록·형식이 어긋난 include 는 거부 */
+const targets = (conditions: unknown, branch: string): 'yes' | 'default' | 'no' => {
   const ref = obj(obj(conditions)?.ref_name);
-  return Array.isArray(ref?.include) && Array.isArray(ref.exclude) && ref.exclude.length === 0
-    && ref.include.some((v) => v === `refs/heads/${branch}` || v === '~DEFAULT_BRANCH' || v === '~ALL');
+  const include = ref?.include;
+  if (!Array.isArray(include) || !Array.isArray(ref?.exclude) || ref.exclude.length > 0) return 'no';
+  if (!include.every((v) => v === '~ALL' || v === '~DEFAULT_BRANCH' || (typeof v === 'string' && /^refs\/heads\/\S+$/.test(v)))) return 'no';
+  if (include.includes('~ALL') || include.includes(`refs/heads/${branch}`)) return 'yes';
+  return include.includes('~DEFAULT_BRANCH') ? 'default' : 'no';
 };
 
-/** 기준 브랜치에 PR 필수 + CI 필수 규칙이 실제 적용되고, 그 규칙을 담은 ruleset 에 우회 주체가 없음이 보이는가 */
+/**
+ * 기준 브랜치에 PR 필수 + CI 필수 규칙이 실제 적용되고, 그 규칙을 담은 ruleset 에 우회 주체가 없음이 보이는가.
+ * 규칙의 등록만 본다. GitHub 은 건너뛴 verify 도 통과로 보므로 ok 는 검증이 실제로 실행됐다는 증거가 아니다.
+ */
 export async function readBranchProtection(api: ReadOnlyJson, repo: string, branch: string): Promise<Evidence<{ rulesetIds: number[] }>> {
   if (!REPO.test(repo) || repo.includes('..') || !BRANCH.test(branch) || branch.includes('..')) return deny('GITHUB_INVALID_REF');
-  const applied = async (): Promise<Evidence<Array<Obj | null>>> => {
+  const applied = async (): Promise<Evidence<Obj[]>> => {
     const r = await api.get(`/repos/${repo}/rules/branches/${branch}?per_page=${PAGE}`);
     if (!r.ok) return deny(`GITHUB_RULES_${r.reason}`);
-    if (!Array.isArray(r.value)) return deny('GITHUB_RULES_MALFORMED');
-    return r.value.length >= PAGE ? deny('GITHUB_RULES_INCOMPLETE') : { ok: true, value: r.value.map(obj) };
+    const list = ruleList(r.value);
+    if (!list?.every(hasSource)) return deny('GITHUB_RULES_MALFORMED');
+    return list.length >= PAGE ? deny('GITHUB_RULES_INCOMPLETE') : { ok: true, value: list };
   };
   const rules = await applied();
   if (!rules.ok) return rules;
@@ -107,7 +131,7 @@ export async function readBranchProtection(api: ReadOnlyJson, repo: string, bran
   const ids = new Set<number>();
   for (const x of [...pr, ...ci]) {
     // 상위(조직) ruleset 은 저장소 자격으로 우회 목록을 입증하지 못하므로 인정하지 않는다
-    if (x?.ruleset_source_type !== 'Repository' || x.ruleset_source !== repo || !Number.isSafeInteger(x.ruleset_id)) {
+    if (x.ruleset_source_type !== 'Repository' || x.ruleset_source !== repo) {
       return deny('GITHUB_RULESET_SOURCE_UNVERIFIED');
     }
     ids.add(x.ruleset_id as number);
@@ -122,9 +146,16 @@ export async function readBranchProtection(api: ReadOnlyJson, repo: string, bran
     if (!Array.isArray(set.bypass_actors)) return deny('GITHUB_BYPASS_NOT_VISIBLE');
     if (set.bypass_actors.length > 0) return deny('GITHUB_BYPASS_PRESENT');
     // 목록을 읽은 뒤 규칙·적용 조건이 바뀌었을 수 있으므로 상세에도 같은 필수 규칙이 있어야 한다
-    if (!targets(set.conditions, branch)) return deny('GITHUB_RULESET_TARGET_UNVERIFIED');
-    const own = Array.isArray(set.rules) ? set.rules.map(obj) : [];
-    if ((pr.some((x) => x?.ruleset_id === id) && !own.some(isPrRule)) || (ci.some((x) => x?.ruleset_id === id) && !own.some(isCiRule))) {
+    const target = targets(set.conditions, branch);
+    if (target === 'no') return deny('GITHUB_RULESET_TARGET_UNVERIFIED');
+    if (target === 'default') {
+      const r = await api.get(`/repos/${repo}`);
+      if (!r.ok) return deny(`GITHUB_REPO_${r.reason}`);
+      const info = obj(r.value);
+      if (info?.full_name !== repo || info.default_branch !== branch) return deny('GITHUB_DEFAULT_BRANCH_UNVERIFIED');
+    }
+    const own = ruleList(set.rules);
+    if (!own || (pr.some((x) => x.ruleset_id === id) && !own.some(isPrRule)) || (ci.some((x) => x.ruleset_id === id) && !own.some(isCiRule))) {
       return deny('GITHUB_RULESET_RULES_MISMATCH');
     }
   }
