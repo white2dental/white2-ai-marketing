@@ -20,7 +20,7 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
   open: boolean;
   onChanged: () => void;
 }) {
-  const userId = useAuth().session?.user.id;
+  const token = useAuth().session?.access_token;
   const [file, setFile] = useState<File | null>(null);
   const [role, setRole] = useState('facility_photo');
   const [sens, setSens] = useState('none');
@@ -143,7 +143,8 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
           </div>
         </>
       )}
-      {canEdit && open && <IngestTestPanel key={`${contentId}:${userId}`} contentId={contentId} onChanged={onChanged} />}
+      {/* 토큰은 비교용 key 로만 쓴다: 같은 사용자라도 세션이 바뀌거나 로그아웃하면 적재·미리보기를 모두 버린다 */}
+      {canEdit && open && <IngestTestPanel key={`${contentId}:${token}`} contentId={contentId} onChanged={onChanged} />}
     </Panel>
   );
 }

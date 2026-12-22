@@ -22,7 +22,7 @@ function IngestPreview({ path }: { path: string }) {
 }
 
 const IDLE = { busy: false, path: '', error: '' };
-/** 공식 시험 의뢰에만 고정 합성 PNG 적재 버튼을 보인다. 역할·단계와 의뢰·계정별 초기화(key)는 자산 패널이 맡는다 */
+/** 공식 시험 의뢰에만 고정 합성 PNG 적재 버튼을 보인다. 역할·단계와 의뢰·세션별 초기화(key)는 자산 패널이 맡는다 */
 export function IngestTestPanel({ contentId, onChanged }: { contentId: string; onChanged: () => void }) {
   const marker = useAsyncData(useCallback(() => studioIsTest(contentId), [contentId]));
   const [state, setState] = useState(IDLE);

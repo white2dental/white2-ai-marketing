@@ -33,9 +33,9 @@ const reply = (body: unknown, status = 200) => fetchFn.mockImplementation(async 
 const pending = () => new Promise((r) => { settle = r; });
 const open = (rank = 20) => act(async () => {
   router = createMemoryRouter([{ path: '/:contentId', element: h(StudioDetailPage) }], { initialEntries: ['/c-1'] });
-  view = create(page('u-1', rank));
+  view = create(page(TOKEN, rank));
 });
-const page = (id: string, rank = 20) => h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: rank }, session: { user: { id } } } as never }, h(RouterProvider, { router }));
+const page = (token: string | null = TOKEN, rank = 20) => h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: rank }, session: token && { access_token: token, user: { id: 'u-1' } } } as never }, h(RouterProvider, { router }));
 const button = (label = '합성 PNG') => view.root.findAllByType('button').find((b: { children: string[] }) => b.children.join('').includes(label));
 const click = (label?: string, times = 1) => act(async () => { const b = button(label); while (times--) b.props.onClick(); });
 const img = () => view.root.findAllByType('img')[0];
@@ -140,9 +140,26 @@ it('미리보기 재시도·이탈 → 늦은 blob URL 해제', async () => {
   expect(img()).toBeUndefined();
 });
 
+it.each([['토큰 변경', 'other'], ['로그아웃', null]])('같은 사용자 %s → 대기 중·표시된 미리보기 모두 폐기', async (_n, token) => {
+  await open();
+  await click();
+  expect(img().props.src).toBe('blob:1');
+  events = [];
+  await act(() => view.update(page(token)));
+  expect([img(), has(OK), events.includes('blob:1')]).toEqual([undefined, false, true]);
+  await act(() => view.update(page()));
+  m.download.mockReturnValueOnce(pending());
+  await click();
+  expect([has(OK), has('불러오는 중')]).toEqual([true, true]);
+  await act(() => view.update(page(token)));
+  events = [];
+  await act(async () => settle(file));
+  expect([img(), has(OK), events]).toEqual([undefined, false, ['blob:2']]);
+});
+
 // 검증 재조회 + 머물 때만 새로고침
 it.each<[string, number, () => unknown]>([
-  ['유지', 2, () => 0], ['탭 전환', 1, () => click('버전 비교')], ['의뢰 전환', 1, () => act(() => router.navigate('/c-2'))], ['계정 전환', 1, () => act(() => view.update(page('u-2')))], ['종료', 1, () => act(() => view.unmount())],
+  ['유지', 2, () => 0], ['탭 전환', 1, () => click('버전 비교')], ['의뢰 전환', 1, () => act(() => router.navigate('/c-2'))], ['같은 사용자 토큰 변경', 1, () => act(() => view.update(page('other')))], ['로그아웃', 1, () => act(() => view.update(page(null)))], ['종료', 1, () => act(() => view.unmount())],
 ])('적재 중 %s → 조회 %i회', async (_n, gets, leave) => {
   await open();
   fetchFn.mockReturnValue(pending());
