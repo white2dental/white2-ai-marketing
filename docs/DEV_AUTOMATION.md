@@ -45,20 +45,18 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 
 ### 3-1. 선택형 점유 요약 (`scripts/devloop-claim-summary.mjs`)
 
-긴 응답이 화면에서 잘려 `run_id` 를 잃는 것을 막을 때만 `devloop.sh claim` 대신 쓴다. 로컬 저장·복구 기능은 없다.
+긴 응답이 잘려 `run_id` 를 잃을 수 있을 때만 `devloop.sh claim` 대신 쓴다.
 
 1. `preflight`(task_id·dispatch_id)로 점유 가능 여부와 작업 지시를 확인한다.
-2. `node scripts/devloop-claim-summary.mjs '{"task_id":"…","dispatch_id":"…","session":"…"}'` 를 한 번 실행한다(기존 claim 1회, 식별자만 출력).
-3. 성공하면 `get_task`(task_id·dispatch_id·run_id)로 `result.task.snapshot.instruction`, `snapshot.messages`, `reviews` 를 **모두** 읽는다. 다 읽기 전에는 개발을 시작하지 않는다.
+2. `node scripts/devloop-claim-summary.mjs '{"task_id":"…","dispatch_id":"…","session":"…"}'` 를 한 번 실행한다.
+3. 성공하면 `get_task`(task_id·dispatch_id·run_id)로 `result.task.snapshot.instruction`, `snapshot.messages`, `reviews` 를 **모두** 읽는다.
    - **화면 잘림**(응답에는 있음): `| jq -r '.result.task.snapshot.instruction'` 처럼 항목별로 다시 불러 끝까지 읽는다.
    - **서버 생략**(응답에 없음): `instruction_truncated`·`messages[].truncated`·`omitted_older_messages` 표시, 또는 표시 없이 잘리는 `reviews`(의견당 3,000자·최근 5건)가 한도에 닿은 경우. 다른 항목으로도 전체를 확인할 수 없으면 **개발을 시작하지 않고** `message`(question) 후 `fail`(retryable=false)로 끝낸다.
 
-| 종료 코드 | `claim` | 뜻과 조치 |
+| 종료 코드(0 성공·2 인자 오류) | `claim` | 뜻과 조치 |
 |---|---|---|
-| 0 | (없음, `ok:true`) | 점유 성공. 3번으로 진행 |
-| 1 | `rejected` | 등록된 점유 전 거부, 점유 안 됨. `NO_FIRED_DISPATCH` 만 프롬프트 규칙대로 30초 뒤 재시도, 그 밖은 종료 |
-| 2 | `not_called` | 인자 오류, 호출하지 않음 |
-| 3 | `unknown` | 통신 단절·형식 오류·식별자 불일치·미등록 오류(서버 문구 미출력). **점유됐을 수 있으므로** 재claim·ID 추정·이전 ID 재사용 없이 종료. |
+| 1 | `rejected` | 점유 전 거부. `NO_FIRED_DISPATCH` 만 프롬프트 규칙대로 30초 뒤 재시도, 그 밖은 종료 |
+| 3 | `unknown` | 통신 단절·HTTP 5xx(본문 무관)·상태/형식/식별자 불일치·미등록 오류. **점유됐을 수 있으므로** 재claim·ID 추정 없이 종료 |
 
 ## 4. 요구사항 ↔ 구현
 

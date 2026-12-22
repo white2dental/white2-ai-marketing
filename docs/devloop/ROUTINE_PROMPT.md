@@ -26,7 +26,7 @@
 - 점유 뒤의 모든 호출(preflight·get_task·progress·submit·fail·message)에는 `run_id` 와 `dispatch_id` 를 함께 보냅니다.
 - 어느 호출에서든 `RUN_LEASE_INVALID`·`RUN_NOT_BOUND_TO_DISPATCH`·`SENSITIVE_PAYLOAD_BLOCKED` 를 받으면 작업이 보류·만료·회수된 것이므로 push·제출 없이 즉시 종료합니다.
 - 다른 오류(이미 진행 중, 정지 등)면 종료합니다. 응답의 `result.run_id`, `result.branch`(예: `claude/devloop-1a2b3c4d`)를 기억합니다.
-- (선택) 응답이 길어 `run_id` 가 화면에서 잘릴 수 있으면 위 claim **대신** `node scripts/devloop-claim-summary.mjs '<같은 인자>'` 를 씁니다(둘 다 실행하지 않음). 성공하면 식별자만 나오므로, 개발 전에 `run_id` 를 넣은 `get_task` 로 작업 지시·최근 지시·검수 의견을 끝까지 읽습니다(docs/DEV_AUTOMATION.md 3-1절). 서버 생략으로 전체를 확인할 수 없으면 개발을 시작하지 말고 message(question) 후 fail(retryable=false)로 종료합니다. `claim` 이 `rejected` 면 `error` 에 위 규칙을 적용하고, `unknown` 이면 다시 claim 하거나 ID 를 추정하지 말고 종료합니다.
+- (선택) 응답이 잘려 `run_id` 를 잃을 수 있으면 위 claim **대신** `node scripts/devloop-claim-summary.mjs '<같은 인자>'` 를 docs/DEV_AUTOMATION.md 3-1절대로 씁니다(둘 다 실행하지 않음). 개발 전에 `get_task` 로 지시·검수 의견 전체를 읽고, `unknown` 이면 재claim·ID 추정 없이 종료합니다.
 
 ### 4. 개발
 - `git fetch origin` 후, 원격에 `<branch>` 가 있으면(재작업) 그 브랜치에서, 없으면 `origin/main` 에서 `<branch>` 를 만듭니다. **이 브랜치에만** push 합니다(`<branch>-<짧은설명>` 도 허용).

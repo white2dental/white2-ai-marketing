@@ -13,5 +13,8 @@ case "$URL" in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) echo '{"ok
 BODY=$(node -e 'const [a,s]=process.argv.slice(1);let x;try{x=JSON.parse(s)}catch{console.error("args must be JSON");process.exit(2)}process.stdout.write(JSON.stringify({action:a,args:x}))' "$ACTION" "$ARGS")
 HDR=()
 if [ -n "${DEVLOOP_TEST_TOKEN:-}" ]; then HDR=(-H "authorization: Bearer ${DEVLOOP_TEST_TOKEN}"); fi
-curl -sS --max-time 30 -X POST "$URL" -H 'content-type: application/json' "${HDR[@]}" --data-binary "$BODY"
+# 선택: DEVLOOP_HTTP_STATUS=1 이면 HTTP 상태를 stderr 끝에 덧붙인다(기본 출력 불변)
+OPT=()
+if [ "${DEVLOOP_HTTP_STATUS:-}" = 1 ]; then OPT=(-w '%{stderr}\nHTTP_STATUS=%{http_code}\n'); fi
+curl -sS --max-time 30 -X POST "$URL" -H 'content-type: application/json' "${HDR[@]}" "${OPT[@]}" --data-binary "$BODY"
 echo
