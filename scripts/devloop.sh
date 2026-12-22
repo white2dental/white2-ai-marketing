@@ -16,10 +16,11 @@ case "$URL" in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) echo '{"ok
 BODY=$(node -e 'const [a,s]=process.argv.slice(1);let x;try{x=JSON.parse(s)}catch{console.error("args must be JSON");process.exit(2)}process.stdout.write(JSON.stringify({action:a,args:x}))' "$ACTION" "$ARGS")
 HDR=()
 if [ -n "${DEVLOOP_TEST_TOKEN:-}" ]; then HDR=(-H "authorization: Bearer ${DEVLOOP_TEST_TOKEN}"); fi
-# claim 은 보내기 전에 이 세션의 이전 기록을 폐기해 거부·통신 실패·중단 뒤에는 복구되지 않게 한다.
-if [ "$ACTION" = claim ]; then node "$RUN_TOOL" drop || true; fi
+# claim 은 보내기 전에 이 세션의 이전 기록을 폐기하고 새 세대를 받는다(거부·통신 실패·중단·늦은 응답 뒤에는 복구되지 않음).
+GEN=''
+if [ "$ACTION" = claim ]; then GEN=$(node "$RUN_TOOL" begin) || GEN=''; fi
 # 출력보다 먼저 최소 식별자를 보존한다(출력이 잘려도 복구 가능). 끝의 x 는 응답의 줄바꿈 보존용.
 RESP=$(RC=0; curl -sS --max-time 30 -X POST "$URL" -H 'content-type: application/json' "${HDR[@]}" --data-binary "$BODY" || RC=$?; printf x; exit "$RC") || { RC=$?; printf '%s' "${RESP%x}"; exit "$RC"; }
 RESP=${RESP%x}
-printf '%s' "$RESP" | node "$RUN_TOOL" after "$ACTION" "$ARGS" || true
+printf '%s' "$RESP" | node "$RUN_TOOL" after "$ACTION" "$ARGS" "$GEN" || true
 printf '%s\n' "$RESP"
