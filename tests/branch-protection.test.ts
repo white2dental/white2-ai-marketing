@@ -22,7 +22,7 @@ const set = { id: 7, source: REPO, source_type: 'Repository', target: 'branch', 
 // PR·CI 가 없는 별도 ruleset
 const SET8 = `${INFO}/rulesets/8`;
 const del = { type: 'deletion' };
-const second = (over: object = {}): Routes => ({ [RULES]: [...good, { ...other, ruleset_id: 8 }], [SET8]: { ...set, id: 8, rules: [del], ...over } });
+const second = (over: object = {}, rule: object = del): Routes => ({ [RULES]: [...good, { ...from, ...rule, ruleset_id: 8 }], [SET8]: { ...set, id: 8, rules: [rule], ...over } });
 const info = { full_name: REPO, default_branch: 'main' };
 type Routes = Record<string, unknown>;
 const status = (code: number) => new Response('{}', { status: code });
@@ -66,6 +66,19 @@ it('PR·CI 없는 ruleset 도 조회, 삭제 규칙 일치 인정', async () => 
   expect(g.calls).toEqual([RULES, SET, INFO, SET8, INFO, RULES, SET, INFO, SET8, INFO]);
   expect((await read({ ...rules(other, ...good), ...own(...good, del) })).ok).toBe(true);
 });
+it('미확인 배열은 순서까지 같아야 인정, 규칙 순서는 무관', async () => {
+  // 허용 필드와 이름만 같은 다른 종류의 배열·중첩 배열 포함
+  const wrap = [(v: unknown) => ({ workflows: v }), (v: unknown) => ({ [HOW]: v, [LIST]: v }), (v: unknown) => ({ x: [{ y: v }] })];
+  const [ab, ba] = [['a', 'b'], ['b', 'a']].map((v) => wrap.map((w) => ({ type: 'workflows', parameters: w(v) })));
+  for (const [i, rule] of ab.entries()) {
+    expect((await read(second({}, rule))).ok).toBe(true);
+    expect(await read(second({ rules: [ba[i]] }, rule))).toEqual(denied('RULESET_RULES_MISMATCH'));
+  }
+  const [a, b] = [second({}, ab[0]), second({}, ba[0])];
+  expect(await read({ ...later(RULES, a[RULES], b[RULES]), ...later(SET8, a[SET8], b[SET8]) })).toEqual(denied('RULES_CHANGED'));
+  expect(await read({ ...rules(prWith({ r: [1, 2] }), ci), ...own(prWith({ r: [2, 1] }), ci) })).toEqual(denied('RULESET_RULES_MISMATCH'));
+  expect((await read({ ...later(RULES, good, [ci, pr]), ...later(SET, set, { ...set, rules: [...set.rules].reverse() }) })).ok).toBe(true);
+});
 it('잘못된 목록 항목 → 거부', async () => {
   const bad = [null, 'deletion', [], from, { ...from, type: 1 }, { ...other, parameters: 'x' }, { type: 'deletion' }, ...['7', 0, -7, 1.5, 2 ** 53].map((v) => ({ ...other, ruleset_id: v })),
     checks(verify, null), checks({ ...verify, integration_id: '15368' }), ciWith({ [LIST]: undefined }), ciWith({ [STRICT]: 'true' }),
@@ -83,7 +96,7 @@ it.each(Object.entries<Routes[]>({
   BYPASS_NOT_VISIBLE: [detail({ bypass_actors: undefined }), detail({ bypass_actors: null }), second({ bypass_actors: undefined })],
   BYPASS_PRESENT: [detail({ bypass_actors: [{ actor_id: 5 }] }), later(SET, set, { ...set, bypass_actors: [{}] }), second({ bypass_actors: [{}] })],
   RULESET_NOT_ACTIVE: [detail({ enforcement: 'evaluate' }), second({ enforcement: 'disabled' })],
-  RULESET_MISMATCH: [detail({ id: 8 }), ...[{ source: 'x/y' }, { source_type: 'Organization' }, { target: 'tag' }].map(second)],
+  RULESET_MISMATCH: [detail({ id: 8 }), ...[{ source: 'x/y' }, { source_type: 'Organization' }, { target: 'tag' }].map((v) => second(v))],
   RULESET_HTTP_403: [{ [SET]: status(403) }, { ...second(), [SET8]: status(403) }],
   PR_NOT_REQUIRED: [rules(ci)],
   CI_NOT_REQUIRED: [rules(pr), rules(pr, checks({ ...verify, ...lint })), rules(pr, checks({ context: 'verify' })), later(RULES, good, [pr])],

@@ -68,14 +68,22 @@ const ruleList = (v: unknown): Obj[] | null => {
 const isCi = (x: Obj) => isChecks(x)
   && ((x.parameters as Obj).required_status_checks as Obj[]).some((c) => c.context === CI_VERIFY_JOB && c.integration_id === ACTIONS_APP_ID);
 
-/** 순서 무관 비교용 */
+/** 객체 키 순서만 무시, 배열 순서는 보존 */
 const canon = (v: unknown): string => {
-  if (Array.isArray(v)) return `[${v.map(canon).sort()}]`;
+  if (Array.isArray(v)) return `[${v.map(canon)}]`;
   const o = obj(v);
   return o ? `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canon(o[k])}`)}}` : JSON.stringify(v);
 };
-/** 모든 종류, 중복 개수 포함 */
-const settings = (list: Obj[]) => canon(list.map((x) => [x.type, x.parameters]));
+/** 순서 무관이 확인된 배열(규칙 종류별). 그 밖의 배열은 순서까지 같아야 한다 */
+const UNORDERED = new Map<unknown, string>([['pull_request', 'allowed_merge_methods'], ['required_status_checks', 'required_status_checks']]);
+/** 규칙 목록 = 순서 없는 다중집합 */
+const multiset = (list: Obj[]) => canon(list.map((x) => {
+  const p = obj(x.parameters);
+  const key = UNORDERED.get(x.type) ?? '';
+  const v = p?.[key];
+  return canon(Array.isArray(v) ? { ...x, parameters: { ...p, [key]: v.map(canon).sort() } } : x);
+}).sort());
+const settings = (list: Obj[]) => multiset(list.map(({ type, parameters }) => ({ type, parameters })));
 
 /** default = 실제 기본 브랜치 확인 필요 */
 const targets = (conditions: unknown, branch: string): 'yes' | 'default' | 'no' => {
@@ -98,7 +106,7 @@ async function readOnce(api: GitHubRead, repo: string, branch: string) {
   if (!rules.some(isCi)) return deny('CI_NOT_REQUIRED');
 
   const ids = [...new Set(rules.map((x) => x.ruleset_id as number))];
-  const seen: unknown[] = [rules];
+  const seen: unknown[] = [multiset(rules)];
   for (const id of ids) {
     const s = await getJson(api, 'RULESET', `/repos/${repo}/rulesets/${id}`);
     if (!s.ok) return s;
@@ -118,7 +126,7 @@ async function readOnce(api: GitHubRead, repo: string, branch: string) {
     }
     const own = ruleList(set.rules);
     if (!own || settings(own) !== settings(rules.filter((x) => x.ruleset_id === id))) return deny('RULESET_RULES_MISMATCH');
-    seen.push(set);
+    seen.push({ ...set, rules: multiset(own) });
   }
   return { ok: true as const, value: { ids, seen: canon(seen) } };
 }
