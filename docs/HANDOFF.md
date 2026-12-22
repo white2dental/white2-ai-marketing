@@ -28,6 +28,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-22 · Claude · Netlify 게시본 잠금 읽기 전용 조회(3ae5eec3, 1차, #44 분할 1) · review — 28c30b0 의 `readDeployLock`·최소 헬퍼·Netlify 회귀만 `netlify/lib/devloop/deployLock.ts` 로 이식(GET 전용, 미연결). GitHub 규칙·CI 증거와 `collectEvidence` 는 #44 에 보존, 후속 분할. check·build 통과, DB 변경 없음. 공식 문서 페이지는 실행 환경에서 차단되어 Netlify 공식 npm `@netlify/open-api` 3.2.0 명세로 확인. 위험: 실제 응답 미확인, 조회 시점 관측일 뿐 승인·병합 근거로 단독 사용 금지
 ### 2026-12-22 · Claude · claim 식별자 요약 래퍼(dcb2fd59, 4차, #43 축소 대체) · review — 3차 검수(88점) 반영: 래퍼만 .curlrc 무시(-q), 거부 필드별 비교. main 병합, check·build 통과, DB 무변경. 위험: 결과 불명 시 임대 만료 대기
 ### 2026-12-22 · Claude · 합성 PNG 적재 서비스(5a7d0435, 3차) · review — 최신 main(fd37bb0) 병합, 이 문서 충돌만 해소(양쪽 기록 보존). 2차 코드·시험은 변경 없이 재검증, check·build 통과, DB 변경 없음. 위험: 2차와 같음
 ### 2026-12-22 · Claude · 합성 PNG 적재 서비스(5a7d0435, 2차) · in_progress(미제출) — 1차 검수(87점) 반영: 호출마다 세션 확인, 같은 토큰·의뢰만 병합, 응답 뒤·재조회 뒤 세션이 바뀌었으면 결과 폐기, 서버 오류는 등록된 코드만 표시(그 밖은 HTTP 상태). 진행 중 로그아웃·계정 전환·미등록 코드 회귀 추가. check·build 통과, DB 변경 없음. **claim 응답 출력을 잘라 run_id 를 잃어 제출하지 못함** — 다음 시도가 이 브랜치를 재검증 후 제출(claim 출력은 파일로 전부 저장할 것). 위험: 진행 중 토큰 갱신도 폐기(재시도 필요), 화면 미연결, 실제 Storage·RLS 미입증
