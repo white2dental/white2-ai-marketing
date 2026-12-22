@@ -92,6 +92,10 @@ it.each<[string, string, () => unknown, number]>([
   ['다른 높이', LIST, () => list({ height: 9 }), 1],
   ['재조회 권한 없음', '권한이 없습니다', () => m.rpc.mockResolvedValue({ error: { code: '42501' } }), 1],
   ['서버 표식 거부', '적재 실패(NOT_TEST_CONTENT)', () => reply({ error: 'NOT_TEST_CONTENT' }, 403), 0],
+  ['서버 검증 거부', '적재 실패(OBJECT_CHANGED)', () => reply({ error: 'OBJECT_CHANGED' }, 409), 0],
+  ['형식만 맞는 미등록 코드', '적재 실패(409)', () => reply({ error: 'SECRET_LOOKING_VALUE' }, 409), 0],
+  ['허용 코드 일부 포함', '적재 실패(403)', () => reply({ error: 'FORBIDDEN TOO_LARGE' }, 403), 0],
+  ['문자열 아닌 코드', '적재 실패(400)', () => reply({ error: ['FORBIDDEN'] }, 400), 0],
   ['코드 없음', '적재 실패(500)', () => reply({}, 500), 0],
   ['비정상 코드', '적재 실패(502)', () => reply({ error: `Bearer ${TOKEN}` }, 502), 0],
   ['연결 실패', '적재 응답 없음', () => fetchFn.mockRejectedValue(new Error(TOKEN)), 0],
@@ -113,4 +117,43 @@ it('비로그인: 요청 0건, 로그인 후 재시도 성공', async () => {
   await expect(ingestTestPng('c-1')).rejects.toMatchObject({ kind: 'forbidden', message: '로그인이 필요합니다.' });
   expect([fetchFn, m.rpc].map((f) => f.mock.calls.length)).toEqual([0, 0]);
   expect(await ingestTestPng('c-1')).toBe(PATH);
+});
+
+// 진행 중 세션 변경: 응답 대기·재조회 대기 두 시점 × 로그아웃·계정 전환
+const session = (t: string | null) => m.getSession.mockResolvedValue({ data: { session: t && { access_token: t } } });
+const CHANGED = { kind: 'conflict', message: expect.stringContaining('세션이 바뀌어') };
+const bearers = () => fetchFn.mock.calls.map(([, init]) => (init as { headers: { authorization: string } }).headers.authorization);
+
+it.each([['로그아웃', null], ['계정 전환', 'user-b-jwt']])('응답 대기 중 %s: 새 호출은 병합되지 않고 이전 결과는 재조회 없이 폐기', async (_n, next) => {
+  const settle: ((r: Response) => void)[] = [];
+  fetchFn.mockImplementation(() => new Promise((r) => { settle.push(r); }));
+  const a = expect(ingestTestPng('c-1')).rejects.toMatchObject(CHANGED);
+  await vi.waitFor(() => expect(settle).toHaveLength(1));
+  session(next);
+  const b = ingestTestPng('c-1');
+  if (!next) await expect(b).rejects.toMatchObject({ kind: 'forbidden', message: '로그인이 필요합니다.' });
+  else await vi.waitFor(() => expect(settle).toHaveLength(2));
+  settle[0](Response.json(good()));
+  await a;
+  expect(m.rpc).not.toHaveBeenCalled();
+  if (next) {
+    // A 가 끝난 뒤에도 B 의 진행 중 요청은 유지되어 B 끼리만 병합
+    const b2 = ingestTestPng('c-1');
+    settle[1](Response.json(good()));
+    expect(await Promise.all([b, b2])).toEqual([PATH, PATH]);
+  }
+  expect(bearers()).toEqual([TOKEN, ...(next ? [next] : [])].map((t) => `Bearer ${t}`));
+});
+
+it.each([['로그아웃', null], ['계정 전환', 'user-b-jwt']])('재조회 대기 중 %s: 결과 폐기, 다시 로그인하면 재시도 성공', async (_n, next) => {
+  let done: (r: unknown) => void = () => {};
+  m.rpc.mockImplementationOnce(() => new Promise((r) => { done = r; }));
+  const a = expect(ingestTestPng('c-1')).rejects.toMatchObject(CHANGED);
+  await vi.waitFor(() => expect(m.rpc).toHaveBeenCalledTimes(1));
+  session(next);
+  done(await m.rpc());
+  await a;
+  session(TOKEN);
+  expect(await ingestTestPng('c-1')).toBe(PATH);
+  expect(fetchFn).toHaveBeenCalledTimes(2);
 });
