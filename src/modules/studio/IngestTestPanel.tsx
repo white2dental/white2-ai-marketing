@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { assetBlobUrl, ingestTestPng, studioIsTest } from '../../services/studioService';
 import { useAsyncData } from '../collaboration/useAsyncData';
 
@@ -7,7 +7,7 @@ const LOADING = { url: '', note: '미리보기 불러오는 중…' };
 function IngestPreview({ path }: { path: string }) {
   const [{ url, note }, setView] = useState(LOADING);
   const [tick, setTick] = useState(0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     let alive = true, made = '';
     assetBlobUrl(path).then((u) => {
       if (!alive) return URL.revokeObjectURL(u);
@@ -25,8 +25,8 @@ export function IngestTestPanel({ contentId, onChanged }: { contentId: string; o
   const marker = useAsyncData(useCallback(() => studioIsTest(contentId), [contentId]));
   const [state, setState] = useState(IDLE);
   const gen = useRef(0);
-  // 이탈·의뢰 전환 시 늦은 결과 폐기
-  useEffect(() => () => { gen.current += 1; }, [contentId]);
+  // 이탈 커밋에서 바로 늦은 결과 폐기
+  useLayoutEffect(() => () => { gen.current += 1; }, [contentId]);
   const run = async () => {
     const mine = ++gen.current;
     setState({ ...IDLE, busy: true });
