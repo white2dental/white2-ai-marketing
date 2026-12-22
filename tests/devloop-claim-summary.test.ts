@@ -1,6 +1,6 @@
 /** claim-summary 래퍼 회귀 — 127.0.0.1 가상 서버만 사용(실제 API 호출 없음) */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -73,12 +73,30 @@ describe('devloop claim-summary', () => {
   });
 
   it.each([
-    ['DB 사유 코드', 400, { error: '42501', message: 'NO_FIRED_DISPATCH' }, 'NO_FIRED_DISPATCH'],
-    ['DB 일반 문구는 옮기지 않음', 400, { error: '22023', message: `${MARK} ${R}` }, 'CLAIM_REJECTED'],
-    ['호출 한도', 429, { error: 'RATE_LIMITED' }, 'RATE_LIMITED'],
-  ])('서버 거부 — %s', async (_n, status, body, error) => {
-    send(JSON.stringify({ ok: false, ...body }), status);
-    await expectFailure(1, { claim: 'rejected', error });
+    ...['NO_FIRED_DISPATCH', 'TASK_NOT_CLAIMABLE', 'TASK_DISPATCH_MISMATCH', 'NOT_DEVLOOP_TASK', 'SENSITIVE_PAYLOAD_BLOCKED'].map((m) => ['42501', m]),
+    ...['STALE_DISPATCH', 'DEVLOOP_DISABLED', 'DEVLOOP_EMERGENCY_STOP', 'WORKER_EMERGENCY_STOP'].map((m) => ['55000', m]),
+  ])('점유 전 거부로 등록된 조합은 rejected — %s %s', async (error, message) => {
+    // 서버 계약 대조: 점유 호출보다 앞에서 그 SQLSTATE 로 발생
+    const sql = readFileSync('supabase/migrations/20261212000100_dev_loop.sql', 'utf8').split('public.agent_claim_task(')[0]!;
+    expect(sql).toContain(/_(DISABLED|STOP)$/.test(message!) ? `then '${message}'` : `raise exception '${message}' using errcode = '${error}'`);
+    send(JSON.stringify({ ok: false, error, message }), 400);
+    await expectFailure(1, { claim: 'rejected', error: message });
+  });
+
+  it('브리지 거부(message 없음)는 rejected', async () => {
+    send('{"ok":false,"error":"RATE_LIMITED","retry_after_seconds":60}', 429);
+    await expectFailure(1, { claim: 'rejected', error: 'RATE_LIMITED' });
+  });
+
+  it.each([
+    ['결과 불명 SQLSTATE + 재시도 사유', '40003', 'NO_FIRED_DISPATCH'],
+    ['등록 사유지만 다른 SQLSTATE', '55000', 'NO_FIRED_DISPATCH'],
+    ['형식만 맞는 미등록 사유', '42501', 'INTERNAL_VIRTUAL_SECRET'],
+    ['등록 사유에 덧붙은 문구', '42501', `NO_FIRED_DISPATCH ${MARK}`],
+    ['미등록 코드', 'INTERNAL_VIRTUAL_SECRET', undefined],
+  ])('미등록 거부는 unknown, 서버 문구 미출력 — %s', async (_n, error, message) => {
+    send(JSON.stringify({ ok: false, error, message }), 400);
+    await expectFailure(3, { claim: 'unknown', error: 'UNCONFIRMED_ERROR' });
   });
 
   it.each([
