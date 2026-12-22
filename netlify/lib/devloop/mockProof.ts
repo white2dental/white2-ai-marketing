@@ -1,6 +1,6 @@
 /**
  * [오프라인 실증 · 어디에도 연결하지 않음] 서명된 실행 신원(OIDC 형식 JWS) 검증 helper.
- * 발급자·대상을 가상 값으로 고정해 실제 GitHub 토큰은 항상 거부된다. 네트워크·로그를 쓰지 않고 오류에 토큰·claim 값을 넣지 않는다.
+ * 발급자·대상이 가상 값이라 실제 GitHub 토큰은 항상 거부된다. 네트워크·로그·토큰 값 노출 없음.
  *
  * 성공은 "고정 키가 서명했고 기대한 저장소·PR·실행·job 신원과 같다" 까지만 뜻한다(approval 은 항상 not_evaluated).
  * 승인 근거로 쓰려면 아래를 서명과 별개인 신뢰 근거(서버 직접 조회)로 모두 확인해야 한다.
@@ -18,6 +18,8 @@ export const MOCK_AUDIENCE = 'white2-devloop-mock-receipt';
 export const WORKFLOW_PATH = '.github/workflows/devloop-ci.yml';
 export const MAX_LIFETIME_SEC = 600;
 const MAX_TOKEN_CHARS = 8192;
+// 잘못된 UTF-8 은 예외, BOM 은 JSON 오류
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 const ID = /^[1-9][0-9]{0,19}$/;
 const SHA = /^[0-9a-f]{40}$/;
@@ -56,7 +58,7 @@ function decode(part: string): Buffer | null {
 
 function decodeObject(part: string): Record<string, unknown> | null {
   try {
-    const v: unknown = JSON.parse(decode(part)?.toString('utf8') ?? '');
+    const v: unknown = JSON.parse(UTF8.decode(decode(part) ?? undefined));
     return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
   } catch {
     return null;
@@ -80,8 +82,8 @@ export function verifyMockProof(token: string, key: PinnedKey, expected: Expecte
   const header = decodeObject(h);
   const signature = decode(s);
   if (!header || !signature) return fail('MALFORMED');
-  // 알고리즘·키는 토큰이 고르지 못한다(jwk·jku·x5u 는 읽지 않음).
-  if (header.alg !== 'RS256' || header.typ !== 'JWT' || header.kid !== key.kid || 'crit' in header) return fail('HEADER_NOT_ALLOWED');
+  // 알고리즘·키·해석 방식은 토큰이 고르지 못한다(b64·crit·jwk 등 다른 필드 거부).
+  if (Object.keys(header).sort().join() !== 'alg,kid,typ' || header.alg !== 'RS256' || header.typ !== 'JWT' || header.kid !== key.kid) return fail('HEADER_NOT_ALLOWED');
   const rsa = { key: key.publicKey, padding: constants.RSA_PKCS1_PADDING };
   if (!verify('sha256', Buffer.from(`${h}.${p}`), rsa, signature)) return fail('BAD_SIGNATURE');
 

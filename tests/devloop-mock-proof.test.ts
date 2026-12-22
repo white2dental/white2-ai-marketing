@@ -1,6 +1,4 @@
-/**
- * 서명 실행 신원 오프라인 실증 시험. 키는 실행마다 새로 만든다. 토큰 원문이 출력되지 않도록 결과 객체만 비교한다.
- */
+// 키는 실행마다 새로 만들고, 토큰 원문이 출력되지 않도록 결과 객체만 비교한다.
 import { createHmac, createPublicKey, generateKeyPairSync, type KeyObject, sign } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,7 +22,7 @@ const CLAIMS: Record<string, unknown> = {
   workflow_ref: 'mock-org/mock-repo/.github/workflows/devloop-ci.yml@refs/pull/7/merge', workflow_sha: 'a'.repeat(40),
 };
 
-const b64 = (v: unknown) => Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64url');
+const b64 = (v: unknown) => (Buffer.isBuffer(v) ? v : Buffer.from(typeof v === 'string' ? v : JSON.stringify(v))).toString('base64url');
 function token(claims: unknown = CLAIMS, header: unknown = HEADER, key: KeyObject = main.privateKey): string {
   const input = `${b64(header)}.${b64(claims)}`;
   return `${input}.${sign('sha256', Buffer.from(input), key).toString('base64url')}`;
@@ -33,7 +31,7 @@ const check = (t: string, expected = EXPECTED, now = NOW) => verifyMockProof(t, 
 const withClaim = (name: string, value: unknown) => check(token({ ...CLAIMS, [name]: value }));
 
 describe('서명 실행 신원(mock) 검증', () => {
-  it('정상 증거는 통과하되 서명·신원 범위만 반환하고 승인은 판단하지 않는다', () => {
+  it('정상 증거도 서명·신원 범위만 반환한다', () => {
     expect(check(token())).toEqual({
       ok: true, scope: 'signature_and_identity_only', approval: 'not_evaluated', jti: 'mock-jti', expiresAt: NOW + 240,
     });
@@ -47,13 +45,12 @@ describe('서명 실행 신원(mock) 검증', () => {
     expect(check(`${h}.${b64({ ...CLAIMS, run_id: '9999' })}.${s}`)).toEqual(bad);
     expect(check(`${h}.${p}.${sig.toString('base64url')}`)).toEqual(bad);
     expect(check(token(CLAIMS, HEADER, other.privateKey))).toEqual(bad);
-    // 토큰에 실린 공개키는 무시
-    expect(check(token(CLAIMS, { ...HEADER, jwk: other.publicKey.export({ format: 'jwk' }) }, other.privateKey))).toEqual(bad);
   });
 
-  it('고정되지 않은 alg·typ·kid·crit 를 거부한다(none, 공개키 HMAC 혼동 포함)', () => {
+  it('정상 키로 서명해도 허용하지 않은 헤더 값·필드를 거부한다', () => {
     const bad = { ok: false, error: 'HEADER_NOT_ALLOWED' };
-    for (const patch of [{ alg: 'none' }, { alg: 'RS512' }, { typ: 'at+jwt' }, { kid: 'mock-2' }, { crit: ['x'] }]) {
+    for (const patch of [{ alg: 'none' }, { alg: 'RS512' }, { typ: 'at+jwt' }, { kid: 'mock-2' }, { kid: undefined }, { crit: ['x'] },
+      { b64: false }, { jwk: {} }]) {
       expect(check(token(CLAIMS, { ...HEADER, ...patch }))).toEqual(bad);
     }
     const input = `${b64({ ...HEADER, alg: 'HS256' })}.${b64(CLAIMS)}`;
@@ -69,7 +66,14 @@ describe('서명 실행 신원(mock) 검증', () => {
     cases.forEach((c, i) => expect(check(c), `사례 ${i}`).toEqual({ ok: false, error: 'MALFORMED' }));
   });
 
-  it('issuer·audience 는 고정 문자열과 정확히 같아야 한다(실제 GitHub 발급자도 거부)', () => {
+  it('정상 키로 서명해도 잘못된 UTF-8·BOM 을 거부한다', () => {
+    const bad = { ok: false, error: 'MALFORMED' };
+    const raw = (v: object) => Buffer.from(JSON.stringify({ ...v, extra: '\xff' }), 'latin1');
+    expect(withClaim('extra', '한글').ok).toBe(true);
+    for (const t of [token(raw(CLAIMS)), token(CLAIMS, raw(HEADER)), token(`\ufeff${JSON.stringify(CLAIMS)}`)]) expect(check(t)).toEqual(bad);
+  });
+
+  it('고정 issuer·audience 가 아니면 거부한다(실제 GitHub 포함)', () => {
     for (const v of ['https://token.actions.githubusercontent.com', `${MOCK_ISSUER}/`, undefined]) {
       expect(withClaim('iss', v)).toEqual({ ok: false, error: 'ISSUER_MISMATCH' });
     }
