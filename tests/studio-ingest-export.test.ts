@@ -46,7 +46,7 @@ it.each([true, false])('목록의 의뢰 폼(공식 시험 %s) → 생성된 상
   vi.mocked(rasterize).mockResolvedValue(png);
   let view = null as ReturnType<typeof create>;
   const router = createMemoryRouter([{ path: '/content-studio', element: h(StudioListPage) }, { path: '/content-studio/:contentId', element: h(StudioDetailPage) }], { initialEntries: ['/content-studio'] });
-  await act(async () => { view = create(h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: 20 } } as never }, h(RouterProvider, { router }))); });
+  await act(async () => { view = create(h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: 20 }, session: { access_token: 't' } } as never }, h(RouterProvider, { router }))); });
   const button = (label: string) => view.root.findAllByType('button').find((b: { children: string[] }) => b.children.join('').includes(label));
   const click = (label: string) => act(async () => button(label).props.onClick());
   const background = () => view.root.findAllByType('label').find((l: { children: unknown[] }) => l.children[0] === '배경 이미지').findByType('select');

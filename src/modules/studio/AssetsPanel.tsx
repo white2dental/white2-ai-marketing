@@ -20,7 +20,10 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
   open: boolean;
   onChanged: () => void;
 }) {
+  // 세션 세대: 토큰이 바뀔 때마다(로그아웃 포함) 1 증가. 토큰은 비교에만 쓴다
   const token = useAuth().session?.access_token;
+  const [session, setSession] = useState({ token, gen: 0 });
+  if (session.token !== token) setSession({ token, gen: session.gen + 1 });
   const [file, setFile] = useState<File | null>(null);
   const [role, setRole] = useState('facility_photo');
   const [sens, setSens] = useState('none');
@@ -143,8 +146,8 @@ export function AssetsPanel({ contentId, assets, canEdit, open, onChanged }: {
           </div>
         </>
       )}
-      {/* 토큰은 비교용 key 로만 쓴다: 같은 사용자라도 세션이 바뀌거나 로그아웃하면 적재·미리보기를 모두 버린다 */}
-      {canEdit && open && <IngestTestPanel key={`${contentId}:${token}`} contentId={contentId} onChanged={onChanged} />}
+      {/* 활성 세션에서만 표시. 같은 사용자라도 세션이 바뀌면 적재·미리보기를 모두 버린다 */}
+      {token && canEdit && open && <IngestTestPanel key={`${contentId}:${session.gen}`} contentId={contentId} onChanged={onChanged} />}
     </Panel>
   );
 }

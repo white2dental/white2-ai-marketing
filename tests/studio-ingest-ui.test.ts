@@ -31,9 +31,9 @@ let router: ReturnType<typeof createMemoryRouter>, view = null as ReturnType<typ
 const list = (x = {}) => { assets = [{ id: 'A', storage_path: PATH, sha256_source: 'server_verified', is_mock: false, mime_type: 'image/png', file_size: 268, width: 8, height: 8, ...x }]; };
 const reply = (body: unknown, status = 200) => fetchFn.mockImplementation(async () => Response.json(body, { status }));
 const pending = () => new Promise((r) => { settle = r; });
-const open = (rank = 20) => act(async () => {
+const open = (rank = 20, token: string | null = TOKEN) => act(async () => {
   router = createMemoryRouter([{ path: '/:contentId', element: h(StudioDetailPage) }], { initialEntries: ['/c-1'] });
-  view = create(page(TOKEN, rank));
+  view = create(page(token, rank));
 });
 const page = (token: string | null = TOKEN, rank = 20) => h(AuthContext.Provider, { value: { profile: { is_active: true, role_rank: rank }, session: token && { access_token: token, user: { id: 'u-1' } } } as never }, h(RouterProvider, { router }));
 const button = (label = '합성 PNG') => view.root.findAllByType('button').find((b: { children: string[] }) => b.children.join('').includes(label));
@@ -146,7 +146,7 @@ it.each([['토큰 변경', 'other'], ['로그아웃', null]])('같은 사용자 
   expect(img().props.src).toBe('blob:1');
   events = [];
   await act(() => view.update(page(token)));
-  expect([img(), has(OK), events.includes('blob:1')]).toEqual([undefined, false, true]);
+  expect([img(), has(OK), events.includes('blob:1'), !!button()]).toEqual([undefined, false, true, !!token]);
   await act(() => view.update(page()));
   m.download.mockReturnValueOnce(pending());
   await click();
@@ -154,7 +154,14 @@ it.each([['토큰 변경', 'other'], ['로그아웃', null]])('같은 사용자 
   await act(() => view.update(page(token)));
   events = [];
   await act(async () => settle(file));
-  expect([img(), has(OK), events]).toEqual([undefined, false, ['blob:2']]);
+  expect([img(), has(OK), events, !!button()]).toEqual([undefined, false, ['blob:2'], !!token]);
+});
+
+it('편집자 프로필·표식 true 라도 세션이 없으면 버튼·표식 조회 없음, 로그인하면 표시', async () => {
+  await open(20, null);
+  expect([!!button(), m.rpc.mock.calls.some(([fn]) => fn === 'studio_is_test')]).toEqual([false, false]);
+  await act(() => view.update(page()));
+  expect(!!button()).toBe(true);
 });
 
 // 검증 재조회 + 머물 때만 새로고침
