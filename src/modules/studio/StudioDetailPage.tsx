@@ -27,6 +27,10 @@ const TAB_LABELS: Record<Tab, string> = { brief: '의뢰·기획', production: '
 
 export function StudioDetailPage() {
   const { contentId = '' } = useParams();
+  return <DetailLoader key={contentId} contentId={contentId} />;
+}
+
+function DetailLoader({ contentId }: { contentId: string }) {
   const load = useCallback(() => getStudio(contentId), [contentId]);
   const q = useAsyncData(load);
   const [tab, setTab] = useState<Tab>('production');
