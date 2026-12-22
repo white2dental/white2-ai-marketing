@@ -68,7 +68,8 @@ export interface NewBrief {
 
 export const listStudio = () => rpc<StudioListRow[]>('studio_list', { p_limit: 200 });
 export const getStudio = (contentId: string) => rpc<StudioDetail>('studio_get', { p_content_id: contentId });
-export const createStudio = (b: NewBrief) => rpc<{ content_id: string; task_id: string }>('studio_create', { p_brief: b });
+export const createStudio = (b: NewBrief, test = false) =>
+  rpc<{ content_id: string; task_id: string }>(test ? 'studio_create_test' : 'studio_create', { p_brief: b });
 export const updatePlan = (contentId: string, plan: Record<string, unknown> | null, concept: Record<string, unknown> | null) =>
   rpc<{ ok: boolean }>('studio_update_plan', { p_content_id: contentId, p_plan: plan, p_concept: concept });
 export const setStage = (contentId: string, to: string, note: string | null) =>
