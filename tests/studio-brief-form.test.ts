@@ -13,7 +13,7 @@ it('실제 폼 제출: 기본 → 일반, 체크 → 시험, 해제 → 일반 �
   const onCreated = vi.fn();
   let view = null as ReturnType<typeof create>;
   m.rpc.mockResolvedValue({ data: { content_id: 'c-9' } });
-  await act(async () => { view = create(h(BriefForm, { onCreated })); });
+  await act(async () => { view = create(h(BriefForm, { onCreated, onLateResult: vi.fn(), onDirty: vi.fn() })); });
   const submit = () => act(async () => view.root.findByType('form').props.onSubmit({ preventDefault: vi.fn() }));
   await submit();
   for (const checked of [true, false]) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { hasMinRole, useAuth } from '../../auth/AuthContext';
 import { Badge } from '../../components/ui/Badge';
@@ -16,7 +16,7 @@ const CHANNELS: Channel[] = ['instagram_feed', 'instagram_story', 'facebook_page
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
 /** 지시 1개로 제작: GPT(카드 문구)·Claude(게시글) 동시 제작 → 교차 검수 → 최종 점검 → 게시 준비 */
-export function CampaignPanel() {
+export function CampaignPanel({ onLeave }: { onLeave: (e: MouseEvent) => void }) {
   const { profile } = useAuth();
   const canEdit = hasMinRole(profile, ROLE_RANK.editor);
   const canDelegate = hasMinRole(profile, ROLE_RANK.admin);
@@ -109,7 +109,7 @@ export function CampaignPanel() {
       )}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
       {data?.map((c) => (
-        <CampaignRow key={c.id} c={c} busy={busy} canEdit={canEdit} canCancel={canDelegate} note={notes[c.id] ?? ''}
+        <CampaignRow key={c.id} c={c} busy={busy} canEdit={canEdit} canCancel={canDelegate} onLeave={onLeave} note={notes[c.id] ?? ''}
           onNote={(v) => setNotes((n) => ({ ...n, [c.id]: v }))}
           onRetry={() => void run(() => retryCampaign(c.id, notes[c.id] ?? ''))}
           onCancel={() => void run(() => cancelCampaign(c.id))} />
@@ -118,13 +118,13 @@ export function CampaignPanel() {
   );
 }
 
-function CampaignRow(p: { c: Campaign; busy: boolean; canEdit: boolean; canCancel: boolean; note: string; onNote: (v: string) => void; onRetry: () => void; onCancel: () => void }) {
+function CampaignRow(p: { c: Campaign; busy: boolean; canEdit: boolean; canCancel: boolean; onLeave: (e: MouseEvent) => void; note: string; onNote: (v: string) => void; onRetry: () => void; onCancel: () => void }) {
   const { c } = p;
   const v = campaignView(c);
   return (
     <div className="campaign-row" data-testid="campaign">
       <div className="row-gap">
-        <Link to={`/content-studio/${c.content_id}`}>{c.title}</Link>
+        <Link to={`/content-studio/${c.content_id}`} onClick={p.onLeave}>{c.title}</Link>
         <Badge tone={v.tone}>{v.label}</Badge>
         <span className="muted small">{CHANNEL_LABELS[c.channel as Channel]} · {c.round}회차 · {fmtDateTime(c.updated_at)}</span>
         {p.canCancel && (v.open) && <button className="btn" disabled={p.busy} onClick={p.onCancel}>중단</button>}
