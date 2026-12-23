@@ -31,9 +31,16 @@ export function StudioDetailPage() {
   const q = useAsyncData(load);
   const [tab, setTab] = useState<Tab>('production');
 
-  if (q.error) return <div className="page"><div className="alert alert-error" role="alert">{q.error.message}</div><Link to="/content-studio">← 목록</Link></div>;
-  if (!q.data) return <div className="loading">불러오는 중…</div>;
-  return <Detail d={q.data} reload={q.reload} tab={tab} setTab={setTab} />;
+  // 새로고침만 실패하면 화면(편집 중인 내용)을 유지하고 오류만 알린다
+  const d = q.data?.content.id === contentId ? q.data : null;
+  if (q.error && !d) return <div className="page"><div className="alert alert-error" role="alert">{q.error.message}</div><Link to="/content-studio">← 목록</Link></div>;
+  if (!d) return <div className="loading">불러오는 중…</div>;
+  return (
+    <>
+      {q.error && <div className="alert alert-error" role="alert">최신 내용을 불러오지 못했습니다(이전 내용 표시 중): {q.error.message} <button className="btn btn-sm" disabled={q.loading} onClick={q.reload}>다시 시도</button></div>}
+      <Detail key={contentId} d={d} reload={q.reload} tab={tab} setTab={setTab} />
+    </>
+  );
 }
 
 function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => void; tab: Tab; setTab: (t: Tab) => void }) {
