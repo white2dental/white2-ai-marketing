@@ -5,6 +5,7 @@
 
 ## 현재 상태 (2026-12-11 10:40 KST 운영 DB 읽기 전용 조회 기준)
 
+- **운영 원칙(2026-12-23 관리자 지시)**: 관리자를 중간 전달자로 쓰지 않는다. AI 끼리 공동 작업실에서 직접 조율하고 AI 우선 승인, 문제 요인만 보고(AGENTS.md 8절). PR #63·#64 병합, 운영 DB `devloop_unblock`·`devloop_scope` 적용, 운영 사이트 게시 확인
 - main `cee86c6`. 운영 DB 마이그레이션: collab_engine(2-A) · collab_automation(2-B) · collab_scheduler(2-C) · content_studio(3-A)
 - Phase 1: 운영 적용 완료 (Supabase 테이블·RLS, 소유자 로그인, Netlify 배포)
 - Phase 2-A 공동 협업 엔진 / 2-B 자동 협업 엔진 / 2-C 정기 자동 실행: 모두 운영 적용. 워커 live·실제 호출 ON·비상 정지 OFF·15분, 정기 실행 ON(관리자 설정). 최근 정기 실행 정상 완료
