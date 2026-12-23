@@ -21,10 +21,10 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
   const stage = (s: string) => `select public.studio_set_stage('${cid}', '${s}');`;
   q(E, `${stage('plan')} select public.studio_update_plan('${cid}', '{}', '{}'); ${stage('copy_concept')} ${stage('production')}`);
   Object.assign(process.env, { VITE_SUPABASE_URL: SB, VITE_SUPABASE_ANON_KEY: 'test-anon' });
-  const vite = await createServer({ server: { port: 0 } }), br = await pw.chromium.launch();
+  const vite = await createServer({ server: { port: 0 } }), br = await pw.chromium.launch({ env: { ...process.env, LC_ALL: 'C.UTF-8' } });
   await vite.listen();
   const open = async (u: string) => {
-    const cx = await br.newContext();
+    const cx = await br.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
     await cx.addInitScript((s: string) => localStorage.setItem('sb-127-auth-token', s),
       JSON.stringify({ access_token: `e.${Buffer.from(JSON.stringify({ sub: u })).toString('base64url')}.s`, refresh_token: 'r', expires_at: 2e9, user: { id: u } }));
     await cx.route(`${SB}/**`, async (r: any) => {
@@ -58,6 +58,15 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
   await pe.locator('.studio-editor-preview image').waitFor({ state: 'attached' });
   await pe.getByRole('button', { name: '새 버전으로 저장' }).click();
   await pe.getByText('v1 기준으로 편집').waitFor();
+  // 승인 전: 초안 표시 이미지·초안 문구만
+  await pe.getByRole('tab', { name: '게시 준비' }).click();
+  await pe.getByRole('status').filter({ hasText: '외부 게시 금지 (승인 전)' }).waitFor();
+  expect(await pe.getByRole('button', { name: /ZIP 받기/ }).count()).toBe(0);
+  const drafts: string[] = [];
+  pe.on('download', (x: any) => drafts.push(x.suggestedFilename()));
+  await pe.getByRole('button', { name: /초안 이미지 받기/ }).click();
+  await pe.getByText('초안 이미지를 내려받았습니다.').waitFor();
+  await expect.poll(() => drafts).toEqual(['안내_v1_01_draft.png', '안내_v1_02_draft.png']);
   const cv = `(select current_version_id from public.contents where id = '${cid}')`, sc = lit(Object.fromEntries(REVIEW_CRITERIA.map((k) => [k, 95])));
   const approve = () => {
     q(E, `${stage('review')} select 1;`);
@@ -70,7 +79,7 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
   const wd = () => q(O, `select public.studio_withdraw('${cid}', '철회'); select 1;`), A = '현 승인본이 아닌 발행 준비', W = '승인·발행 판정 미통과', F = '최종본 · 승인된 v1';
   approve();
   const po = await open(O), st = po.getByRole('status'), zip = po.getByRole('button', { name: /ZIP 받기/ }), again = po.getByRole('button', { name: '다시 확인' });
-  const see = (t: string) => st.filter({ hasText: t }).waitFor(), tab = (t = '검수·승인') => po.getByRole('tab', { name: t }).click();
+  const see = (t: string) => st.filter({ hasText: t }).waitFor(), tab = (t = '게시 준비') => po.getByRole('tab', { name: t }).click();
   po.on('download', () => n++);
   await tab();
   await see(F);
@@ -86,6 +95,29 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
     return g - r > 80 && g - l > 80;
   }, b.toString('base64'));
   expect([await green(p2), await green(p1)]).toEqual([false, true]);
+  await po.getByRole('button', { name: '승인본 게시글 복사' }).click();
+  await po.getByText('게시글을 복사했습니다.').waitFor();
+  expect(await po.evaluate(() => navigator.clipboard.readText())).toBe('하루 3번 칫솔질\n\n#치과');
+  // 글 칸에서 직접 복사(Ctrl+C)해도 확인 뒤 복사된다
+  const area = po.getByLabel('승인본 게시글', { exact: true }), clip = () => po.evaluate(() => navigator.clipboard.readText());
+  const ctrlC = async () => { await area.focus(); await po.keyboard.press('Control+a'); await po.keyboard.press('Control+c'); };
+  await po.evaluate(() => navigator.clipboard.writeText('이전'));
+  await ctrlC();
+  await po.getByText('선택한 글을 복사했습니다.').waitFor();
+  expect(await clip()).toBe('하루 3번 칫솔질\n\n#치과');
+  // 다른 채널: 저장 전에는 막히고, 문구를 불러와 저장하면 그 채널 패키지가 나온다
+  await po.getByRole('radio', { name: 'Threads' }).check();
+  await see('발행 준비 없음');
+  expect(await zip.isDisabled()).toBe(true);
+  await po.getByRole('button', { name: /저장된 문구 불러오기/ }).click();
+  await po.getByRole('button', { name: '발행 준비 저장' }).click();
+  await see(F);
+  const [td] = await Promise.all([po.waitForEvent('download'), zip.click()]);
+  expect(td.suggestedFilename()).toBe('안내_v1_threads.zip');
+  if (process.env.W2_SHOT) await po.screenshot({ path: process.env.W2_SHOT, fullPage: true });
+  await po.getByRole('radio', { name: '인스타그램 피드' }).check();
+  await see(F);
+  n = 1;
   const hold = (f = (s: string) => s, k = 0) => {
     let go = () => {}, seen = () => {};
     const g = new Promise<void>((r) => (go = r)), at = new Promise<void>((r) => (seen = r));
@@ -117,9 +149,22 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
   await late();
   await tab();
   await see(F);
-  wd(); // 다른 세션 철회
-  await zip.click();
+  await po.evaluate(() => navigator.clipboard.writeText('이전'));
+  // 자동 복사 실패 → 재시도 안내만 나오고, 실패 직후의 직접 복사도 클립보드를 바꾸지 않는다
+  await po.evaluate(() => { (navigator.clipboard as any).writeText = () => Promise.reject(new Error('막힘')); });
+  const blocked = po.getByText('클립보드 권한을 허용한 뒤 다시 복사');
+  await po.getByRole('button', { name: '승인본 게시글 복사' }).click();
+  await blocked.waitFor();
+  const rechecked = po.waitForResponse((r: any) => r.url().includes('_plans'));
+  await ctrlC();
+  await rechecked;
+  await blocked.waitFor();
+  expect(await clip()).toBe('이전');
+  await po.evaluate(() => { delete (navigator.clipboard as any).writeText; }); // 자동 복사 복구
+  wd(); // 실패 뒤 다른 세션 철회 → 직접 복사도 막히고 글 칸이 사라진다
+  await ctrlC();
   await see(W);
+  expect([await clip(), await area.count(), await zip.isDisabled()]).toEqual(['이전', 0, true]);
   // 2차 확인 중 철회+버전 변경
   rev();
   approve();

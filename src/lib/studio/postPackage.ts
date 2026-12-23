@@ -1,13 +1,14 @@
 import { rasterize, safeName, sha256Hex } from './export';
 import { renderPage } from './render';
-import type { PublishPlan, StudioDetail } from './types';
+import type { PublishChannel, PublishPlan, StudioDetail } from './types';
 
 export type PlanLink = { manifest_id: string; snapshot: Record<string, unknown> | null; assets?: Record<string, string | null>[] | null };
 const V1 = 'w2.publish_plan.v1';
 
-export function derive(d: StudioDetail, links: Record<string, PlanLink> | null | undefined, shown?: string | null) {
+/** channel 을 주면 그 채널의 가장 최근 발행 준비만 쓴다(목록은 서버가 최신순으로 준다) */
+export function derive(d: StudioDetail, links: Record<string, PlanLink> | null | undefined, shown?: string | null, channel?: PublishChannel) {
   const vid = d.content.current_version_id, cur = d.versions.find((x) => x.id === vid), n = cur?.body.pages.length ?? 0;
-  const plan = d.publish_plans?.find((p) => p.status === 'draft'), link = plan && links?.[plan.id], s = link?.snapshot;
+  const plan = d.publish_plans?.find((p) => p.status === 'draft' && (!channel || p.channel === channel)), link = plan && links?.[plan.id], s = link?.snapshot;
   const m = d.manifests?.find((x) => x.version_id === vid), p = (s?.schema === V1 ? s : plan) as PublishPlan | undefined;
   const o = p?.page_order, ok = Array.isArray(o) && o.length === n && new Set(o).size === n && o.every((x) => Number.isInteger(x) && x >= 1 && x <= n);
   const order = ok ? o.map((x) => x - 1) : [], base = `${safeName(d.content.title)}_v${cur?.version_no}_${p?.channel}`;
@@ -18,6 +19,7 @@ export function derive(d: StudioDetail, links: Record<string, PlanLink> | null |
     [!n || !ok || Number(m?.page_count) !== n, '게시 순서 오류'],
     [plan && !s, '발행 준비 연결 확인 불가'],
     [shown !== undefined && shown !== vid, '화면과 다른 현 버전(새로고침 필요)'],
+    [s && channel && s.channel !== channel, '다른 채널의 발행 준비'],
     [s && (s.schema !== V1 || link?.manifest_id !== m?.id || s.manifest_id !== m?.id || s.version_id !== vid || s.manifest_sha256 !== m?.manifest_sha256), '현 승인본이 아닌 발행 준비'],
   ] as const).filter(([x]) => x).map(([, t]): string => t);
   const text = p ? [p.caption, [p.cta, p.link_url].filter(Boolean).join('\n'), (p.hashtags ?? []).map((t) => (t[0] === '#' ? t : `#${t}`)).join(' ')].filter(Boolean).join('\n\n') : '';

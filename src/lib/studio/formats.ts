@@ -87,6 +87,19 @@ export const CHANNEL_RATIOS: Record<PublishChannel, Exclude<Ratio, 'custom'>[]> 
   youtube_community: ['1:1'],
 };
 
+/**
+ * 채널별 이미지 장수·문구 길이 참고값(2026-12-23 검색 확인, 게시 연동 전 공식 문서 재확인 필요) — 경고로만 사용.
+ * null = 확인된 값 없음. Threads 는 이모지를 UTF-8 바이트 수로 센다.
+ */
+export const CHANNEL_LIMITS: Record<PublishChannel, { images: number | null; text: number | null; note?: string }> = {
+  instagram_feed: { images: 10, text: 2200 },
+  instagram_story: { images: 1, text: null, note: '여러 장은 한 장씩 따로 올림 · 게시글 칸 없음' },
+  facebook_page: { images: null, text: null },
+  threads: { images: 20, text: 500 },
+  google_business_profile: { images: null, text: null },
+  youtube_community: { images: null, text: null },
+};
+
 /** 채널별 권장 규격(의뢰서 기본값 제안용) */
 export const CHANNEL_DEFAULT_RATIO: Record<Channel, Exclude<Ratio, 'custom'>> = {
   instagram_feed: '4:5',

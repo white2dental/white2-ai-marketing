@@ -5,10 +5,10 @@ import { Badge } from '../../components/ui/Badge';
 import { Panel } from '../../components/ui/Panel';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
-import { downloadBlob, rasterize, safeName, svgBlob } from '../../lib/studio/export';
+import { downloadBlob, downloadPages, safeName } from '../../lib/studio/export';
 import { CHANNEL_LABELS, DELIVERABLE_LABELS, DELIVERY_LABELS, NEXT_STAGE, PREV_STAGE, STAGES, STAGE_LABELS, fmtFormat } from '../../lib/studio/formats';
 import { LINT_LABELS } from '../../lib/studio/lint';
-import { newDoc, renderPage, withDraftMark, type RenderAssets } from '../../lib/studio/render';
+import { newDoc, type RenderAssets } from '../../lib/studio/render';
 import type { StudioDetail, StudioVersion } from '../../lib/studio/types';
 import { getStudio, restoreVersion, setStage, updatePlan } from '../../services/studioService';
 import { DataError, toDataError } from '../../services/errors';
@@ -17,13 +17,12 @@ import { AssetsPanel } from './AssetsPanel';
 import { Editor } from './Editor';
 import { PagePreview } from './Preview';
 import { useAssetUrls } from './useAssetUrls';
-import { PostPackagePanel } from './PostPackagePanel';
-import { PublishPanel } from './PublishPanel';
+import { ChannelPrepTab } from './ChannelPrepTab';
 import { ReviewPanel } from './ReviewPanel';
 import { diffDocs, stageTone } from './studioLogic';
 
-type Tab = 'brief' | 'production' | 'compare' | 'review' | 'history';
-const TAB_LABELS: Record<Tab, string> = { brief: '의뢰·기획', production: '제작·미리보기', compare: '버전 비교', review: '검수·승인', history: '이력' };
+type Tab = 'brief' | 'production' | 'compare' | 'review' | 'publish' | 'history';
+const TAB_LABELS: Record<Tab, string> = { brief: '의뢰·기획', production: '제작·미리보기', compare: '버전 비교', review: '검수·승인', publish: '게시 준비', history: '이력' };
 
 export function StudioDetailPage() {
   const { contentId = '' } = useParams();
@@ -31,9 +30,16 @@ export function StudioDetailPage() {
   const q = useAsyncData(load);
   const [tab, setTab] = useState<Tab>('production');
 
-  if (q.error) return <div className="page"><div className="alert alert-error" role="alert">{q.error.message}</div><Link to="/content-studio">← 목록</Link></div>;
-  if (!q.data) return <div className="loading">불러오는 중…</div>;
-  return <Detail d={q.data} reload={q.reload} tab={tab} setTab={setTab} />;
+  // 새로고침만 실패하면 화면(편집 중인 내용)을 유지하고 오류만 알린다
+  const d = q.data?.content.id === contentId ? q.data : null;
+  if (q.error && !d) return <div className="page"><div className="alert alert-error" role="alert">{q.error.message}</div><Link to="/content-studio">← 목록</Link></div>;
+  if (!d) return <div className="loading">불러오는 중…</div>;
+  return (
+    <>
+      {q.error && <div className="alert alert-error" role="alert">최신 내용을 불러오지 못했습니다(이전 내용 표시 중): {q.error.message} <button className="btn btn-sm" disabled={q.loading} onClick={q.reload}>다시 시도</button></div>}
+      <Detail key={contentId} d={d} reload={q.reload} tab={tab} setTab={setTab} />
+    </>
+  );
 }
 
 function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => void; tab: Tab; setTab: (t: Tab) => void }) {
@@ -110,7 +116,7 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
             </Panel>
           ) : (
             <Panel title="현재 버전 미리보기" subtitle={b.stage === 'review' ? '검수 중에는 편집할 수 없습니다(수정 요청 시 수정 단계로).' : undefined}>
-              {current ? <VersionView v={current} title={d.content.title} assets={renderAssets} /> : <div className="muted">아직 버전이 없습니다. 제작 단계에서 만듭니다.</div>}
+              {current ? <VersionView v={current} approved={b.stage === 'approved'} title={d.content.title} assets={renderAssets} /> : <div className="muted">아직 버전이 없습니다. 제작 단계에서 만듭니다.</div>}
             </Panel>
           )}
           <AssetsPanel contentId={d.content.id} assets={d.assets} canEdit={canEdit} open={assetsOpen} onChanged={reload} />
@@ -118,28 +124,21 @@ function Detail({ d, reload, tab, setTab }: { d: StudioDetail; reload: () => voi
       )}
       {tab === 'compare' && <CompareTab d={d} assets={renderAssets} canRestore={canEdit && (b.stage === 'production' || b.stage === 'revision')} onRestored={reload} />}
       {tab === 'review' && (
-        <>
-          <ReviewPanel d={d} canReview={canEdit} canDecide={canAdmin} onChanged={reload} />
-          {(b.stage === 'approved' || b.stage === 'withdrawn') && <PublishPanel d={d} canEdit={canEdit} canAdmin={canAdmin} onChanged={reload} />}
-          {b.stage === 'approved' && <PostPackagePanel d={d} />}
-        </>
+        <ReviewPanel d={d} canReview={canEdit} canDecide={canAdmin} onChanged={reload} />
       )}
+      {tab === 'publish' && <ChannelPrepTab d={d} assets={renderAssets} canEdit={canEdit} canAdmin={canAdmin} onChanged={reload} />}
       {tab === 'history' && <HistoryTab d={d} />}
     </div>
   );
 }
 
-/** 버전 미리보기 + 내려받기(승인·잠금 전에는 "검수용 초안" 표시가 들어감) */
-function VersionView({ v, title, assets }: { v: StudioVersion; title: string; assets: RenderAssets }) {
+/** 버전 미리보기 + 내려받기(승인·잠금 전과 승인 철회 뒤에는 "검수용 초안" 표시가 들어감) */
+function VersionView({ v, approved, title, assets }: { v: StudioVersion; approved: boolean; title: string; assets: RenderAssets }) {
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
   const doc = v.body;
-  const final = v.locked_at !== null && !v.has_mock;
+  const final = approved && v.locked_at !== null && !v.has_mock;
   const base = `${safeName(title)}_v${v.version_no}`;
-  const svgOf = (i: number) => {
-    const s = renderPage(doc, i, assets).svg;
-    return final ? s : withDraftMark(s, doc.format.width, doc.format.height);
-  };
   const dl = async (kind: 'png' | 'jpg' | 'svg' | 'json') => {
     setBusy(true);
     try {
@@ -147,11 +146,7 @@ function VersionView({ v, title, assets }: { v: StudioVersion; title: string; as
         downloadBlob(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }), `${base}.json`);
         return;
       }
-      for (let i = 0; i < doc.pages.length; i++) {
-        const name = `${base}${doc.pages.length > 1 ? `_${String(i + 1).padStart(2, '0')}` : ''}${final ? '' : '_draft'}`;
-        if (kind === 'svg') downloadBlob(svgBlob(svgOf(i)), `${name}.svg`);
-        else downloadBlob(await rasterize(svgOf(i), doc.format.width, doc.format.height, kind === 'png' ? 'image/png' : 'image/jpeg'), `${name}.${kind}`);
-      }
+      await downloadPages(v, title, assets, final, kind);
     } finally {
       setBusy(false);
     }

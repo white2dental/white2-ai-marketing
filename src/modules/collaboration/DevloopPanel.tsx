@@ -120,15 +120,36 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
                 : 'CI 강제를 켭니다. 같은 커밋의 GitHub Actions devloop-ci 성공(워크플로 정의가 main 과 같을 때)이 있어야 검수가 진행됩니다.',
               'CI 설정을 바꿨습니다.')}>{s.ci_required ? 'CI 강제 끄기' : 'CI 강제 켜기'}</button>
           )}
+          {isOwner && d.alerts && (
+            <button className="btn" onClick={() => change(
+              s.auto_approve_low_risk ? { auto_approve_low_risk: false, auto_merge_low_risk: false } : { auto_approve_low_risk: true, auto_approve_scope: 'reviewed' },
+              s.auto_approve_low_risk ? null
+                : 'Claude 가 만들고 GPT 가 검수해 통과한 변경(CI 통과·차단 결함 0건)을 관리자 승인 없이 완료 처리합니다. 승인 장치·로그인·권한·예산·배포 설정 변경만 관리자에게 올라옵니다. 진행하시겠습니까?',
+              '두 AI 승인 설정을 바꿨습니다.')}>{s.auto_approve_low_risk ? '두 AI 승인 끄기' : '두 AI 승인 켜기'}</button>
+          )}
+          {isOwner && s.auto_approve_low_risk && (
+            <button className="btn" onClick={() => change({ auto_merge_low_risk: !s.auto_merge_low_risk },
+              s.auto_merge_low_risk ? null
+                : '자동 승인된 변경을 main 에 자동 병합합니다. Netlify 자동 게시가 잠겨 있지 않으면 운영 사이트에 바로 게시됩니다. 잠금을 확인하셨습니까?',
+              '자동 병합 설정을 바꿨습니다.')}>{s.auto_merge_low_risk ? '자동 병합 끄기' : '자동 병합 켜기'}</button>
+          )}
         </div>
       }
     >
+      {d.alerts && d.alerts.length > 0 && (
+        <div className="alert alert-warning" role="alert">
+          <b>개발 정체 경보</b>
+          <ul>{d.alerts.map((a) => <li key={a.code}>{a.why} · {fmtNumber(a.count)}건</li>)}</ul>
+        </div>
+      )}
       <div className="stat-grid">
         <StatTile label="상태" value={<Badge tone={d.block_reason || conn?.devloop?.routine === false ? 'neutral' : 'good'}>
             {d.block_reason ? BLOCK_LABELS[d.block_reason] ?? d.block_reason : conn?.devloop?.routine === false ? '켜짐 · 실행기 미연동' : '동작 중'}</Badge>}
           hint="켜기·실제 검수 전환 소유자 · 끄기·비상 정지 관리자" />
         <StatTile label="검수 모드" value={<span className="small">{s.review_mode === 'mock' ? '모의 (테스트 작업만)' : '실제 (운영 작업만)'}</span>}
-          hint={`통과 기준 ${s.pass_score}점 · 테스트 증거 ${s.ci_required ? 'CI 필수' : s.allow_self_reported_tests ? '자기보고(명시 허용)' : '자기보고'}`} />
+          hint={`통과 기준 ${s.pass_score}점${d.alerts ? `(저위험 ${Math.min(s.pass_score, s.low_risk_pass_score ?? 85)}점)` : ''} · 테스트 증거 ${s.ci_required ? 'CI 필수' : s.allow_self_reported_tests ? '자기보고(명시 허용)' : '자기보고'}`} />
+        <StatTile label="승인 방식" value={<span className="small">{!s.auto_approve_low_risk ? '관리자 승인' : s.auto_approve_scope === 'reviewed' ? '두 AI 승인' : '저위험만 자동'}</span>}
+          hint={s.auto_merge_low_risk ? '자동 병합 켜짐' : '자동 병합 꺼짐'} />
         <StatTile label="실행기 연결" value={conn?.devloop == null ? '확인 불가' : conn.devloop.routine ? <Badge tone="good">설정됨</Badge> : <NotConnectedBadge text="미연동" />}
           hint="Claude Code 예약 작업 API 트리거 (서버 전용)" />
         <StatTile label="GitHub 읽기" value={conn?.devloop == null ? '확인 불가' : conn.devloop.github ? <Badge tone="good">설정됨</Badge> : <NotConnectedBadge text="미연동" />}
@@ -208,7 +229,7 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
         </div>
       )}
       <p className="small muted">
-        운영 DB 변경·main 병합·배포·유료 호출·발행은 이 자동화가 하지 않습니다. 통과한 결과도 관리자 승인 전에는 완료되지 않으며, 병합·배포는 별도 승인 절차를 따릅니다.
+        운영 DB 변경·배포·유료 호출·발행은 이 자동화가 하지 않습니다. 두 AI 승인을 켜면 통과한 변경은 자동 완료되고, 승인 장치·로그인·권한·예산·배포 설정 변경만 관리자에게 올라옵니다.
         커밋이 바뀌었거나(stale), 과금이 불확실하거나, 실행기가 응답하지 않으면 작업을 보류하고 관리자 판단을 기다립니다.
       </p>
       {msg && <div className="alert alert-info">{msg}</div>}

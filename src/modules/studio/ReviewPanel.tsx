@@ -49,7 +49,7 @@ export function ReviewPanel({ d, canReview, canDecide, onChanged }: { d: StudioD
           <>
             {(d.brief.stage === 'approved' || d.brief.stage === 'withdrawn') ? (
               <div className={`alert ${d.brief.stage === 'approved' ? 'alert-success' : 'alert-warning'}`}>
-                {d.brief.stage === 'approved' ? '승인 완료 · 이 버전은 잠겨 있습니다(발행 가능 여부는 아래 발행 준비에서 다시 판정).' : '승인이 철회되었습니다. 수정 단계에서 새 버전을 만들어 다시 검수받아야 합니다.'}
+                {d.brief.stage === 'approved' ? '승인 완료 · 이 버전은 잠겨 있습니다(발행 가능 여부는 게시 준비 탭에서 다시 판정).' : '승인이 철회되었습니다. 수정 단계에서 새 버전을 만들어 다시 검수받아야 합니다.'}
               </div>
             ) : (
             <div className={`alert ${d.gate.ok ? 'alert-success' : 'alert-warning'}`}>

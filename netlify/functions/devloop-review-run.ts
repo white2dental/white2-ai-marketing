@@ -9,6 +9,7 @@
  */
 import { REVIEW_SIGNATURE_HEADER, verifyReviewTrigger } from '../lib/devloop/dispatcher.ts';
 import { GITHUB_TOKEN_ENV, GitHubRestReader } from '../lib/devloop/github.ts';
+import { MERGE_TOKEN_ENV } from '../lib/devloop/merge.ts';
 import { runDevloopReview } from '../lib/devloop/review.ts';
 import { TRIGGER_SECRET_ENV } from '../lib/worker/scheduler.ts';
 import { envSet, providerFromEnv, serviceRpc } from '../lib/worker/server.ts';
@@ -28,8 +29,9 @@ export default async (req: Request): Promise<void> => {
       return;
     }
     const github = envSet(GITHUB_TOKEN_ENV) ? new GitHubRestReader(process.env[GITHUB_TOKEN_ENV]!.trim()) : null;
-    const r = await runDevloopReview({ rpc, github, providerFor: (platform) => providerFromEnv(platform) }, v.payload.task_id, v.payload.run_id);
-    console.warn(`[devloop-review-run] task=${r.task_id} outcome=${r.outcome} reason=${r.reason ?? '-'} task_status=${r.task_status ?? '-'}`);
+    const mergeToken = envSet(MERGE_TOKEN_ENV) ? process.env[MERGE_TOKEN_ENV]!.trim() : null;
+    const r = await runDevloopReview({ rpc, github, mergeToken, providerFor: (platform) => providerFromEnv(platform) }, v.payload.task_id, v.payload.run_id);
+    console.warn(`[devloop-review-run] task=${r.task_id} outcome=${r.outcome} reason=${r.reason ?? '-'} task_status=${r.task_status ?? '-'} merge=${r.merge ?? '-'}`);
   } catch (e) {
     console.error(`[devloop-review-run] 처리 실패: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown'}`);
   }
