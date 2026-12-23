@@ -58,6 +58,24 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 | 1 | `rejected` | 점유 전 거부. `NO_FIRED_DISPATCH` 만 프롬프트 규칙대로 30초 뒤 재시도, 그 밖은 종료 |
 | 3 | `unknown` | 통신 단절·HTTP 5xx(본문 무관)·상태/형식/식별자 불일치·미등록 오류. **점유됐을 수 있으므로** 재claim·ID 추정 없이 종료 |
 
+### 3-2. 정체 해소 장치 (2026-12-23)
+
+배경: 실제 검수 138건 중 통과 34건, 불합격 중 39건이 88~89점, `INPUT_TOO_LARGE` 보류 17건(입력 토큰 추정이 실제의 약 5.5배).
+
+| 장치 | 동작 | 기본값 |
+|---|---|---|
+| 토큰 추정 | 검수 전용 `estimateReviewTokens`(ASCII 0.6·그 밖 1.5/자). 한도·정산 규칙은 그대로 | 적용 |
+| 위험 등급 | `netlify/lib/devloop/risk.ts` 가 GitHub diff 로 판정. 화면·스타일·새 시험·일부 문서만, 권한·네트워크·승인 관련 줄이 없을 때 low. 그 밖은 모두 standard | 적용 |
+| 저위험 통과 기준 | low + 같은 커밋 CI 통과 + 차단 결함 0건이면 `low_risk_pass_score`(80~100). 그 밖은 `pass_score` | 85 |
+| 자동 승인 | 위 조건으로 통과한 작업을 완료 처리. 사람 결정으로 기록하지 않음(`decided_by` 비움). 켜기 owner, 끄기 admin | OFF |
+| 자동 병합 | 자동 승인된 그 커밋만 1회. main 이 앞서 갔으면 병합하지 않음. 쓰기 토큰 `DEVLOOP_GITHUB_MERGE_TOKEN`(이 저장소만, Contents·Pull requests 쓰기) 필요 | OFF |
+| 정체 경보 | `alerts` 를 관리자 화면·실행기 payload·작업 메시지(6시간 1회)에 표시. 자동으로 작업을 막지는 않음 | 적용 |
+
+적용 순서(관리자): ① PR 병합 → ② 마이그레이션 `20261223000100` 적용 → ③ Netlify 배포 → ④ 예약 작업 프롬프트를 `docs/devloop/ROUTINE_PROMPT.md` 최신본으로 교체 → ⑤ 며칠 관찰 뒤 자동 승인, 이어서 자동 병합을 켠다.
+**자동 병합을 켜기 전 Netlify 자동 게시 잠금을 확인한다** — 잠겨 있지 않으면 병합이 곧 운영 게시다. ②와 ③의 순서가 바뀌어도 기존 90점 기준으로 동작한다.
+
+되돌리기: 스위치를 끄고 `low_risk_pass_score` 를 90 으로 두면 이전 판정 기준과 같다.
+
 ## 4. 요구사항 ↔ 구현
 
 | 요구 | 구현 |

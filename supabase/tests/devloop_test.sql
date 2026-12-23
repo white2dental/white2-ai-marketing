@@ -14,8 +14,8 @@ do $$ begin
     raise exception 'FAIL svc_devloop_* must be service_role only';
   end if;
   if (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-       where n.nspname = 'public' and p.proname like 'svc\_devloop\_%') <> 7 then
-    raise exception 'FAIL expected 7 svc_devloop_* functions';
+       where n.nspname = 'public' and p.proname like 'svc\_devloop\_%') <> 9 then
+    raise exception 'FAIL expected 9 svc_devloop_* functions';
   end if;
   if exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
              where n.nspname = 'public' and p.proname in ('devloop_get_status', 'devloop_update', 'devloop_issue_token', 'devloop_revoke_token')
@@ -187,7 +187,7 @@ do $$ declare j jsonb; tok text := current_setting('w2test.dl_token'); begin
   if not (j ->> 'ok')::boolean or (j -> 'result' -> 'task' -> 'devloop' ->> 'branch_prefix') <> 'claude/devloop-' || left(current_setting('w2test.t1'), 8)
      or (j -> 'result' -> 'system') is null
      or (select array_agg(k order by k) from jsonb_object_keys(j -> 'result' -> 'task') k)
-          <> array['attempt_next', 'devloop', 'max_attempts', 'reviews', 'snapshot', 'status', 'task_id', 'title']
+          <> array['alerts', 'attempt_next', 'devloop', 'max_attempts', 'reviews', 'snapshot', 'status', 'task_id', 'title']
      or j::text ~ '00000000-0000-0000-0000-00000000000[0-9]' then
     raise exception 'FAIL minimal preflight payload: %', j;
   end if;
