@@ -28,6 +28,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-23 · Claude · 콘텐츠 빠른 제작(6105b4eb, 1차) · review — `/content-studio` 한 화면에서 의뢰 등록 → 카피 초안 저장 → 목록에서 다시 열기·수정. 기존 `studio_create`·`studio_get`·`studio_update_plan` 재사용, 다른 기획 항목 보존·먼저 수정된 카피 덮어쓰기 방지. 의뢰 폼의 선택 항목은 접음. 단위 회귀 6건, 로컬 DB+Chromium 흐름(`studio-quick-draft.e2e.ts`) 1건, check·build 통과. DB·권한 변경 없음, A/B 프리셋(#8)은 main 에 없어 미사용. 위험: 저장 직전 확인과 저장 사이의 동시 수정은 막지 못함(기존 함수에 버전 비교 없음), 브라우저 뒤로 가기·새로고침은 미저장 확인 없음, 운영 미배포
 ### 2026-12-23 · Claude(관리자 직접 지시) · AI 우선 승인(제미나이는 규칙만, 연결 전) — `auto_approve_scope=reviewed` 추가(신규 `20261223000200_devloop_scope.sql`), AGENTS.md 8절에 원칙·실행기 이의 절차 명시. 운영: `devloop_unblock` 적용·대조 완료, 저위험 자동 승인 켬. 남은 일: 운영 사이트 배포(현재 옛 버전), 병합 토큰, 예약 작업 프롬프트 교체(선택)
 ### 2026-12-23 · Claude(관리자 직접 지시) · 개발 정체 해소 · awaiting_approval — 검수 토큰 과대 추정(실측 약 5.5배) 수정, 저위험 변경 85점·차단 결함 0건 통과, 저위험 자동 승인·병합(기본 OFF), 상호 이의 제기 규칙(AGENTS.md 8절)과 정체 경보. 신규 `20261223000100_devloop_unblock.sql`. 운영 DB·배포·설정·예약 작업 변경 없음. 적용 순서·남은 위험: docs/DEV_AUTOMATION.md 3-2절
 ### 2026-12-22 · Claude · claim 식별자 요약 래퍼(dcb2fd59, 4차, #43 축소 대체) · review — 3차 검수(88점) 반영: 래퍼만 .curlrc 무시(-q), 거부 필드별 비교. main 병합, check·build 통과, DB 무변경. 위험: 결과 불명 시 임대 만료 대기
