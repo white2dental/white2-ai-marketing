@@ -62,6 +62,17 @@
 - 설정 OFF·한도 0, 불변 단가표, 예약 불변식(NaN 거부), 단가 FOR SHARE 잠금(2세션 시험), RLS·권한 회수, 롤백
 - 다음 분할: 환율·한도, 예약/정산 RPC, 실행기·UI. **늦은 정산 성공 응답 경합은 실행기 단계에서 수정·회귀 시험 필수**. 운영 미적용
 
+### 2026-12-14 · Claude(claude-main 실행기) · [운영 실증] 최신 main 반영 재작업(작업 91322076, 시도 2) · review (CI·GPT 검수 대기)
+- 원인(시도 1): 일반 fetch 로 오래된 main `773e832` 기준 작업 → CI blob 불일치 차단. 이번에는 `git ls-remote origin refs/heads/main` 과 명시 refspec fetch 로 원격 main `a094960` 확인 후 같은 브랜치에 정상 merge(강제 push 없음)
+- 확인: `git merge-base --is-ancestor origin/main HEAD` 통과, `.github/workflows/devloop-ci.yml` blob main·HEAD 일치, main 대비 diff 는 문서 2개(HANDOFF·LIVE_VERIFICATION)뿐
+- 정정: LIVE_VERIFICATION 0절의 기준 main 기록과 '첫 CI' 표현을 현재 상태(CI DB 단계 권한 수정 병합 후)로 갱신. 시도 1 의 CI 차단 기록은 보존
+- 남은 위험: 실제 GitHub Actions verify·실제 GPT API 검수·정산은 이번 제출 후 시스템이 처음 수행(아직 결과 없음). 실행기 프롬프트의 명시 refspec fetch 강제는 별도 개선 후보(이번 범위에서 실행기 무변경)
+
+### 2026-12-14 · Claude(claude-main 실행기) · [운영 실증] 실제 GPT 검수·CI 연동 최종 검증(작업 91322076, 시도 1) · review (CI·GPT 검수 대기)
+- `docs/devloop/LIVE_VERIFICATION.md` 추가: 실제 운영 흐름, CI 필수 게이트, 승인 게이트, 비상 정지, 기존 예산 한도, 미검증·실패 처리 원칙(DEV_AUTOMATION.md·AGENTS.md 기준). 실행 코드·CI·테스트·마이그레이션 무변경
+- preflight 기준 review_mode=live·ci_required=true. 실제 GPT 검수 결과·CI 결과·비용은 아직 없음(미검증으로 기록). DB 적용·배포 완료 시점 기록은 저장소에서 확인 실패
+- 결과: 브랜치가 main `773e832` 기준이라 head 의 CI 워크플로 blob 이 main(PostgreSQL 권한 수정 반영)과 달라 `CI_WORKFLOW_CHANGED` 사전 게이트로 차단(점수 없음, 실제 API 호출·비용·판정 없음). 시도 2에서 보완
+
 ### 2026-12-14 · Claude · [TEST] devloop CI PostgreSQL 권한 오류 보완(작업 40f6d59f, 1번째 시도) · review (모의 판정 대기)
 - 원인: PR #1 run 49205959589 / job 151374263106 에서 `sudo -u postgres` 의 psql 이 러너 체크아웃(/home/runner/work/...)의 `supabase/tests/local_supabase_stub.sql` 을 읽지 못함(Permission denied)
 - 수정: `.github/workflows/devloop-ci.yml` DB 단계만 변경 — 체크아웃 권한은 그대로 두고 test-db.sh·migrations·tests 만 `mktemp -d`(0700) 격리 디렉터리에 복사 후 postgres 소유로 넘겨 실행. 시험 생략·실패 무시·광범위 chmod 없음, scripts/test-db.sh 무변경
