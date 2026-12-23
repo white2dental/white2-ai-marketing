@@ -28,6 +28,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-23 · Claude(관리자 직접 지시) · AI 우선 승인(제미나이는 규칙만, 연결 전) — `auto_approve_scope=reviewed` 추가(신규 `20261223000200_devloop_scope.sql`), AGENTS.md 8절에 원칙·실행기 이의 절차 명시. 운영: `devloop_unblock` 적용·대조 완료, 저위험 자동 승인 켬. 남은 일: 운영 사이트 배포(현재 옛 버전), 병합 토큰, 예약 작업 프롬프트 교체(선택)
 ### 2026-12-23 · Claude(관리자 직접 지시) · 개발 정체 해소 · awaiting_approval — 검수 토큰 과대 추정(실측 약 5.5배) 수정, 저위험 변경 85점·차단 결함 0건 통과, 저위험 자동 승인·병합(기본 OFF), 상호 이의 제기 규칙(AGENTS.md 8절)과 정체 경보. 신규 `20261223000100_devloop_unblock.sql`. 운영 DB·배포·설정·예약 작업 변경 없음. 적용 순서·남은 위험: docs/DEV_AUTOMATION.md 3-2절
 ### 2026-12-22 · Claude · claim 식별자 요약 래퍼(dcb2fd59, 4차, #43 축소 대체) · review — 3차 검수(88점) 반영: 래퍼만 .curlrc 무시(-q), 거부 필드별 비교. main 병합, check·build 통과, DB 무변경. 위험: 결과 불명 시 임대 만료 대기
 ### 2026-12-22 · Claude · 합성 PNG 적재 서비스(5a7d0435, 3차) · review — 최신 main(fd37bb0) 병합, 이 문서 충돌만 해소(양쪽 기록 보존). 2차 코드·시험은 변경 없이 재검증, check·build 통과, DB 변경 없음. 위험: 2차와 같음

@@ -72,6 +72,23 @@ do $$ declare e jsonb := (select low from ev); r uuid; j jsonb; a public.approva
   raise notice 'ok: auto approve + merge claim';
 end $$;
 
+-- 2-b) 두 AI 승인 범위: 사람 확인 사유가 null 로 명시된 통과만. 사유 있음·누락·CI 없음·차단 결함·낮은 점수는 제외
+do $$ declare e jsonb := '{"tests":"ci_passed","blocking_count":0,"risk":{"tier":"standard","area":"product","human":null}}'; begin
+  perform ok(st(rv(95, e)) = 'passed/awaiting_approval', 'scope default low');
+  begin perform cfg('{"auto_approve_scope":"all"}'); raise exception 'FAIL scope value';
+  exception when invalid_parameter_value then null; end;
+  perform cfg('{"auto_approve_scope":"reviewed"}');
+  perform ok(st(rv(90, e)) = 'passed/done', 'reviewed 90');
+  perform ok(st(rv(89, e)) = 'failed/assigned', 'reviewed 89');
+  perform ok(st(rv(95, jsonb_set(e, '{risk,human}', '"GUARDED_PATH"'))) = 'passed/awaiting_approval', 'human reason');
+  perform ok(st(rv(95, e #- '{risk,human}')) = 'passed/awaiting_approval', 'human missing');
+  perform ok(st(rv(95, e || '{"tests":"self_reported"}')) = 'passed/awaiting_approval', 'no ci');
+  perform ok(st(rv(95, e || '{"blocking_count":null}')) = 'passed/awaiting_approval', 'blocking unknown');
+  perform cfg('{"auto_approve_low_risk":false,"auto_merge_low_risk":false}');
+  perform ok(st(rv(95, e)) = 'passed/awaiting_approval', 'switch off wins');
+  raise notice 'ok: two-AI approval scope';
+end $$;
+
 -- 3) 경보: 불합격·근소 미달·내부 작업 쏠림, 알림 6시간 1회, 이의는 다른 쪽이 답하면 닫힘. 실행기 payload·화면에도 같은 값
 do $$ declare e jsonb := '{"tests":"ci_passed","blocking_count":0,"risk":{"tier":"standard","area":"internal"}}'; t uuid; codes text; begin
   for i in 1..12 loop perform rv(88, e); end loop;
@@ -92,7 +109,7 @@ end $$;
 -- 4) 권한: 새 private 함수는 아무도 직접 실행 못 함
 do $$ begin
   perform ok(not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace, unnest('{anon,authenticated,service_role}'::text[]) g
-    where n.nspname = 'private' and p.proname in ('devloop_low_risk', 'devloop_pass_score', 'devloop_alerts', 'devloop_after_review')
+    where n.nspname = 'private' and p.proname in ('devloop_low_risk', 'devloop_pass_score', 'devloop_alerts', 'devloop_after_review', 'devloop_auto_ok')
       and has_function_privilege(g, p.oid, 'execute')), 'private exposed');
 end $$;
 rollback;

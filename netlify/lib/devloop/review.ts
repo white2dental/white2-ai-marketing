@@ -380,8 +380,8 @@ export async function runDevloopReview(deps: ReviewDeps, taskId: string, runId: 
     evidence.blocking_count = blocking;
     const report = await finish({ ...base0, outcome: verdict.passed && !blocking ? 'passed' : 'failed', score: verdict.score,
                                   comment: verdict.comment, criteria: parseCriteria(r.text) });
-    // (9) 저위험 자동 병합: 자동 승인·스위치·비상 정지는 DB 가 다시 판정한다
-    if (report.outcome === 'passed' && lowRisk && deps.mergeToken) {
+    // (9) 자동 병합: 자동 승인·스위치·비상 정지는 DB 가 다시 판정한다
+    if (report.outcome === 'passed' && risk.human === null && deps.mergeToken) {
       const m = await mergeApproved({ rpc, github: gh, token: deps.mergeToken }, reviewId);
       report.merge = `${m.status}${m.reason ? `:${m.reason}` : ''}`;
     }

@@ -67,7 +67,8 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 | 토큰 추정 | 검수 전용 `estimateReviewTokens`(ASCII 0.6·그 밖 1.5/자). 한도·정산 규칙은 그대로 | 적용 |
 | 위험 등급 | `netlify/lib/devloop/risk.ts` 가 GitHub diff 로 판정. 화면·스타일·새 시험·일부 문서만, 권한·네트워크·승인 관련 줄이 없을 때 low. 그 밖은 모두 standard | 적용 |
 | 저위험 통과 기준 | low + 같은 커밋 CI 통과 + 차단 결함 0건이면 `low_risk_pass_score`(80~100). 그 밖은 `pass_score` | 85 |
-| 자동 승인 | 위 조건으로 통과한 작업을 완료 처리. 사람 결정으로 기록하지 않음(`decided_by` 비움). 켜기 owner, 끄기 admin | OFF |
+| 자동 승인 범위 | `auto_approve_scope`: `low`(저위험만) / `reviewed`(두 AI 승인: 90점 통과·CI 통과·차단 결함 0건이고 서버가 사람 확인 사유(`risk.human`)를 찾지 못한 모든 변경). 승인·검수 장치, 로그인·권한, 예산, CI, 배포 설정, 의존성, 규칙 문서, 기존 마이그레이션 수정·데이터 삭제 SQL 은 항상 관리자 | low |
+| 자동 승인 | 범위에 드는 통과 작업을 완료 처리. 사람 결정으로 기록하지 않음(`decided_by` 비움). 켜기 owner, 끄기 admin | OFF |
 | 자동 병합 | 자동 승인된 그 커밋만 1회. main 이 앞서 갔으면 병합하지 않음. 쓰기 토큰 `DEVLOOP_GITHUB_MERGE_TOKEN`(이 저장소만, Contents·Pull requests 쓰기) 필요 | OFF |
 | 정체 경보 | `alerts` 를 관리자 화면·실행기 payload·작업 메시지(6시간 1회)에 표시. 자동으로 작업을 막지는 않음 | 적용 |
 
