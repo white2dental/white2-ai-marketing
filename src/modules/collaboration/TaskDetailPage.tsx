@@ -31,7 +31,6 @@ import {
   agentKind,
   allowedActions,
   buildThread,
-  isInternalDevApproval,
   leaseState,
   taskStatusTone,
   type Role,
@@ -180,8 +179,8 @@ function Detail({ d, onChanged, stale }: { d: CollabTaskDetail; onChanged: () =>
                   <tr key={a.id}>
                     <td className="nowrap">{fmtDateTime(a.requested_at)}</td>
                     <td>
-                      <Badge tone={isInternalDevApproval(a) ? 'neutral' : a.status === 'approved' ? 'good' : a.status === 'pending' ? 'warning' : a.status === 'rejected' ? 'critical' : 'serious'}>
-                        {isInternalDevApproval(a) ? '내부 개발 승인(GPT) · 운영 승인 아님' : APPROVAL_LABELS[a.status]}
+                      <Badge tone={a.status === 'approved' ? 'good' : a.status === 'pending' ? 'warning' : a.status === 'rejected' ? 'critical' : 'serious'}>
+                        {APPROVAL_LABELS[a.status]}
                       </Badge>
                     </td>
                     <td className="nowrap">{fmtDateTime(a.decided_at)}</td>

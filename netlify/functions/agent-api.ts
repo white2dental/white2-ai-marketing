@@ -7,16 +7,14 @@
  * 서버는 토큰만 DB(svc_agent_call)로 전달하고, 에이전트 신원은 DB 가 토큰 해시로 결정한다.
  * 본문에 agent 이름을 넣어도 무시된다(자기 신고 신원 불가). 워커 전용 표시(via, tick_id)는 외부 호출에서 제거한다.
  * 유료 AI API 를 호출하지 않는다.
- *
- * approve_dev_task {task_id, head_sha, comment?}: owner 위임이 켜진 동안만 되는 "내부 개발 승인"(svc_agent_dev_approve).
- * 작업실 상태만 완료로 바꾸며 병합·배포·운영 적용은 하지 않는다. 판정은 모두 DB 가 저장된 검수 증거로 한다.
  */
 import { bearer, json, serviceRpc } from '../lib/worker/server.ts';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const ACTIONS = new Set([
   'heartbeat', 'inbox', 'get_task', 'claim_task', 'update_progress', 'submit_result',
-  'fail_run', 'post_message', 'submit_review', 'create_task', 'approve_dev_task',
+  'fail_run', 'post_message', 'submit_review', 'create_task',
+  'approve_dev_task', // owner 위임 중에만: 내부 완료(운영 승인 아님)
 ]);
 
 export default async (req: Request): Promise<Response> => {
@@ -45,13 +43,13 @@ export default async (req: Request): Promise<Response> => {
   void _tick;
 
   try {
-    const r = action === 'approve_dev_task'
-      ? await rpc.call<{ ok: boolean; error?: string }>('svc_agent_dev_approve', { p_token: token, p_args: clean })
-      : await rpc.call<{ ok: boolean; error?: string }>('svc_agent_call', { p_token: token, p_action: action, p_args: clean });
+    const dev = action === 'approve_dev_task';
+    const r = await rpc.call<{ ok: boolean; error?: string }>(dev ? 'svc_agent_dev_approve' : 'svc_agent_call',
+      { p_token: token, ...(dev ? {} : { p_action: action }), p_args: clean });
     const status = r.ok ? 200
       : r.error === 'RATE_LIMITED' ? 429
       : r.error === 'INVALID_TOKEN' || r.error === 'TOKEN_REVOKED' || r.error === 'TOKEN_EXPIRED' ? 401
-      : r.error === '42501' || r.error === 'DELEGATION_OFF' || r.error === 'AGENT_NOT_DELEGATED' ? 403
+      : r.error === '42501' || r.error === 'DELEGATION_OFF' ? 403
       : 400;
     return json(status, r, status === 429 ? { 'retry-after': '60' } : {});
   } catch {

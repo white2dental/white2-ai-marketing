@@ -134,25 +134,8 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 1. 관리자 화면에서 끄기(또는 비상 정지) → 2. Netlify 환경변수 `DEVLOOP_*` 삭제 또는 이전 배포 게시 → 3. 예약 작업 API 토큰 삭제(claude.ai/code/routines) →
 4. SQL Editor 에서 롤백 SQL 1회(진행 중 검수 호출이 있으면 중단). 작업·메시지·검수·승인·감사·예산 원장은 남는다.
 
-## 10. GPT 내부 개발 승인 위임 (기본 꺼짐, 운영 미적용)
+## 10. GPT 내부 개발 승인 위임 (기본 OFF, 운영 미적용)
 
-실제 검수·CI 를 통과해 `awaiting_approval` 인 devloop 작업을 GPT 가 작업실에서 직접 완료 처리한다. **사람의 운영 승인이 아니다.**
-
-| 구분 | GPT 내부 개발 승인 | 사람 승인 |
-|---|---|---|
-| 기록 | `approvals.scope='dev_internal'`, `decided_by_agent_id`(실제 에이전트), `decided_by` 비움 | `scope='human'`, `decided_by` |
-| 가능한 결정 | 승인만 | 승인·수정 요청·반려·보류·재개·재시도 |
-| 효과 | 작업 `done`, 메시지·감사 기록 | 같음 + 병합·배포·운영 DB 적용은 사람이 따로 결정 |
-
-- 소비자 확인(저장소 코드 기준): `done`·`approvals` 를 읽는 곳은 대시보드 집계·작업 화면·콘텐츠 발행 판정뿐이고, 병합·배포를 부르는 코드는 없다.
-  발행 판정은 `version_id` 가 있는 승인만 보며, 내부 승인은 제약(`approvals_scope_chk`)으로 콘텐츠·버전을 가질 수 없다. 운영 DB webhook 과 GitHub·Netlify 설정은 **확인 실패**(조회하지 않음).
-  앞으로 `done` 이나 `approved` 를 운영 동작의 조건으로 쓰는 코드는 반드시 `scope='human'` 을 확인해야 한다.
-- 호출: `POST /api/agent`, 기존 GPT 토큰, `{"action":"approve_dev_task","args":{"task_id":"…","head_sha":"<검수된 40자>","comment":"선택"}}`. 같은 요청을 다시 보내면 `idempotent:true`.
-- 서버 확인: 위임 유효·건수, 토큰·에이전트, 비상 정지, 최신 live 검수 통과·점수, 작업·검수·실행의 SHA/PR/브랜치 일치, 저장된 같은 커밋 CI 성공, 검수 독립성·정산, 진행 중 실행 없음, 검수 뒤 변경·새 지시·사람 메시지 없음.
-- 위임은 검수 에이전트(gpt-main) 단위다. 이 에이전트의 유효한 토큰이면 어느 것이든 쓸 수 있으므로 쓰지 않는 토큰은 폐기한다.
-
-**owner 1회 활성화** (이 마이그레이션 적용·배포를 별도로 승인한 뒤): [자동화 화면](https://white2-ai-marketing.netlify.app/collaboration/automation) → 개발 협업 자동화 → `7일 위임 켜기` → 사유 입력. 최대 7일·20건 뒤 자동으로 꺼진다.
-**철회**: 같은 자리의 `철회`(admin 이상, 즉시). 비상 정지로도 막힌다.
-
-**재개(보류 해제)는 후속**: 발사 한도·`CI_TIMEOUT` 보류는 사람이 재개해도 `svc_devloop_poll` 의 누적 횟수·시각 조건에 다시 걸려 곧바로 보류된다. 보류 사유도 자유 문장이라 보안·예산 보류와 안전하게 구분할 수 없다.
-사유 코드 열과 1회 한정 재시도 규칙을 먼저 추가해야 한다. 그때까지 재개·재시도는 관리자만 한다.
+- 켜기(owner)·철회(admin): 자동화 화면 → 개발 협업 자동화. 호출: `POST /api/agent` `{"action":"approve_dev_task","args":{"task_id":"…","head_sha":"<검수된 40자>"}}`
+- 작업은 `done` 이 되지만 `approvals.scope='dev_internal'` 이다. 승인을 운영 동작의 조건으로 쓰는 코드는 `scope='human'` 을 확인해야 한다(현재 그런 코드 없음: 집계·화면·콘텐츠 발행 판정뿐)
+- 재개는 후속: 발사 한도·`CI_TIMEOUT` 보류는 재개해도 poll 누적 조건에 다시 걸리고, 보류 사유가 자유 문장이라 보안·예산 보류와 구분할 수 없다

@@ -498,6 +498,7 @@ begin
   raise notice 'ok: stop between reserve and dispatch blocks the call; committed settlement acked with verdict (33.75원)';
 end $$;
 reset role;
+\ir dev_internal_approval_test.sql
 
 -- 12) 2차 검수 반영: 비운영·정지 무쓰기, 다른 채널 실행 거부, 작업 입력 민감 정보 경계, 새 지시 → superseded, CI 대기 → deferred
 update public.system_settings set value = value || '{"review_mode":"mock","emergency_stop":false}' where key = 'automation.devloop';
