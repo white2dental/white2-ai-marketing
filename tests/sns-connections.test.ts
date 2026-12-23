@@ -15,16 +15,16 @@ vi.mock('../src/auth/AuthContext', () => ({ useAuth: () => ({ profile: { role: m
 const SECRET = 'virtual-sns-token';
 const j = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
 const apiErr = (code: number, sub?: number, status = 400) => j(status, { error: { message: `bad ${SECRET}`, code, error_subcode: sub } });
-type Routes = Record<string, () => Response>;
+type Routes = Record<string, (url: URL) => Response>;
 /** 경로 끝이 일치하는 모의 응답. 목록에 없는 호출은 실패 */
 function meta(routes: Routes) {
-  const calls: { url: URL; method: string }[] = [];
+  const calls: { url: URL; method: string; auth: string | null }[] = [];
   const fetchFn = (async (u: string, init: RequestInit = {}) => {
     const url = new URL(u);
-    calls.push({ url, method: init.method ?? 'GET' });
+    calls.push({ url, method: init.method ?? 'GET', auth: new Headers(init.headers).get('authorization') });
     const key = Object.keys(routes).find((k) => url.pathname.endsWith(k));
     if (!key) throw new TypeError(`unexpected ${u}`);
-    return routes[key]();
+    return routes[key](url);
   }) as typeof fetch;
   return { fetchFn, calls };
 }
@@ -32,14 +32,23 @@ const run = async (c: SnsChannel, routes: Routes) => {
   const s = meta(routes), r = await checkSnsConnection(c, s.fetchFn);
   expect(JSON.stringify(r)).not.toContain(SECRET);
   expect(s.calls.every((x) => x.method === 'GET')).toBe(true);
+  // 토큰은 헤더로만. URL 에는 debug_token 의 input_token 만 허용
+  for (const x of s.calls) {
+    expect(x.auth).toBe(`Bearer ${SECRET}`);
+    expect([...x.url.searchParams].filter(([, v]) => v === SECRET).map(([k]) => k)).toEqual(x.url.pathname.endsWith('/debug_token') ? ['input_token'] : []);
+  }
   return { r, calls: s.calls };
 };
 
 const IG_OK: Routes = { '/me': () => j(200, { user_id: '17', username: 'test_ig' }), '/17/content_publishing_limit': () => j(200, { data: [{ quota_usage: 0 }] }) };
-const perms = (...p: string[]) => () => j(200, { data: p.map((permission) => ({ permission, status: 'granted' })) });
-const FB_PERMS = perms('pages_show_list', 'pages_read_engagement', 'pages_manage_posts');
+const FB_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'];
+/** targets: 권한별 허용 페이지. 없으면 모든 대상 */
+const fbDebug = (targets: Record<string, string[]> = {}, x = {}) => () => j(200, { data: {
+  is_valid: true, expires_at: 0, scopes: FB_SCOPES,
+  granular_scopes: FB_SCOPES.map((scope) => ({ scope, ...(targets[scope] && { target_ids: targets[scope] }) })), ...x,
+} });
 const PAGE = { id: '55', name: '시험 페이지', tasks: ['CREATE_CONTENT'] };
-const FB_OK: Routes = { '/me/permissions': FB_PERMS, '/me/accounts': () => j(200, { data: [PAGE] }) };
+const FB_OK: Routes = { '/debug_token': fbDebug(), '/me/accounts': () => j(200, { data: [PAGE] }) };
 const debug = (x = {}) => () => j(200, { data: { is_valid: true, expires_at: 1_800_000_000, scopes: ['threads_basic', 'threads_content_publish'], ...x } });
 const TH_ME = () => j(200, { id: '99', username: 'test_th' });
 
@@ -81,9 +90,9 @@ describe('공식 API 읽기 전용 확인', () => {
 
   it('Facebook: 권한·대상 페이지·작성 작업을 확인하고 페이지 토큰은 요청하지 않음', async () => {
     const { r, calls } = await run('facebook', FB_OK);
-    expect(r).toMatchObject({ status: 'connected', account: { id: '55', name: '시험 페이지' } });
+    expect(r).toMatchObject({ status: 'connected', account: { id: '55', name: '시험 페이지' }, expires_at: 'never' });
     expect(calls[1].url.searchParams.get('fields')).toBe('id,name,tasks');
-    expect((await run('facebook', { ...FB_OK, '/me/permissions': perms('pages_show_list') })).r)
+    expect((await run('facebook', { ...FB_OK, '/debug_token': fbDebug({}, { scopes: ['pages_show_list'] }) })).r)
       .toMatchObject({ code: 'PERMISSION_MISSING', missing_permissions: ['pages_read_engagement', 'pages_manage_posts'] });
     expect((await run('facebook', { ...FB_OK, '/me/accounts': () => j(200, { data: [{ ...PAGE, tasks: ['ANALYZE'] }] }) })).r.code).toBe('PAGE_TASK_MISSING');
     expect((await run('facebook', { ...FB_OK, '/me/accounts': () => j(200, { data: [] }) })).r.code).toBe('NO_PAGES');
@@ -91,6 +100,41 @@ describe('공식 API 읽기 전용 확인', () => {
     expect((await run('facebook', FB_OK)).r.code).toBe('PAGE_NOT_FOUND');
     vi.stubEnv('FACEBOOK_PAGE_ID', '');
     expect((await run('facebook', FB_OK)).r).toMatchObject({ status: 'failed', code: 'PAGE_NOT_SELECTED', account: null, pages: [{ id: '55', name: '시험 페이지' }] });
+  });
+
+  it('Facebook: 권한이 다른 페이지에만 허용되면 연결로 보지 않음', async () => {
+    const page = (id: string) => ({ ...PAGE, id });
+    const accounts = () => j(200, { data: [page('55'), page('66')] });
+    const other = { '/debug_token': fbDebug({ pages_show_list: ['55', '66'], pages_manage_posts: ['66'] }), '/me/accounts': accounts };
+    expect((await run('facebook', other)).r)
+      .toMatchObject({ status: 'failed', code: 'PAGE_PERMISSION_MISSING', account: { id: '55' }, missing_permissions: ['pages_manage_posts'] });
+    vi.stubEnv('FACEBOOK_PAGE_ID', '66');
+    expect((await run('facebook', other)).r).toMatchObject({ status: 'connected', account: { id: '66' }, missing_permissions: [] });
+    vi.stubEnv('FACEBOOK_PAGE_ID', '');
+    expect((await run('facebook', other)).r).toMatchObject({ code: 'PAGE_NOT_SELECTED', pages: [{ id: '66' }] });
+    expect((await run('facebook', { ...other, '/debug_token': fbDebug({ pages_manage_posts: [] }) })).r).toMatchObject({ code: 'NO_PUBLISHABLE_PAGE', pages: [] });
+    expect((await run('facebook', { ...other, '/debug_token': fbDebug({}, { granular_scopes: undefined }) })).r)
+      .toMatchObject({ status: 'failed', code: 'PAGE_PERMISSION_UNKNOWN' });
+    expect((await run('facebook', { ...other, '/debug_token': fbDebug({}, { is_valid: false }) })).r.code).toBe('TOKEN_INVALID');
+  });
+
+  it('Facebook: 다음 쪽의 페이지도 찾고, 끝까지 못 읽으면 없음으로 판정하지 않음', async () => {
+    const other = { ...PAGE, id: '11' };
+    const next = (after?: string) => ({ next: `https://evil.test/?access_token=${SECRET}`, cursors: { after } });
+    const paged = { ...FB_OK, '/me/accounts': (u: URL) => j(200, u.searchParams.get('after') === 'c1' ? { data: [PAGE], paging: { cursors: { after: 'c2' } } } : { data: [other], paging: next('c1') }) };
+    const { r, calls } = await run('facebook', paged);
+    expect(r).toMatchObject({ status: 'connected', account: { id: '55' } });
+    expect(calls.map((c) => c.url.host)).toEqual(Array(3).fill('graph.facebook.com'));
+    vi.stubEnv('FACEBOOK_PAGE_ID', '77');
+    expect((await run('facebook', paged)).r.code).toBe('PAGE_NOT_FOUND');
+    // 커서 없음·같은 커서 반복·쪽수 상한
+    let n = 0;
+    for (const [after, count] of [[() => undefined, 1], [() => 'same', 2], [() => `c${n++}`, 10]] as const) {
+      const x = await run('facebook', { ...FB_OK, '/me/accounts': () => j(200, { data: [other], paging: next(after()) }) });
+      expect([x.r.status, x.r.code, x.calls.length - 1]).toEqual(['failed', 'PAGE_LIST_INCOMPLETE', count]);
+    }
+    expect((await run('facebook', { ...FB_OK, '/me/accounts': () => j(200, {}) })).r.code).toBe('BAD_RESPONSE');
+    expect((await run('facebook', { ...paged, '/me/accounts': (u) => (u.searchParams.has('after') ? apiErr(4) : j(200, { data: [other], paging: next('c1') })) })).r.code).toBe('RATE_LIMITED');
   });
 
   it('Threads: 토큰 검사로 권한·만료 확인', async () => {
