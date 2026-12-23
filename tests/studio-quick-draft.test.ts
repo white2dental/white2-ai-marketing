@@ -13,6 +13,7 @@ vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => m }));
 
 /** 저장소 흉내: update_plan 은 실제 DB 함수처럼 plan·concept 을 통째로 바꾼다(가상 자료) */
 let rows: Record<string, any>;
+let campaigns: object[];
 let fail: Record<string, { code?: string; message: string } | undefined>;
 const brief = (o: object) => ({ stage: 'brief', plan: null, concept: null, task_id: null, prohibitions: [], required_copy: [], price_terms: [], page_count: 1, ...o });
 const calls = (fn: string) => m.rpc.mock.calls.filter((c) => c[0] === fn);
@@ -22,10 +23,12 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('confirm', vi.fn(() => true));
   rows = {};
+  campaigns = [];
   fail = {};
   m.rpc.mockReset().mockImplementation(async (fn: string, a: any) => {
     if (fail[fn]) return { data: null, error: fail[fn] };
     const data = {
+      studio_campaign_list: () => campaigns,
       studio_list: () => Object.entries(rows).map(([id, r]) => ({ id, title: r.title, ...r.brief, updated_at: '2026-12-23T00:00:00Z', versions: null, current: null })),
       studio_create: () => {
         const { title, ...b } = a.p_brief;
@@ -54,13 +57,15 @@ async function open(url = '/content-studio', rank: number = ROLE_RANK.editor) {
     const l = view.root.findAll((n: any) => n.type === 'label' && text(n).startsWith(t))[0];
     return l.findAll((n: any) => ['input', 'textarea', 'select'].includes(n.type))[0];
   };
+  // 같은 화면의 '지시 하나로 만들기' 폼은 제외
+  const briefForms = () => view.root.findAll((n: any) => n.type === 'form' && n.props.className === 'panel');
   return {
-    view, button, field,
+    view, button, field, briefForms,
     click: (t: string) => act(async () => button(t).props.onClick()),
     type: (t: string, value: string) => act(async () => field(t).props.onChange({ target: { value } })),
-    submit: () => act(async () => view.root.findByType('form').props.onSubmit({ preventDefault: vi.fn() })),
+    submit: () => act(async () => briefForms()[0].props.onSubmit({ preventDefault: vi.fn() })),
     /** 응답을 기다리지 않고 제출만 한다 */
-    send: () => act(async () => { void view.root.findByType('form').props.onSubmit({ preventDefault: vi.fn() }); }),
+    send: () => act(async () => { void briefForms()[0].props.onSubmit({ preventDefault: vi.fn() }); }),
     text: () => text(view.root),
   };
 }
@@ -145,7 +150,7 @@ it('저장하지 않은 입력: 취소하면 그대로, 확인하면 이동', as
   expect(p.field('카피 초안').props.value).toBe('작성 중');
   await p.click('새 제작 의뢰');
   expect(confirm).toHaveBeenCalledTimes(2);
-  expect(p.view.root.findAllByType('form')).toHaveLength(1);
+  expect(p.briefForms()).toHaveLength(1);
 });
 
 it('금지 표현은 참고로 알리고, 뷰어·제작 이후 단계는 읽기 전용, 없는 의뢰는 오류', async () => {
@@ -240,7 +245,19 @@ it('규격 추가·삭제 버튼만 눌러도 미저장 확인', async () => {
     await change();
     await p.click('의뢰 닫기');
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(p.view.root.findAllByType('form')).toHaveLength(1);
+    expect(p.briefForms()).toHaveLength(1);
     await p.click('의뢰 닫기');
   }
+});
+
+it('캠페인 목록의 링크도 미저장 확인을 거친다', async () => {
+  seed();
+  campaigns = [{ id: 'k-1', content_id: 'c-9', title: '가상 캠페인', channel: 'threads', stage: 'production', status: 'producing', round: 1, updated_at: '2026-12-23T00:00:00Z', tasks: null }];
+  const p = await open('/content-studio?draft=c-1');
+  await p.type('카피 초안', '작성 중');
+  vi.mocked(confirm).mockReturnValueOnce(false);
+  const preventDefault = vi.fn();
+  await act(async () => p.view.root.findAll((n: any) => n.type === 'a' && n.props.href === '/content-studio/c-9')[0].props.onClick({ preventDefault, defaultPrevented: true }));
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(preventDefault).toHaveBeenCalled();
 });
