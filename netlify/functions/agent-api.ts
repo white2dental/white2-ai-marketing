@@ -49,7 +49,7 @@ export default async (req: Request): Promise<Response> => {
     const status = r.ok ? 200
       : r.error === 'RATE_LIMITED' ? 429
       : r.error === 'INVALID_TOKEN' || r.error === 'TOKEN_REVOKED' || r.error === 'TOKEN_EXPIRED' ? 401
-      : r.error === '42501' || r.error === 'DELEGATION_OFF' ? 403
+      : r.error === '42501' ? 403
       : 400;
     return json(status, r, status === 429 ? { 'retry-after': '60' } : {});
   } catch {

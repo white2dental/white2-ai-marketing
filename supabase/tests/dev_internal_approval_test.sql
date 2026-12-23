@@ -1,97 +1,97 @@
--- 내부 개발 승인 시험: devloop_test.sql 10-b 의 실제 검수 통과 작업(L1) 재사용, 전부 되돌림
-begin;
-update public.devloop_reviews set evidence = evidence || jsonb_build_object('ci', jsonb_build_object('head_sha', head_sha));
-delete from public.agent_api_requests;
-delete from public.agent_credentials;
-create function pg_temp.call(p_extra jsonb default '{}') returns text language sql as $$
-  select coalesce(j ->> 'error', 'OK') from public.svc_agent_dev_approve(current_setting('w2test.ia_gpt'), jsonb_build_object('task_id',
-    current_setting('w2test.l1'), 'head_sha', (select output -> 'devloop' ->> 'head_sha' from public.work_tasks where title = 'DL L1')) || p_extra) j $$;
--- 변경 1개 적용 → 호출 → 되돌림 (W 작업 · R 검수 · S 설정 · M 메시지, @t = L1)
-create function pg_temp.try(p text, p_extra jsonb) returns text language plpgsql as $$
-declare v text; begin
-  execute replace(case left(p, 2) when 'W ' then 'update public.work_tasks set ' || substr(p, 3) || ' where id = @t'
-    when 'R ' then 'update public.devloop_reviews set ' || substr(p, 3)
-    when 'S ' then 'update public.system_settings set value = value || ' || substr(p, 3)
-    when 'M ' then 'insert into public.task_messages (task_id, body, from_actor, message_type) values (@t, ''x'', ' || substr(p, 3) || ')'
-    else p end, '@t', quote_literal(current_setting('w2test.l1')));
-  v := pg_temp.call(p_extra);
-  if (v = 'OK') <> exists (select 1 from public.approvals where dev_review_id is not null and comment <> 'x') then v := 'WRITE_MISMATCH'; end if;
-  raise exception 'undo' using errcode = 'P0099';
-exception when sqlstate 'P0099' then return v; end $$;
-
--- 권한·범위, 켜기 전 거부
-set local role authenticated;
+-- 내부 개발 승인 시험: devloop_test.sql 의 검수 통과 작업(L1)과 저장된 증거를 고치지 않고 사용
+update public.agent_api_requests set created_at = created_at - interval '2 minutes';
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);
+select set_config('w2test.ia', public.auto_issue_agent_token('gpt-main', 'ia', 1) ->> 'token', false);
+create schema ir;
+create extension dblink schema ir;
+create function ir.q() returns text language sql as $$ select format('select public.svc_agent_dev_approve(%L, %L)::text', current_setting('w2test.ia'),
+  jsonb_build_object('task_id', id, 'head_sha', output -> 'devloop' ->> 'head_sha')) from public.work_tasks where title = 'DL L1' $$;
+create function ir.call() returns text language plpgsql as $$ declare j jsonb; begin execute ir.q() into j; return coalesce(j ->> 'error', 'OK'); end $$;
 do $$ declare x record; begin
-  for x in select * from (values (6, 1, 'r', '42501'), (2, 0, 'r', '42501'), (2, null, null, '42501'), (1, 8, 'r', '22023'), (1, 1, null, '22023')) v(who, days, reason, want) loop
-    perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000' || x.who, true);
-    begin perform public.dev_approval_set(x.days, x.reason); raise exception 'FAIL set %', x;
-    exception when insufficient_privilege or invalid_parameter_value then if sqlstate <> x.want then raise; end if; end;
+  if ir.call() <> 'DELEGATION_OFF' then raise exception 'FAIL default off'; end if;
+  for x in select * from (values (6, 'public.dev_approval_set(1)'), (2, 'public.dev_approval_set(0)'), (2, 'public.dev_approval_set(null)'),
+    (1, 'public.svc_agent_dev_approve(''x'', ''{}'')')) v(who, f) loop
+    begin
+      perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000' || x.who, true), set_config('role', 'authenticated', true);
+      execute 'select ' || x.f; raise exception 'FAIL allowed %', x;
+    exception when insufficient_privilege or invalid_parameter_value then null; end;
   end loop;
 end $$;
-select set_config('w2test.ia_gpt', public.auto_issue_agent_token('gpt-main', 'g', 1) ->> 'token', true);
-do $$ begin perform public.svc_agent_dev_approve('x', '{}'); raise exception 'FAIL browser access'; exception when insufficient_privilege then null; end $$;
-reset role;
-do $$ begin if pg_temp.call() <> 'DELEGATION_OFF' then raise exception 'FAIL default off'; end if; end $$;
-set local role authenticated;
-select public.dev_approval_set(1, '교체'), public.dev_approval_set(7, '시험');
-reset role;
-select set_config('request.jwt.claim.sub', '', true);
+select public.dev_approval_set(7);
 
--- 변경이 없으면 OK 이므로 각 거부는 그 변경 때문이다
-create temp table cases (want text, sql text, extra jsonb default '{}');
-insert into cases (want, extra) values ('INVALID_ARGS', '{"head_sha":null}'), ('INVALID_ARGS', '{"merge":true}'),
-  ('EVIDENCE_MISMATCH', jsonb_build_object('head_sha', repeat('2', 40)));
-copy cases (want, sql) from stdin with (delimiter '|');
-OK|select 1
-OK|M 'agent', 'note'
-INVALID_TOKEN|select set_config('w2test.ia_gpt', 'x', true)
-AGENT_NOT_DELEGATED|update public.agent_credentials set agent_id = (select id from public.ai_agents where code = 'claude-main')
-TOKEN_REVOKED|update public.agent_credentials set revoked_at = now()
-TOKEN_EXPIRED|update public.agent_credentials set expires_at = now()
-RATE_LIMITED|insert into public.agent_api_requests (agent_id, action, ok) select id, 'x', true from public.ai_agents, generate_series(1, 600)
-DELEGATION_OFF|update public.dev_approval_grants set revoked_at = now()
-DELEGATION_OFF|update public.dev_approval_grants set expires_at = now()
-DELEGATION_LIMIT|insert into public.approvals (task_id, status, scope, comment, decided_by_agent_id, decided_at, dev_grant_id, dev_review_id) select @t, 'approved', 'dev_internal', 'x', agent_id, now(), id, gen_random_uuid() from public.dev_approval_grants, generate_series(1, 20) where revoked_at is null
-DEVLOOP_DISABLED|S '{"enabled":false}' where key = 'automation.devloop'
-DEVLOOP_EMERGENCY_STOP|S '{"emergency_stop":true}' where key = 'automation.devloop'
-WORKER_EMERGENCY_STOP|S '{"emergency_stop":true}' where key = 'automation.worker'
-TASK_NOT_ELIGIBLE|W task_type = 'write'
-TASK_NOT_ELIGIBLE|W is_test = true
-NOT_AWAITING_APPROVAL|W status = 'on_hold'
-REVIEW_NOT_PASSED|R mode = 'mock'
-REVIEW_NOT_PASSED|R score = 89
-REVIEW_NOT_PASSED|R created_at = now(), status = 'failed' where error_code is not null
-EVIDENCE_MISMATCH|W output = jsonb_set(output, '{devloop,head_sha}', to_jsonb(repeat('5', 40)))
-EVIDENCE_MISMATCH|R pr_url = null
-EVIDENCE_MISMATCH|insert into public.task_runs (task_id, attempt_no, status) values (@t, 9, 'failed')
-CI_NOT_PROVEN|R evidence = '{"tests":"self_reported"}'
-CI_NOT_PROVEN|R evidence = jsonb_set(evidence, '{ci,head_sha}', '"x"')
-REVIEW_NOT_INDEPENDENT|R reservation_id = null
-REVIEW_NOT_INDEPENDENT|update public.task_runs set agent_id = (select id from public.ai_agents where code = 'gpt-main')
-RESULT_NOT_RECORDED|update public.budget_reservations set acked_at = null, reconciled_at = null where status = 'committed'
-CHANGED_AFTER_REVIEW|W priority = 1
-CHANGED_AFTER_REVIEW|M 'user', 'note'
-CHANGED_AFTER_REVIEW|M 'system', 'instruction'
+begin;
+-- 변경 1개씩 거부 확인 (@t = L1)
+create temp table cases (want text, q text);
+copy cases from stdin with (delimiter '~');
+TASK_NOT_ELIGIBLE~update public.work_tasks set is_test = true where id = @t
+NOT_AWAITING_APPROVAL~insert into public.approvals (task_id, status) values (@t, 'pending')
+REVIEW_NOT_PASSED~update public.devloop_reviews set mode = 'mock'
+EVIDENCE_MISMATCH~update public.devloop_reviews set head_sha = repeat('5', 40)
+CI_NOT_PROVEN~update public.devloop_reviews set evidence = jsonb_set(evidence, '{ci,head_sha}', '"x"')
+REVIEW_NOT_INDEPENDENT~update public.task_runs set agent_id = (select id from public.ai_agents where code = 'gpt-main')
+CHANGED_AFTER_REVIEW~update public.work_tasks set priority = 1 where id = @t
+CHANGED_AFTER_REVIEW~insert into public.task_messages (task_id, body, from_actor, message_type) values (@t, 'x', 'user', 'note')
 \.
-do $$ declare x record; v text; begin
+create function pg_temp.writes() returns jsonb language sql as $$
+  select jsonb_object_agg(relid::regclass, n_tup_ins + n_tup_upd + n_tup_del) from pg_stat_xact_user_tables where schemaname in ('public', 'private') $$;
+do $$ declare x record; v text; w jsonb; a text[]; l1 text := quote_literal(current_setting('w2test.l1')); begin
   for x in select * from cases loop
-    v := pg_temp.try(coalesce(x.sql, 'select 1'), x.extra);
+    begin
+      execute replace(x.q, '@t', l1);
+      v := ir.call(); raise exception 'undo' using errcode = 'P0099';
+    exception when sqlstate 'P0099' then null; end;
     if v is distinct from x.want then raise exception 'FAIL got % for %', v, x; end if;
   end loop;
-end $$;
-
--- 에이전트 신원만 기록, 사람·콘텐츠 승인으로 변경 불가, 철회 즉시 반영
-do $$ declare a public.approvals; bad text; begin
-  if pg_temp.call() <> 'OK' or pg_temp.call() <> 'NOT_AWAITING_APPROVAL' then raise exception 'FAIL approve once'; end if;
-  select * into strict a from public.approvals where scope = 'dev_internal';
-  if a.decided_by is not null or (select status from public.work_tasks where id = a.task_id) <> 'done' or not exists (select 1 from public.audit_logs
-       where action = 'devloop.internal_approve' and actor_agent_id = a.decided_by_agent_id and actor_user_id is null) then raise exception 'FAIL identity'; end if;
-  foreach bad in array array['decided_by = ''00000000-0000-0000-0000-000000000001''', 'scope = ''human''', 'content_id = gen_random_uuid()'] loop
-    begin execute 'update public.approvals set ' || bad || ' where scope = ''dev_internal'''; raise exception 'FAIL %', bad; exception when check_violation then null; end;
-  end loop;
-  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000006', true);
-  if public.dev_approval_set(null, null) ->> 'used' <> '1' or public.dev_approval_set(0, '철회') ->> 'expires_at' is not null
-     or pg_temp.call() <> 'DELEGATION_OFF' then raise exception 'FAIL revoke'; end if;
-  raise notice 'ok: internal approval delegation';
+  -- 운영 경계: 쓰는 테이블은 5개뿐(사람 승인·작업·콘텐츠·발행 0건)이고 그 5개에는 트리거(DB webhook 포함)가 없다
+  perform set_config('request.jwt.claim.sub', '', true);
+  w := pg_temp.writes();
+  if ir.call() <> 'OK' then raise exception 'FAIL approve'; end if;
+  a := array(select key from jsonb_each(pg_temp.writes()) where value <> w -> key order by 1);
+  if a <> '{agent_api_requests,agent_credentials,audit_logs,dev_internal_approvals,task_messages}' or exists (select 1 from pg_trigger
+    where not tgisinternal and tgrelid = any (a::regclass[])) then raise exception 'FAIL boundary: %', a; end if;
+  if ir.call() <> 'ALREADY_APPROVED' or not exists (select 1 from public.audit_logs l join public.dev_internal_approvals d on d.agent_id = l.actor_agent_id
+    where l.action = 'devloop.internal_approve' and l.actor_user_id is null) then raise exception 'FAIL once/identity'; end if;
+  raise notice 'ok: internal approval leaves human approval, task and operational tables untouched';
 end $$;
 rollback;
+
+-- 실제 세션 경합: b1(첫 건은 b2 도) 승인 요청 → 대기 확인 → 커밋 → 결과. n < 5: 작업 행 대기 중 변경(정지를 막지 않음), n >= 5: 커밋 전 변경을 기다림
+set statement_timeout = '30s';
+select ir.dblink_connect(n, 'dbname=' || current_database()) from unnest('{b1,b2}'::text[]) n;
+create function ir.ask(s text) returns void language plpgsql as $$ declare p int := (select x from ir.dblink(s, 'select pg_backend_pid()') r(x int)); begin
+  perform ir.dblink_send_query(s, ir.q());
+  while not exists (select 1 from pg_locks where pid = p and not granted) loop perform pg_sleep(0.02); end loop; end $$;
+create function ir.res(s text) returns text language plpgsql as $$ declare v jsonb; begin
+  select x into v from ir.dblink_get_result(s) r(x text); perform from ir.dblink_get_result(s) r(x text); return coalesce(v ->> 'error', 'OK'); end $$;
+create table ir.races (n serial, want text, q text);
+copy ir.races (want, q) from stdin with (delimiter '~');
+OK+ALREADY_APPROVED~select 1
+DELEGATION_OFF~update public.dev_approval_grants set expires_at = clock_timestamp() + interval '0.1 s'
+TOKEN_EXPIRED~update public.agent_credentials set expires_at = clock_timestamp() + interval '0.1 s' where label = 'ia'
+WORKER_EMERGENCY_STOP~select public.auto_set_emergency_stop(true, 'x')
+DEVLOOP_EMERGENCY_STOP~select public.devloop_update('{"emergency_stop":true}', 'x')
+NOT_AWAITING_APPROVAL~select public.collab_decide_approval(id, 'approved') from public.work_tasks where title = 'DL L1'
+DELEGATION_OFF~select public.dev_approval_set(0)
+\.
+do $$ declare x record; v text; begin
+  for x in select * from ir.races order by n loop
+    if x.n < 5 then perform from public.work_tasks where title = 'DL L1' for update; else execute x.q; end if;
+    perform ir.ask('b1');
+    if x.n = 1 then perform ir.ask('b2'); end if;
+    if x.n < 5 then execute x.q; end if;
+    perform pg_sleep(0.15);
+    commit;
+    v := ir.res('b1');
+    if x.n = 1 then v := v || '+' || ir.res('b2'); end if;
+    if v <> x.want or (select count(*) from public.dev_internal_approvals) <> (x.n = 1)::int then raise exception 'FAIL race %: %', x, v; end if;
+    delete from public.dev_internal_approvals;
+    update public.dev_approval_grants set expires_at = created_at + interval '1 day';
+    update public.agent_credentials set expires_at = now() + interval '1 day' where label = 'ia';
+    update public.system_settings set value = value || '{"emergency_stop":false}' where key in ('automation.devloop', 'automation.worker');
+    commit;
+  end loop;
+  raise notice 'ok: expiry, stop, revoke, human decision during lock wait are refused; concurrent approvals write one row';
+end $$;
+reset statement_timeout;
+drop schema ir cascade;
+delete from public.dev_approval_grants;

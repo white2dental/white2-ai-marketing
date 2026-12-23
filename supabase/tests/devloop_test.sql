@@ -487,7 +487,7 @@ begin
   perform public.svc_devloop_review_reserve(rv, 20000);
   perform public.svc_devloop_review_dispatch(rv);
   j := public.svc_devloop_review_finish(rv, 'passed', 96, '좋음', '{"security":95}', 'committed', 18000, 900, 'req_1', null, 5000, repeat('a', 64),
-                                        repeat('a', 40), '{"tests":"ci_passed"}');
+                                        repeat('a', 40), '{"tests":"ci_passed","ci":{"head_sha":"ffffffffffffffffffffffffffffffffffffffff"}}');
   if (j ->> 'status') <> 'passed' or (j ->> 'task_status') <> 'awaiting_approval' or (j ->> 'actual_krw')::numeric <> 33.75 then
     raise exception 'FAIL live pass: %', j;
   end if;

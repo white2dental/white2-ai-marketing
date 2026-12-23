@@ -110,6 +110,6 @@ export const issueDevloopToken = (label: string, expiresDays: number) =>
 export const revokeDevloopToken = (tokenId: string, reason: string) =>
   rpc<{ revoked: boolean }>('devloop_revoke_token', { p_token_id: tokenId, p_reason: reason });
 
-/** GPT 내부 개발 승인 위임: days 1~7 켜기(owner) · 0 철회(admin) · null 조회 */
-export const setDevApproval = (p_days: number | null, p_reason: string | null) =>
-  rpc<{ expires_at: string | null; used: number }>('dev_approval_set', { p_days, p_reason });
+/** GPT 내부 개발 승인 위임(만료 시각 반환): 1~7일 켜기(owner) · 0 철회(admin) · null 조회 */
+export const setDevApproval = (p_days: number | null) =>
+  rpc<string | null>('dev_approval_set', { p_days });

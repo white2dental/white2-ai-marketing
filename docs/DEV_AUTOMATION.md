@@ -136,6 +136,6 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 
 ## 10. GPT 내부 개발 승인 위임 (기본 OFF, 운영 미적용)
 
-- 켜기(owner)·철회(admin): 자동화 화면 → 개발 협업 자동화. 호출: `POST /api/agent` `{"action":"approve_dev_task","args":{"task_id":"…","head_sha":"<검수된 40자>"}}`
-- 작업은 `done` 이 되지만 `approvals.scope='dev_internal'` 이다. 승인을 운영 동작의 조건으로 쓰는 코드는 `scope='human'` 을 확인해야 한다(현재 그런 코드 없음: 집계·화면·콘텐츠 발행 판정뿐)
-- 재개는 후속: 발사 한도·`CI_TIMEOUT` 보류는 재개해도 poll 누적 조건에 다시 걸리고, 보류 사유가 자유 문장이라 보안·예산 보류와 구분할 수 없다
+- 켜기(owner)·철회(admin): 자동화 화면 → 개발 협업 자동화 → `GPT 내부 승인 위임`(1~7일, 0=철회). 호출: `POST /api/agent` `{"action":"approve_dev_task","args":{"task_id":"…","head_sha":"<검수된 40자>"}}`
+- 내부 완료는 `dev_internal_approvals` 에만 남는다. 작업은 `awaiting_approval`, 사람 승인(`approvals`)은 `pending` 그대로이고 `done` 은 사람만 만든다. 다음 개발 작업의 발사는 이전 작업의 완료를 기다리지 않는다
+- 재개는 후속: 보류 사유가 자유 문장이라 보안·예산 보류와 구분할 수 없다

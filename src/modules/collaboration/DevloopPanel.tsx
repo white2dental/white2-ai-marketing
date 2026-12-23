@@ -4,11 +4,18 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Panel } from '../../components/ui/Panel';
 import { StatTile } from '../../components/ui/StatTile';
 import { fmtDateTime, fmtKrw, fmtNumber } from '../../lib/format';
-import { getDevloopStatus, issueDevloopToken, revokeDevloopToken, updateDevloop, type DevloopStatus } from '../../services/automationService';
-import { setDevApproval } from '../../services/automationService';
+import { getDevloopStatus, issueDevloopToken, revokeDevloopToken, setDevApproval, updateDevloop, type DevloopStatus } from '../../services/automationService';
 import { toDataError } from '../../services/errors';
 import type { ServerConnections } from '../../services/systemService';
 import { useAsyncData } from './useAsyncData';
+
+const devApproval = async (show: (m: string) => void) => {
+  const v = window.prompt('GPT 내부 개발 승인 위임(운영 승인 아님) — 1~7: 그 일수만큼 켜기(소유자) · 0: 철회 · 빈칸: 상태 확인');
+  if (v === null) return;
+  await setDevApproval(v.trim() ? Number(v) : null)
+    .then((until) => show(until ? `GPT 내부 승인 위임 중 · 만료 ${fmtDateTime(until)}` : 'GPT 내부 승인 위임 꺼짐'))
+    .catch((e: unknown) => show(toDataError(e).message));
+};
 
 const BLOCK_LABELS: Record<string, string> = {
   DEVLOOP_DISABLED: '꺼짐(기본)',
@@ -61,17 +68,6 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
     try {
       await revokeDevloopToken(id, reason.trim());
       st.reload();
-    } catch (e) {
-      setMsg(toDataError(e).message);
-    }
-  };
-
-  const devApproval = async (days: number | null) => {
-    const reason = days === null ? '' : window.prompt(days ? 'GPT 가 검수·CI 통과 작업을 내부 완료 처리하게 합니다. 사유:' : '철회 사유:');
-    if (reason === null) return;
-    try {
-      const r = await setDevApproval(days, reason);
-      setMsg(r.expires_at ? `위임 중 · 만료 ${fmtDateTime(r.expires_at)} · ${r.used}/20건` : '위임 꺼짐');
     } catch (e) {
       setMsg(toDataError(e).message);
     }
@@ -164,6 +160,7 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
       )}
       <div className="row-gap">
         {isOwner && <button className="btn" onClick={issue}>실행기 토큰 발급</button>}
+        <button className="btn" onClick={() => devApproval(setMsg)}>GPT 내부 승인 위임</button>
         {d.tokens.filter((t) => !t.revoked_at).map((t) => (
           <span key={t.id} className="small">
             <code>{t.prefix}…</code> {t.label} · 만료 {fmtDateTime(t.expires_at)} · 사용 {fmtNumber(t.use_count)}회{' '}
@@ -172,12 +169,6 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
         ))}
       </div>
 
-      <div className="row-gap small">
-        <b>GPT 내부 개발 승인(운영 승인 아님)</b>
-        <button className="btn btn-sm" onClick={() => devApproval(null)}>상태 확인</button>
-        {isOwner && <button className="btn btn-sm" onClick={() => devApproval(7)}>7일·20건 위임 켜기</button>}
-        <button className="btn btn-sm btn-danger" onClick={() => devApproval(0)}>위임 철회</button>
-      </div>
       <h3 className="small">최근 실행기 호출</h3>
       {d.dispatches.length === 0 ? (
         <EmptyState title="기록 없음">개발 작업이 등록되고 자동화가 켜지면 기록됩니다.</EmptyState>
@@ -226,7 +217,7 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
         </div>
       )}
       <p className="small muted">
-        운영 DB 변경·main 병합·배포·유료 호출·발행은 이 자동화가 하지 않습니다. 통과한 결과도 관리자 승인(위임 중이면 GPT 내부 승인) 전에는 완료되지 않으며, 병합·배포는 별도 승인 절차를 따릅니다.
+        운영 DB 변경·main 병합·배포·유료 호출·발행은 이 자동화가 하지 않습니다. 통과한 결과도 관리자 승인 전에는 완료되지 않으며, 병합·배포는 별도 승인 절차를 따릅니다.
         커밋이 바뀌었거나(stale), 과금이 불확실하거나, 실행기가 응답하지 않으면 작업을 보류하고 관리자 판단을 기다립니다.
       </p>
       {msg && <div className="alert alert-info">{msg}</div>}
