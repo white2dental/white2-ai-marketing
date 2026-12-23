@@ -98,6 +98,13 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
   await po.getByRole('button', { name: '승인본 게시글 복사' }).click();
   await po.getByText('게시글을 복사했습니다.').waitFor();
   expect(await po.evaluate(() => navigator.clipboard.readText())).toBe('하루 3번 칫솔질\n\n#치과');
+  // 글 칸에서 직접 복사(Ctrl+C)해도 확인 뒤 복사된다
+  const area = po.getByLabel('승인본 게시글', { exact: true }), clip = () => po.evaluate(() => navigator.clipboard.readText());
+  const ctrlC = async () => { await area.focus(); await po.keyboard.press('Control+a'); await po.keyboard.press('Control+c'); };
+  await po.evaluate(() => navigator.clipboard.writeText('이전'));
+  await ctrlC();
+  await po.getByText('선택한 글을 복사했습니다.').waitFor();
+  expect(await clip()).toBe('하루 3번 칫솔질\n\n#치과');
   // 다른 채널: 저장 전에는 막히고, 문구를 불러와 저장하면 그 채널 패키지가 나온다
   await po.getByRole('radio', { name: 'Threads' }).check();
   await see('발행 준비 없음');
@@ -142,9 +149,11 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
   await late();
   await tab();
   await see(F);
-  wd(); // 다른 세션 철회
-  await zip.click();
+  await po.evaluate(() => navigator.clipboard.writeText('이전'));
+  wd(); // 다른 세션 철회 → 직접 복사도 막히고 글 칸이 사라진다
+  await ctrlC();
   await see(W);
+  expect([await clip(), await area.count(), await zip.isDisabled()]).toEqual(['이전', 0, true]);
   // 2차 확인 중 철회+버전 변경
   rev();
   approve();

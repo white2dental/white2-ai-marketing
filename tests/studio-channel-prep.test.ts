@@ -14,7 +14,7 @@ vi.mock('../src/lib/studio/export', async (orig) => ({ ...(await orig<object>())
 
 const body = { schema: 'w2.layout.v1', format: { ratio: '4:5', width: 1080, height: 1350 }, brand: { primary: '#000', accent: '#111' },
   pages: [{ template: 'cover', texts: { headline: '겨울 시린 이' } }, { template: 'list', texts: { cta: '검진 예약' }, items: ['칫솔질'] }] };
-const plan = (id: string, channel: string, caption: string) => ({ id, channel, caption, status: 'draft', hashtags: ['치과'], cta: null, link_url: null, page_order: [1, 2], account_ref: null, scheduled_at: null, warnings: [] });
+const plan = (id: string, channel: string, caption: string) => ({ id, channel, caption, status: 'draft', hashtags: ['치과'], cta: null, link_url: null, page_order: [1, 2], account_ref: null, scheduled_at: null, warnings: [], created_at: '2026-12-23T01:00:00Z' });
 const detail = (stage: string, plans: object[] = [], over: object = {}) => ({
   content: { id: 'c', title: '안내', current_version_id: 'v' }, brief: { stage, channel: 'facebook_page' }, assets: [], reviews: [], approvals: [], events: [], gate: null,
   versions: [{ id: 'v', version_no: 3, body, locked_at: stage === 'approved' || stage === 'withdrawn' ? 't' : null, has_mock: false }],
@@ -28,6 +28,13 @@ let view: ReturnType<typeof create>;
 const text = () => JSON.stringify(view.toJSON());
 const btn = (t: string) => view.root.findAll((n: { type: unknown; children: unknown[] }) => n.type === 'button' && n.children.join('').includes(t))[0];
 const click = (t: string) => act(async () => btn(t).props.onClick());
+const area = () => view.root.findAllByProps({ 'aria-label': '승인본 게시글' })[0];
+/** 글 칸에서 직접 복사. 브라우저 기본 복사가 막혔으면 true */
+const nativeCopy = async (from = 0, to?: number) => {
+  const preventDefault = vi.fn(), { value, onCopy } = area().props;
+  await act(async () => onCopy({ preventDefault, currentTarget: { value, selectionStart: from, selectionEnd: to ?? value.length } }));
+  return preventDefault.mock.calls.length > 0;
+};
 const pick = (i: number) => act(async () => view.root.findAllByProps({ type: 'radio' })[i].props.onChange());
 const open = (d: StudioDetail, assets: RenderAssets = { url: () => null, isMock: () => false }) => act(async () => { view = create(h(ChannelPrepTab, { d, assets, canEdit: true, canAdmin: true, onChanged: vi.fn() })); });
 
@@ -43,6 +50,9 @@ it('채널 상태·규격 경고', () => {
   const p = [plan('p', 'threads', '글')], d = detail('approved', p);
   expect([defaultChannel(d), defaultChannel(detail('review')), defaultChannel(detail('review', [], { brief: { stage: 'review', channel: 'other' } }))]).toEqual(['threads', 'facebook_page', 'instagram_feed']);
   expect(channelStatus(d, 'threads').label).toBe('승인본 · 게시글 저장됨');
+  const old = [{ ...p[0], created_at: '2026-12-22T23:00:00Z' }], stale = '이전 승인본의 게시글 · 다시 저장 필요';
+  expect(channelStatus(detail('approved', old), 'threads').label).toBe(stale);
+  expect(channelStatus(detail('approved', p, { manifests: [{ ...d.manifests![0], revoked_at: 't' }] }), 'threads').label).toBe(stale);
   expect(channelStatus(d, 'facebook_page')).toEqual({ label: '승인본 · 게시글 저장 필요', tone: 'info', warnings: [] });
   expect(channelStatus(d, 'instagram_story').warnings).toEqual(['권장 비율 아님(현재 4:5)', '이미지 2장 — 한 게시물 1장 초과']);
   expect(channelStatus(d, 'threads', '가'.repeat(500)).warnings).toEqual([]);
@@ -91,15 +101,16 @@ it('승인본: 고른 채널의 게시글·패키지만 나가고, 저장 전 �
 
 it('복사 직전에 다른 화면에서 철회·문구 변경되면 복사하지 않고 최종본 표시를 내린다', async () => {
   const p = [plan('p1', 'threads', '글')], d = detail('approved', p), p2 = [plan('p9', 'threads', '바뀐 글')];
-  for (const [next, l, why] of [[detail('withdrawn'), {}, '승인·발행 판정 미통과'], [detail('approved', p2), links(p2), '확인 중 상태 변경']] as const) {
+  for (const go of [() => click('승인본 게시글 복사'), async () => expect(await nativeCopy()).toBe(true)]) for (const [next, l, why] of [[detail('withdrawn'), {}, '승인·발행 판정 미통과'], [detail('approved', p2), links(p2), '확인 중 상태 변경']] as const) {
     m.getStudio.mockResolvedValue(d);
     m.fetchPlanLinks.mockResolvedValue(links(p));
     await open(d);
     expect(text()).toContain('최종본');
     m.getStudio.mockResolvedValue(next);
     m.fetchPlanLinks.mockResolvedValue(l);
-    await click('승인본 게시글 복사');
+    await go();
     expect(text()).toContain(why);
+    expect(area()).toBeUndefined();
     expect(btn('승인본 게시글 복사').props.disabled).toBe(true);
   }
   expect(m.copy).not.toHaveBeenCalled();
@@ -113,6 +124,41 @@ it('자동 복사가 막히면 직접 복사하도록 안내한다', async () =>
   await open(detail('approved', p));
   await click('승인본 게시글 복사');
   expect(text()).toContain('직접 선택해 복사');
+  // 확인 직후 1회만 그대로 허용하고, 다음 복사는 다시 확인한다(그 사이 철회되면 차단)
+  expect(await nativeCopy()).toBe(false);
+  m.getStudio.mockResolvedValue(detail('withdrawn'));
+  expect(await nativeCopy()).toBe(true);
+  expect(area()).toBeUndefined();
+  expect(m.copy).toHaveBeenCalledTimes(1);
+});
+
+it('직접 복사 허용은 30초 뒤 끝난다', async () => {
+  const p = [plan('p1', 'threads', '글')];
+  m.getStudio.mockResolvedValue(detail('approved', p));
+  m.fetchPlanLinks.mockResolvedValue(links(p));
+  m.copy.mockResolvedValue(false);
+  await open(detail('approved', p));
+  vi.useFakeTimers();
+  try {
+    await click('승인본 게시글 복사');
+    await act(async () => vi.advanceTimersByTime(30_000));
+    expect(text()).not.toContain('직접 선택해 복사');
+    expect(await nativeCopy()).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('승인이 유효하면 글 칸에서 선택한 부분만 확인 뒤 복사한다', async () => {
+  const p = [plan('p1', 'threads', '스레드 글')];
+  m.getStudio.mockResolvedValue(detail('approved', p));
+  m.fetchPlanLinks.mockResolvedValue(links(p));
+  await open(detail('approved', p));
+  const before = m.getStudio.mock.calls.length;
+  expect(await nativeCopy(0, 3)).toBe(true);
+  expect(m.getStudio.mock.calls.length).toBe(before + 1);
+  expect(m.copy.mock.calls).toEqual([['스레드']]);
+  expect(text()).toContain('선택한 글을 복사했습니다.');
 });
 
 it('저장된 문구를 다른 채널 발행 준비로 불러온다', async () => {

@@ -23,6 +23,9 @@ export function channelStatus(d: StudioDetail, channel: PublishChannel, text = '
   if (!doc) return { label: '결과물 없음', tone: 'neutral', warnings };
   if (d.brief.stage !== 'approved') return { label: '초안(승인 전)', tone: 'warning', warnings };
   if (!d.publish_check?.ok) return { label: '발행 불가', tone: 'critical', warnings };
+  // 발행 준비는 승인 매니페스트 뒤에만 저장되므로, 현 매니페스트보다 먼저 저장된 것은 이전 승인본의 것이다
+  const m = d.manifests?.find((x) => x.version_id === d.content.current_version_id && !x.revoked_at);
+  if (plan && (!m || Date.parse(plan.created_at) < Date.parse(m.created_at))) return { label: '이전 승인본의 게시글 · 다시 저장 필요', tone: 'warning', warnings };
   return plan ? { label: '승인본 · 게시글 저장됨', tone: 'good', warnings } : { label: '승인본 · 게시글 저장 필요', tone: 'info', warnings };
 }
 
