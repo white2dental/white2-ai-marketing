@@ -20,7 +20,7 @@ export function SnsConnectionsPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">SNS 발행 관리</h1>
-          <p className="muted">공식 API 계정 읽기 확인. 이 화면의 실제 게시·광고 집행 기능: 미연동</p>
+          <p className="muted">공식 API 계정 연결 확인 (읽기 전용). 이 화면의 실제 게시·광고 집행 기능: 미연동</p>
         </div>
       </div>
       {isAdmin ? <Connections /> : <div className="alert alert-info">연결 확인은 관리자(admin) 이상만 할 수 있습니다.</div>}
