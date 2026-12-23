@@ -1,5 +1,7 @@
 import type { BadgeTone } from '../../components/ui/badgeTone';
-import { TEXT_FIELDS, type LayoutDoc, type Stage, type StudioAsset, type TextField } from '../../lib/studio/types';
+import { lintDoc } from '../../lib/studio/lint';
+import { newDoc } from '../../lib/studio/render';
+import { TEXT_FIELDS, type LayoutDoc, type LintIssue, type Stage, type StudioAsset, type StudioBrief, type TextField } from '../../lib/studio/types';
 
 export function stageTone(s: Stage): BadgeTone {
   if (s === 'approved') return 'good';
@@ -81,4 +83,25 @@ const ROLE_LABEL: Record<string, string> = {
 
 export function assetLabel(a: StudioAsset): string {
   return `${a.is_mock ? '[모의] ' : ''}${ROLE_LABEL[a.asset_role ?? 'other'] ?? a.asset_role}${a.original_name ? ` · ${a.original_name}` : ''}${a.locked ? ' (잠금)' : ''}`;
+}
+
+/** 카피 초안을 고칠 수 있는 단계(DB private.studio_update_plan 과 같은 조건: 제작 전) */
+export const COPY_STAGES: readonly Stage[] = ['brief', 'plan', 'copy_concept'];
+
+const planText = (o: Record<string, unknown> | null, k: string) => {
+  const v = o?.[k];
+  return Array.isArray(v) ? v.join('\n') : typeof v === 'string' ? v : '';
+};
+export interface CopyDraft {
+  message: string;
+  copy: string;
+}
+export const copyDraftOf = (b: Pick<StudioBrief, 'plan' | 'concept'>): CopyDraft => ({ message: planText(b.plan, 'key_message'), copy: planText(b.concept, 'copy') });
+export const copyLines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
+
+/** 카피 초안 참고 검사: 제작 단계와 같은 lintDoc 의 문구 항목만 사용(저장은 막지 않고, 최종 차단은 제작·승인 때 서버가 판정) */
+export function copyIssues(d: CopyDraft, brief: StudioBrief): LintIssue[] {
+  const doc = newDoc(brief.formats[0], 1, brief.brand);
+  doc.pages[0].texts = { headline: d.message, body: d.copy };
+  return lintDoc(doc, brief, []).issues.filter((i) => ['BLOCKED_PHRASE', 'REQUIRED_COPY_MISSING', 'PRICE_TERM_MISMATCH'].includes(i.code));
 }
