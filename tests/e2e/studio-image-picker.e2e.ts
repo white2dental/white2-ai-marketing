@@ -23,7 +23,7 @@ it.skipIf(!e2eEnabled)('업로드 → 선택 → 미리보기 → 저장', async
     await cx.addInitScript((s: string) => localStorage.setItem('sb-127-auth-token', s),
       JSON.stringify({ access_token: `e.${Buffer.from(JSON.stringify({ sub: E })).toString('base64url')}.s`, refresh_token: 'r', expires_at: 2e9, user: { id: E } }));
     const store = new Map<string, Buffer>();
-    let offline = false;
+    let offline = false, corrupt = false;
     await cx.route(`${SB}/**`, async (r: any) => {
       const rq = r.request(), pn = new URL(rq.url()).pathname, path = pn.split('/content-studio/')[1];
       if (pn.startsWith('/rest/v1/rpc/')) {
@@ -37,7 +37,7 @@ it.skipIf(!e2eEnabled)('업로드 → 선택 → 미리보기 → 저장', async
         store.set(path, b);
         return r.fulfill({ body: '{}' });
       }
-      return offline ? r.abort() : r.fulfill({ contentType: 'image/png', body: store.get(path) });
+      return offline ? r.abort() : r.fulfill({ contentType: 'image/png', body: corrupt ? store.get(path)!.subarray(0, 40) : store.get(path) });
     });
     let verifyDown = true;
     await cx.route('**/api/studio-asset-verify', async (r: any) => {
@@ -80,9 +80,19 @@ it.skipIf(!e2eEnabled)('업로드 → 선택 → 미리보기 → 저장', async
     await btn(/시설 사진 · test-shape/).click();
     await p.getByText('이미지를 불러오지 못했습니다').waitFor();
     await shot('3-load-failed');
-    offline = false;
+    // 이미 배경에 쓴 자산이라 새로 넣는 쪽은 사진 칸으로 확인한다
+    const place = btn('사진 칸에 넣기'), optionOff = () => p.getByLabel(/^사진 칸/).locator('option', { hasText: 'test-shape' }).evaluate((o: HTMLOptionElement) => o.disabled); // isDisabled() 는 label 안의 option 을 select 로 바꿔 읽는다
+    expect([await place.isDisabled(), await optionOff()]).toEqual([true, true]);
+    [offline, corrupt] = [false, true]; // 받기는 되지만 이미지로 열리지 않는 파일(실제 브라우저 디코딩)
+    const again = p.waitForResponse((r: any) => r.url().includes('/content-studio/') && r.url().startsWith(SB));
+    await btn('다시 불러오기').click();
+    await again;
+    await p.getByText('이미지를 불러오지 못했습니다').waitFor();
+    expect([await place.isDisabled(), await optionOff(), await image.count()]).toEqual([true, true, 0]);
+    corrupt = false;
     await btn('다시 불러오기').click();
     await image.waitFor({ state: 'attached' });
+    expect([await place.isDisabled(), await optionOff()]).toEqual([false, false]);
     await p.setViewportSize({ width: 390, height: 900 });
     expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await shot('4-mobile');

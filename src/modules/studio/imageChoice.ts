@@ -1,5 +1,5 @@
 import type { StudioAsset } from '../../lib/studio/types';
-import { INGEST_FIXTURE } from '../../services/studioIngestService';
+import type { AssetUrls } from './useAssetUrls';
 
 export type ImageSlot = 'background' | 'photo';
 export const SLOT_LABELS: Record<ImageSlot, string> = { background: '배경', photo: '사진 칸' };
@@ -21,7 +21,17 @@ export function blockedReason(a: StudioAsset): string | null {
   return null;
 }
 
-/** /api/studio-asset-ingest 가 넣는 고정 합성 PNG. 조회 응답에 SHA-256 이 없어 형식·크기로 구분한다 */
-export const isTestImage = (a: StudioAsset) =>
-  !a.is_mock && a.mime_type === INGEST_FIXTURE.mime && a.file_size === INGEST_FIXTURE.bytes
-  && a.width === INGEST_FIXTURE.width && a.height === INGEST_FIXTURE.height;
+/** 지금 디자인에 새로 넣을 수 없는 이유. 이미지 선택과 드롭다운이 함께 쓴다 */
+export function placeReason(a: StudioAsset, urls: Pick<AssetUrls, 'load'>): string | null {
+  const why = blockedReason(a);
+  if (why || a.is_mock) return why;
+  const load = urls.load(a.id);
+  return load === 'ready' ? null : load === 'failed' ? '불러오기 실패' : '불러오는 중';
+}
+
+/**
+ * /api/studio-asset-ingest 로 들어온 고정 합성 PNG.
+ * 그 경로만 `<content_id>/<해시 36자, 하이픈 없음>.png` 로 저장하므로(assetIngest.ts ingestPath) 저장 경로를 출처로 본다.
+ * 일반 업로드는 하이픈이 있는 UUID 라서 크기·치수가 같아도 시험으로 표시하지 않는다.
+ */
+export const isTestImage = (a: StudioAsset) => !a.is_mock && /\/[0-9a-f]{36}\.png$/.test(a.storage_path ?? '');

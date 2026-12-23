@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Badge } from '../../components/ui/Badge';
 import type { LayoutPage, StudioAsset } from '../../lib/studio/types';
-import { SLOT_LABELS, blockedReason, isTestImage, slotsOf, type ImageSlot } from './imageChoice';
+import { SLOT_LABELS, blockedReason, isTestImage, placeReason, slotsOf, type ImageSlot } from './imageChoice';
 import { assetLabel } from './studioLogic';
 import type { AssetUrls } from './useAssetUrls';
 
@@ -14,21 +14,16 @@ export function ImagePicker({ assets, urls, page, pageNo, onApply }: {
   onApply: (slot: ImageSlot, assetId: string | null) => void;
 }) {
   const [pickedId, setPickedId] = useState<string | null>(null);
-  // 받은 파일이 이미지로 열리지 않은 주소. 다시 불러오면 주소가 바뀌어 자동으로 풀린다
-  const [broken, setBroken] = useState<Record<string, true>>({});
   const list = assets.filter((a) => slotsOf(a).length > 0);
   const picked = list.find((a) => a.id === pickedId) ?? null;
   const usedAs = (id: string) => (['background', 'photo'] as const).filter((s) => page[s]?.asset_id === id);
   const view = (a: StudioAsset, large = false) => {
     if (a.is_mock) return <span className="studio-pick-empty">모의 무늬(파일 없음)</span>;
     const url = urls.url(a.id);
-    if (url && !broken[url]) return <img src={url} alt={large ? `${assetLabel(a)} 크게 보기` : ''} onError={() => setBroken((b) => ({ ...b, [url]: true }))} />;
-    if (url) return <span className="studio-pick-empty">이미지 표시 실패</span>;
-    return <span className="studio-pick-empty">{!a.storage_path ? '파일 없음' : urls.failed(a.id) ? '불러오기 실패' : '불러오는 중…'}</span>;
+    if (url) return <img src={url} alt={large ? `${assetLabel(a)} 크게 보기` : ''} />;
+    return <span className="studio-pick-empty">{!a.storage_path ? '파일 없음' : urls.load(a.id) === 'failed' ? '불러오기 실패' : '불러오는 중…'}</span>;
   };
-  const pickedUrl = picked && urls.url(picked.id);
-  const failed = !!picked && !picked.is_mock && (urls.failed(picked.id) || (!!pickedUrl && !!broken[pickedUrl]));
-  const ready = !!picked && (picked.is_mock || (!!pickedUrl && !failed));
+  const failed = !!picked?.storage_path && !picked.is_mock && urls.load(picked.id) === 'failed';
   const reason = picked && blockedReason(picked);
 
   return (
@@ -64,7 +59,7 @@ export function ImagePicker({ assets, urls, page, pageNo, onApply }: {
             <div className="row-gap">
               {slotsOf(picked).map((s) => (page[s]?.asset_id === picked.id
                 ? <button key={s} type="button" className="btn btn-sm" onClick={() => onApply(s, null)}>{SLOT_LABELS[s]}에서 빼기</button>
-                : <button key={s} type="button" className="btn btn-sm btn-primary" disabled={!!reason || !ready} onClick={() => onApply(s, picked.id)}>{SLOT_LABELS[s]}에 넣기</button>))}
+                : <button key={s} type="button" className="btn btn-sm btn-primary" disabled={!!placeReason(picked, urls)} onClick={() => onApply(s, picked.id)}>{SLOT_LABELS[s]}에 넣기</button>))}
             </div>
           </div>
         </div>

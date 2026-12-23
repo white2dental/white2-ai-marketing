@@ -7,10 +7,11 @@ import { AuthContext } from '../src/auth/AuthContext';
 import { ROLE_RANK } from '../src/lib/labels';
 import { newDoc } from '../src/lib/studio/render';
 import { StudioDetailPage } from '../src/modules/studio/StudioDetailPage';
+import { ingestPath } from '../netlify/lib/studio/assetIngest';
 import { INGEST_FIXTURE } from '../src/services/studioIngestService';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const m = vi.hoisted(() => ({ rpc: vi.fn(), download: vi.fn(), storage: { from: () => ({ download: (p: string) => m.download(p) }) } }));
+const m = vi.hoisted(() => ({ rpc: vi.fn(), download: vi.fn(), decode: vi.fn(), storage: { from: () => ({ download: (p: string) => m.download(p) }) } }));
 vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => m }));
 
 /** 가상 자료 */
@@ -33,6 +34,8 @@ beforeEach(() => {
   vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:t/${++made}`);
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation((u) => { revoked.push(u); });
   m.download.mockReset().mockImplementation(async () => ({ data: new Blob(['x']), error: null }));
+  m.decode.mockReset().mockResolvedValue(undefined);
+  vi.stubGlobal('Image', class { src = ''; decode() { return m.decode(this.src); } });
   m.rpc.mockReset().mockImplementation(async (fn: string, a: any) => {
     if (fn === 'studio_save_version') {
       versions = [{ id: 'v1', version_no: 1, body: a.p_body, lint: null, has_mock: false, locked_at: null }];
@@ -46,7 +49,7 @@ beforeEach(() => {
     }) };
   });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function open() {
   let view: any;
@@ -128,41 +131,103 @@ it('모의·시험 이미지는 실제 제작물과 구분해 표시하고, 이�
   expect(p.text()).toContain('AI 이미지 생성은 미연동');
   assets = [
     asset('m1', { asset_role: 'ai_background', is_mock: true, storage_path: null, original_name: null, sha256_source: 'client_declared' }),
-    asset('t1', { asset_role: 'other', width: INGEST_FIXTURE.width, height: INGEST_FIXTURE.height, file_size: INGEST_FIXTURE.bytes }),
+    asset('t1', { asset_role: 'other', storage_path: ingestPath('c1', INGEST_FIXTURE.sha256), original_name: null }),
+    // 일반 업로드는 합성 PNG 와 크기·치수가 같아도 시험으로 단정하지 않는다
+    asset('u1', { asset_role: 'other', storage_path: 'c1/00000000-0000-4000-8000-0000000000a1.png', width: INGEST_FIXTURE.width, height: INGEST_FIXTURE.height, file_size: INGEST_FIXTURE.bytes }),
   ];
   p = await open();
+  await p.click('u1.png');
+  expect(p.text()).not.toContain('시험 이미지 · 실제 제작물 아님');
   await p.click('[시험]');
   expect(p.text()).toContain('시험 이미지 · 실제 제작물 아님');
   await p.click('[모의] AI 배경');
   expect(p.text()).toContain('모의 · 실제 이미지 아님 · 승인 불가');
   await p.click('배경에 넣기');
   expect(p.svg()).toContain('MOCK · 실제 산출물 아님');
-  expect(m.download).toHaveBeenCalledTimes(1);
+  expect(m.download).toHaveBeenCalledTimes(2);
 });
 
-it('불러오기 실패를 알리고 넣지 못하게 하며, 다시 불러오면 쓸 수 있다', async () => {
+/** 이미지 선택 버튼과 드롭다운 모두: 막혔으면 비활성이고, 억지로 선택 이벤트를 보내도 반영되지 않는다 */
+async function expectBlocked(p: Awaited<ReturnType<typeof open>>, why: string) {
+  for (const [btn, sel] of [['배경에 넣기', '배경 이미지'], ['사진 칸에 넣기', '사진 칸']]) {
+    expect(p.button(btn).props.disabled).toBe(true);
+    await p.click(btn);
+    const o = p.field(sel).findAllByType('option')[1];
+    expect(o.props.disabled).toBe(true);
+    expect(o.children.join('')).toContain(why);
+    await p.type(sel, 'a1');
+    expect(p.field(sel).props.value).toBe('');
+  }
+  expect(p.svg()).not.toContain('<image');
+}
+async function expectPlaceable(p: Awaited<ReturnType<typeof open>>, url: string) {
+  for (const [btn, sel, off] of [['배경에 넣기', '배경 이미지', '배경에서 빼기'], ['사진 칸에 넣기', '사진 칸', '사진 칸에서 빼기']]) {
+    expect(p.button(btn).props.disabled).toBe(false);
+    expect(p.field(sel).findAllByType('option')[1].props.disabled).toBe(false);
+    await p.click(btn);
+    expect(p.svg()).toContain(`<image href="${url}"`);
+    await p.click(off);
+    await p.type(sel, 'a1');
+    expect(p.svg()).toContain(`<image href="${url}"`);
+    await p.type(sel, '');
+    expect(p.svg()).not.toContain('<image');
+  }
+}
+
+it('내려받는 중·디코딩 중에는 두 선택 경로 모두 막고, 끝나면 허용한다', async () => {
   assets = [asset('a1')];
-  m.download.mockResolvedValueOnce({ data: null, error: { message: 'secret-path' } });
+  let got: (v: unknown) => void = () => {};
+  let decoded: (v?: unknown) => void = () => {};
+  m.download.mockImplementationOnce(() => new Promise((r) => { got = r; }));
+  m.decode.mockImplementationOnce(() => new Promise((r) => { decoded = r; }));
+  const p = await open();
+  await p.click('a1.png');
+  await expectBlocked(p, '불러오는 중');
+  await act(async () => got({ data: new Blob(['x']), error: null }));
+  expect(m.decode).toHaveBeenCalledWith('blob:t/1');
+  await expectBlocked(p, '불러오는 중');
+  await act(async () => decoded());
+  await expectPlaceable(p, 'blob:t/1');
+});
+
+it.each([
+  ['내려받기', () => m.download.mockResolvedValue({ data: null, error: { message: 'secret-path' } }), () => m.download.mockResolvedValue({ data: new Blob(['x']), error: null }), 'blob:t/1', []],
+  ['디코딩', () => m.decode.mockRejectedValue(new Error('EncodingError')), () => m.decode.mockResolvedValue(undefined), 'blob:t/3', ['blob:t/1', 'blob:t/2']],
+])('%s 실패: 두 선택 경로 모두 막고, 재시도가 또 실패하면 계속 막고, 성공한 뒤에만 허용한다', async (_n, breakIt, fixIt, url, dropped) => {
+  assets = [asset('a1')];
+  breakIt();
   const p = await open();
   await p.click('a1.png');
   expect(p.text()).toContain('이미지를 불러오지 못했습니다');
   expect(p.text()).not.toContain('secret-path');
-  expect(p.button('배경에 넣기').props.disabled).toBe(true);
+  await expectBlocked(p, '불러오기 실패');
+  await p.click('다시 불러오기');
+  await expectBlocked(p, '불러오기 실패');
+  fixIt();
   await p.click('다시 불러오기');
   expect(p.text()).not.toContain('이미지를 불러오지 못했습니다');
-  expect(p.button('배경에 넣기').props.disabled).toBe(false);
+  expect(revoked).toEqual(dropped); // 열리지 않은 파일의 주소는 해제
+  await expectPlaceable(p, url);
 });
 
-it('받은 파일이 이미지로 열리지 않으면 실패로 알리고, 다시 받으면 옛 주소를 해제한다', async () => {
+it('같은 자산의 파일 경로가 바뀌거나 자산이 없어지면 옛 주소를 버린다', async () => {
   assets = [asset('a1')];
   const p = await open();
   await p.click('a1.png');
-  await act(async () => p.large().props.onError());
-  expect(p.text()).toContain('이미지 표시 실패');
-  expect(p.button('배경에 넣기').props.disabled).toBe(true);
-  await p.click('다시 불러오기');
+  await p.click('배경에 넣기');
+  assets = [asset('a1', { storage_path: 'c1/moved.png' })];
+  await p.click('새로고침');
   expect(revoked).toEqual(['blob:t/1']);
-  expect(p.large().props.src).toBe('blob:t/2');
+  expect(m.download).toHaveBeenLastCalledWith('c1/moved.png');
+  expect(p.svg()).toContain('<image href="blob:t/2"');
+  const same = assets;
+  assets = [];
+  await p.click('새로고침');
+  expect(revoked).toEqual(['blob:t/1', 'blob:t/2']);
+  expect(p.svg()).not.toContain('<image');
+  assets = same;
+  await p.click('새로고침');
+  expect(p.svg()).toContain('<image href="blob:t/3"');
 });
 
 it('자산이 추가돼도 쓰던 주소를 유지하고, 새로고침이 실패해도 편집 내용이 남는다', async () => {

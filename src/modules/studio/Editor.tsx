@@ -5,7 +5,7 @@ import { TEXT_FIELDS, type LayoutDoc, type StudioAsset, type StudioBrief, type T
 import { saveVersion } from '../../services/studioService';
 import { DataError, toDataError } from '../../services/errors';
 import { ImagePicker } from './ImagePicker';
-import { blockedReason, slotsOf } from './imageChoice';
+import { placeReason, slotsOf, type ImageSlot } from './imageChoice';
 import { PagePreview } from './Preview';
 import { FIELD_LABELS, assetLabel } from './studioLogic';
 import type { AssetUrls } from './useAssetUrls';
@@ -38,8 +38,15 @@ export function Editor({ contentId, brief, base, assets, renderAssets, onSaved }
 
   /** 목록 선택도 이미지 선택과 같은 조건: 쓸 수 없는 자산은 이유를 붙여 막되, 이미 쓰인 자산은 그대로 보인다 */
   const option = (a: StudioAsset) => {
-    const why = blockedReason(a);
+    const why = placeReason(a, renderAssets);
     return <option key={a.id} value={a.id} disabled={!!why}>{assetLabel(a)}{why ? ` — ${why}` : ''}</option>;
+  };
+
+  /** 두 선택 경로의 공통 반영 지점. 빼기(null)는 항상 허용, 넣기는 조건을 다시 확인한다 */
+  const place = (slot: ImageSlot, id: string | null) => {
+    const a = assets.find((x) => x.id === id);
+    if (id && (!a || placeReason(a, renderAssets))) return;
+    setPageField(slot === 'photo' ? { photo: { asset_id: id } } : { background: { ...p.background, asset_id: id } });
   };
 
   const save = async () => {
@@ -88,8 +95,7 @@ export function Editor({ contentId, brief, base, assets, renderAssets, onSaved }
           </div>
         )}
 
-        <ImagePicker assets={assets} urls={renderAssets} page={p} pageNo={page + 1}
-          onApply={(slot, id) => setPageField(slot === 'photo' ? { photo: { asset_id: id } } : { background: { ...p.background, asset_id: id } })} />
+        <ImagePicker assets={assets} urls={renderAssets} page={p} pageNo={page + 1} onApply={place} />
 
         <div className="form-grid">
           <label>템플릿
@@ -99,13 +105,13 @@ export function Editor({ contentId, brief, base, assets, renderAssets, onSaved }
           </label>
           <label>배경 색상<input type="color" value={p.background?.color ?? doc.brand.paper ?? '#F7F5F0'} onChange={(e) => setPageField({ background: { ...p.background, color: e.target.value.toUpperCase() } })} /></label>
           <label>배경 이미지
-            <select value={p.background?.asset_id ?? ''} onChange={(e) => setPageField({ background: { ...p.background, asset_id: e.target.value || null } })}>
+            <select value={p.background?.asset_id ?? ''} onChange={(e) => place('background', e.target.value || null)}>
               <option value="">(없음)</option>
               {assets.filter((a) => slotsOf(a).includes('background')).map(option)}
             </select>
           </label>
           <label>사진 칸(원본 비율 유지)
-            <select value={p.photo?.asset_id ?? ''} onChange={(e) => setPageField({ photo: { asset_id: e.target.value || null } })}>
+            <select value={p.photo?.asset_id ?? ''} onChange={(e) => place('photo', e.target.value || null)}>
               <option value="">(없음)</option>
               {assets.filter((a) => slotsOf(a).includes('photo')).map(option)}
             </select>
