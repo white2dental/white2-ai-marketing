@@ -63,6 +63,7 @@ function ChannelPanel({ config }: { config: SnsChannelConfig }) {
   return (
     <Panel title={guide.name} subtitle={guide.account}
       actions={<>{badge} <button className="btn btn-sm" disabled={busy || !config.configured} onClick={() => void check(config.channel)}>{busy ? '확인 중…' : '연결 확인'}</button></>}>
+      {guide.caution && <p className="small muted">{guide.caution}</p>}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
       {r && (
         <div className={`alert ${r.status === 'connected' ? 'alert-success' : 'alert-warning'}`}>
@@ -73,7 +74,8 @@ function ChannelPanel({ config }: { config: SnsChannelConfig }) {
           {(r.pages ?? []).length > 0 && <div>선택할 수 있는 페이지: {r.pages!.map((p) => `${p.name} (${p.id})`).join(', ')}</div>}
         </div>
       )}
-      {r?.status !== 'connected' && (
+      {/* 이미 등록된 토큰은 새로 발급하지 말고 먼저 확인한다 */}
+      {(!config.configured || r?.status === 'failed') && (
         <ol className="small">
           {guide.steps.map((s) => <li key={s.text}>{s.href ? <a href={s.href} target="_blank" rel="noreferrer">{s.text}</a> : s.text}</li>)}
           <li>

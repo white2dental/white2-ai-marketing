@@ -9,7 +9,8 @@
 
 ## 1. 채널별 요건
 
-2026-12-23 에 Meta 공식 문서를 **검색 요약으로** 확인했다. 개발 세션에서 `developers.facebook.com` 과 Graph API 호스트가 차단되어 원문과 실제 응답은 확인하지 못했다(2차 시도에서도 차단, **원문 대조: 확인 실패**).
+2026-12-23 에 Meta 공식 문서를 **검색 요약으로** 확인했다. 개발 세션에서 `developers.facebook.com` 과 Graph API 호스트가 차단되어 원문과 실제 응답은 직접 확인하지 못했다(3차 시도까지 차단).
+원문은 GPT 가 같은 날 별도로 조회해 공동 작업실에 남겼다: Instagram 은 `graph.instagram.com`·Facebook 페이지 불필요, Facebook 은 `CREATE_CONTENT`·페이지 토큰·아래 권한 3개, Threads 는 별도 OAuth·컨테이너 생성 후 공개 게시. 아래 표·코드와 맞는다. 단, Instagram 게시 권한 이름을 GPT 는 `instagram_business_content_publishing`, 이 코드는 `instagram_business_content_publish` 로 적어 **서로 다르다(확인 필요)**. 코드에서 이 이름은 안내·표시에만 쓰고 연결 판정에는 쓰지 않는다.
 
 | 채널 | 계정·대상 | 필요한 권한 | 토큰 만료 | 이 화면의 확인 방법 |
 |---|---|---|---|---|
@@ -29,7 +30,17 @@
 
 출처: [Instagram 로그인](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login) · [Instagram 게시](https://developers.facebook.com/documentation/instagram-platform/content-publishing) · [게시 한도](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit) · [Pages 게시물](https://developers.facebook.com/documentation/pages-api/posts) · [장기 토큰](https://developers.facebook.com/documentation/facebook-login/guides/access-tokens/get-long-lived) · [Threads 장기 토큰](https://developers.facebook.com/documentation/threads/get-started/long-lived-tokens) · [Threads debug_token](https://developers.facebook.com/documentation/threads/reference/debug)
 
-## 2. 관리자 1회 연결 (Instagram 먼저)
+## 2. 실제 연결 확인 순서 (Instagram 먼저)
+
+**현재 상태(2026-12-23 3차 시도)**: 병합·배포 전이라 운영에서 확인할 수 없다. 운영 `GET /api/sns-connections` 는 함수 응답(JSON)이 아니라 앱 화면(HTML)을 돌려준다. 토큰이 이미 등록돼 있는지는 **확인 실패**이며, 없다고 단정하지 않는다.
+
+1. 이 PR 병합·배포.
+2. 관리자가 [연결 확인 화면](https://white2-ai-marketing.netlify.app/publishing/connections)을 연다. 이때 채널별 토큰 등록 여부가 나온다(Meta 호출 없음).
+3. Instagram 이 “토큰 등록됨” 이면 새로 발급하지 말고 **연결 확인**을 누른다. 결과 상태·코드만 기록한다.
+4. “미연동” 이거나 확인이 실패한 경우에만 아래 1회 연결을 한다.
+5. Facebook·Threads 는 등록돼 있어도 `input_token` 마스킹을 확인하기 전에는 누르지 않는다(화면에도 표시).
+
+### 토큰이 없을 때 1회 연결
 
 **별도 승인 사항**: 앱 생성·토큰 발급·환경변수 등록은 관리자가 승인하고 직접 한다. 이 PR 이 병합·배포된 뒤에 한다. 토큰을 채팅·공동 작업실·저장소에 붙여 넣지 않는다.
 
@@ -42,7 +53,12 @@ Facebook 은 `FACEBOOK_ACCESS_TOKEN`(사용자 또는 시스템 사용자 토큰
 
 ## 3. #13(발행 준비 목록)과 병합할 때
 
-두 PR 모두 `src/App.tsx` 와 `registry.ts` 의 `publishing` 항목을 바꾸므로 git 충돌이 난다(시험 병합으로 확인, 조용히 덮어쓰지 않음). `/publishing` 은 #13 의 `PublishingPage` 로 두고 `/publishing/connections` 경로를 유지한 뒤, 그 화면에서 링크를 건다.
+두 PR 모두 `src/App.tsx` 와 `registry.ts` 의 `publishing` 항목을 바꾸므로 git 충돌이 난다(시험 병합으로 확인, 조용히 덮어쓰지 않음). 해소 방법:
+
+1. `App.tsx` 의 `publishing:` 줄과 `registry.ts` 의 `publishing` 항목은 #13 것을 쓴다. `/publishing/connections` 경로는 그대로 둔다.
+2. #13 의 `PublishingPage` 제목 옆에 `<Link to="/publishing/connections">SNS 계정 연결</Link>` 를 넣는다.
+
+2번을 빠뜨리면 `tests/publishing-navigation.test.ts` 가 실패한다. 3차 시도에서 #13 을 임시로 병합해 링크가 없으면 실패하고, 넣으면 이동까지 포함해 전체 시험이 통과하는 것을 확인했다(임시 병합은 push 하지 않음).
 
 ## 4. 게시 흐름 시험 (미구현, 관리자 명시 지시 후)
 

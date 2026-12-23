@@ -200,12 +200,16 @@ describe('화면', () => {
     expect(text(view)).toContain('연결 미확인');
     expect(text(view)).toContain('Y_ENV');
     expect(text(view)).not.toContain('연결 확인됨');
+    // 이미 등록된 채널에는 새 토큰 발급 안내를 먼저 보이지 않는다. 주소에 토큰이 들어가는 채널만 주의 표시
+    expect(text(view)).not.toContain('X_ENV');
+    expect(text(view).split('주소에 토큰이 들어갑니다')).toHaveLength(2);
     const [ig, th] = view.root.findAllByType('button');
     expect([ig.props.disabled, th.props.disabled]).toEqual([false, true]);
     await act(async () => ig.props.onClick());
     expect(fetchMock.mock.calls.at(-1)![1].body).toBe('{"channel":"instagram"}');
     expect(text(view)).toContain('확인 실패');
     expect(text(view)).toContain('토큰이 만료되었습니다');
+    expect(text(view)).toContain('X_ENV');
   });
 
   it('admin 미만은 서버를 호출하지 않음', async () => {

@@ -3,8 +3,11 @@ import type { SnsChannel } from '../../services/snsConnectionService';
 
 const APPS = 'https://developers.facebook.com/apps/';
 
+/** debug_token 은 토큰을 주소(input_token)로만 받는다 */
+const URL_TOKEN = '확인할 때 Meta 로 보내는 주소에 토큰이 들어갑니다. Netlify 로그·추적에서 주소가 가려지는지 먼저 확인하십시오.';
+
 /** 공식 요건 요약(상세·출처: docs/SNS_CONNECTIONS.md) */
-export const SNS_GUIDE: Record<SnsChannel, { name: string; account: string; steps: { text: string; href?: string }[] }> = {
+export const SNS_GUIDE: Record<SnsChannel, { name: string; account: string; caution?: string; steps: { text: string; href?: string }[] }> = {
   instagram: {
     name: 'Instagram',
     account: '프로페셔널(비즈니스·크리에이터) 계정 필요. 토큰 60일, 만료 전 갱신 필요',
@@ -16,6 +19,7 @@ export const SNS_GUIDE: Record<SnsChannel, { name: string; account: string; step
   facebook: {
     name: 'Facebook Pages',
     account: '병원 페이지의 콘텐츠 작성 권한이 있는 사용자(또는 시스템 사용자) 토큰과 대상 페이지 ID 필요',
+    caution: URL_TOKEN,
     steps: [
       { text: 'Meta 앱 열기 → Facebook 로그인·페이지 API 사용 설정', href: APPS },
       { text: 'pages_show_list, pages_read_engagement, pages_manage_posts 권한의 장기 토큰 발급(페이지 ID를 모르면 토큰만 먼저 등록하면 이 화면이 후보를 보여 줌)' },
@@ -24,6 +28,7 @@ export const SNS_GUIDE: Record<SnsChannel, { name: string; account: string; step
   threads: {
     name: 'Threads',
     account: '앱의 Threads 테스터로 등록된 병원 계정 필요. 토큰 60일, 만료 전 갱신 필요',
+    caution: URL_TOKEN,
     steps: [
       { text: 'Meta 앱 열기 → Threads API 사용 사례 추가 → 병원 계정을 Threads 테스터로 등록·수락', href: APPS },
       { text: 'threads_basic, threads_content_publish 권한의 장기 토큰 발급' },
