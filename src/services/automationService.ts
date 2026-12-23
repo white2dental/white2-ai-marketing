@@ -79,11 +79,16 @@ export interface DevloopSettings {
   max_review_errors: number;
   ci_required: boolean;
   allow_self_reported_tests: boolean;
+  low_risk_pass_score?: number;
+  auto_approve_low_risk?: boolean;
+  auto_merge_low_risk?: boolean;
 }
 
 export interface DevloopStatus {
   settings: DevloopSettings;
   block_reason: string | null;
+  /** 정체 경보. 마이그레이션 20261223000100 적용 전에는 없음 */
+  alerts?: Array<{ code: string; count: number; why: string }>;
   tokens: Array<{ id: string; label: string; prefix: string; created_at: string; expires_at: string; revoked_at: string | null;
                   last_used_at: string | null; use_count: number }>;
   dispatches: Array<{ id: string; task_id: string; title: string; attempt_no: number; fire_no: number; status: string; created_at: string;
