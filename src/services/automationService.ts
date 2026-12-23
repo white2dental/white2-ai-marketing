@@ -82,6 +82,8 @@ export interface DevloopSettings {
   low_risk_pass_score?: number;
   auto_approve_low_risk?: boolean;
   auto_merge_low_risk?: boolean;
+  /** low: 저위험만 / reviewed: 사람 확인 사유가 없는 모든 통과 변경(두 AI 승인) */
+  auto_approve_scope?: 'low' | 'reviewed';
 }
 
 export interface DevloopStatus {

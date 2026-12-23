@@ -34,6 +34,24 @@ describe('변경 위험 등급', () => {
     expect(classifyChange(file('netlify/lib/x.ts', '+diff --git a/src/styles/a.css b/src/styles/a.css')).tier).toBe('standard');
     expect(classifyChange(file('src/modules/studio/A.tsx', '--- a/x\n+++ fetch(u)')).reason).toBe('GUARDED_CODE');
   });
+  it.each([
+    ['studio 서버', file('netlify/lib/production/runway.ts', '+await fetch(u)'), null],
+    ['studio 서비스·화면', UI + file('src/services/studioService.ts', '+a'), null],
+    ['새 콘텐츠 마이그레이션', file('supabase/migrations/2.sql', '+create table public.studio_x (id uuid);', 'new file mode 100644\nindex 0000000..2222222'), null],
+    ['화면 파일 삭제', file('src/modules/studio/A.tsx', '-a', 'deleted file mode 100644'), null],
+    ['승인 장치', file('netlify/lib/devloop/review.ts', '+a'), 'GUARDED_PATH'],
+    ['예산 엔진', file('netlify/lib/worker/engine.ts', '+a'), 'GUARDED_PATH'],
+    ['로그인', file('src/auth/AuthGate.tsx', '+a'), 'GUARDED_PATH'],
+    ['CI', file('.github/workflows/devloop-ci.yml', '+a'), 'GUARDED_PATH'],
+    ['배포 설정', file('netlify.toml', '+a'), 'GUARDED_PATH'],
+    ['의존성', file('package.json', '+a'), 'GUARDED_PATH'],
+    ['규칙 문서', file('AGENTS.md', '+a'), 'GUARDED_PATH'],
+    ['기존 마이그레이션 수정', file('supabase/migrations/1.sql', '+select 1;'), 'MIGRATION_EDITED'],
+    ['승인 SQL', file('supabase/migrations/2.sql', '+update public.approvals set status = 1;', 'new file mode 100644\nindex 0000000..2222222'), 'GUARDED_SQL'],
+    ['데이터 삭제 SQL', file('supabase/migrations/2.sql', '+DELETE  FROM public.x;', 'new file mode 100644\nindex 0000000..2222222'), 'GUARDED_SQL'],
+    ['바이너리', UI + 'diff --git a/a.png b/a.png\nBinary files differ\n', 'UNREADABLE_CHANGE'],
+    ['빈 diff', '', 'UNREADABLE_CHANGE'],
+  ])('사람 확인 사유: %s', (_n, d, human) => expect(classifyChange(d).human).toBe(human));
   it('빈 diff 는 standard', () => expect(classifyChange('')).toMatchObject({ tier: 'standard', reason: 'NO_FILES' }));
   it('자동화 장치만 바꾼 변경은 internal', () => {
     expect(classifyChange(file('netlify/lib/devloop/a.ts', '+a') + file('docs/HANDOFF.md', '+a')).area).toBe('internal');
