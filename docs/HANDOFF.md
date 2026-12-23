@@ -29,6 +29,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-23 · Claude(관리자 직접 지시) · 검수 차단 결함 전달 오류 수정 — 지적 내용은 버리고 개수만 저장하던 문제(#64 계열)를 고쳐 검수 의견 맨 앞에 붙임(`netlify/lib/devloop/review.ts`). `studio_campaign` 운영 적용·대조 완료. DB·설정 변경 없음. 다음: Netlify 게시
 ### 2026-12-23 · Claude(관리자 직접 지시) · 04 지시 1개 → 역할 분배·동시 제작·교차 검수·게시 준비 — 신규 `20261223000300_studio_campaign.sql`, `CampaignPanel`. 문자 카드만, 사진·AI 이미지·실제 업로드 미연동. 상세 CONTENT_STUDIO.md 11절. 다음: 운영 적용·게시, 06 업로드 연동
 ### 2026-12-23 · Claude(관리자 직접 지시) · AI 우선 승인(제미나이는 규칙만, 연결 전) — `auto_approve_scope=reviewed` 추가(신규 `20261223000200_devloop_scope.sql`), AGENTS.md 8절에 원칙·실행기 이의 절차 명시. 운영: `devloop_unblock` 적용·대조 완료, 저위험 자동 승인 켬. 남은 일: 운영 사이트 배포(현재 옛 버전), 병합 토큰, 예약 작업 프롬프트 교체(선택)
 ### 2026-12-23 · Claude(관리자 직접 지시) · 개발 정체 해소 · awaiting_approval — 검수 토큰 과대 추정(실측 약 5.5배) 수정, 저위험 변경 85점·차단 결함 0건 통과, 저위험 자동 승인·병합(기본 OFF), 상호 이의 제기 규칙(AGENTS.md 8절)과 정체 경보. 신규 `20261223000100_devloop_unblock.sql`. 운영 DB·배포·설정·예약 작업 변경 없음. 적용 순서·남은 위험: docs/DEV_AUTOMATION.md 3-2절
