@@ -4,7 +4,7 @@ import { Panel } from '../../components/ui/Panel';
 import { fmtDateTime } from '../../lib/format';
 import { CHANNEL_LABELS, CHANNEL_RATIOS, CHANNEL_TIER, PUBLISH_CHANNELS, RATIO_LABELS } from '../../lib/studio/formats';
 import { gateReasonLabel } from '../../lib/studio/lint';
-import type { PublishChannel, StudioDetail } from '../../lib/studio/types';
+import type { PublishChannel, PublishPlan, StudioDetail } from '../../lib/studio/types';
 import { cancelPublishPlan, savePublishPlan, withdrawApproval } from '../../services/studioService';
 import { DataError, toDataError } from '../../services/errors';
 
@@ -18,12 +18,11 @@ const warnLabel = (w: string) =>
  * 승인 이후: 발행 가능 판정(실패 시 닫힘) · 승인 매니페스트 · 승인 철회 · 발행 준비(데이터만).
  * 실제 게시·계정 연결·자동 발행은 Phase 5 이후(관리자 승인 필요) — 이 화면은 "미연동".
  */
-export function PublishPanel({ d, canEdit, canAdmin, onChanged }: { d: StudioDetail; canEdit: boolean; canAdmin: boolean; onChanged: () => void }) {
+export function PublishPanel({ d, channel, setChannel, canEdit, canAdmin, onChanged }: { d: StudioDetail; channel: PublishChannel; setChannel: (c: PublishChannel) => void; canEdit: boolean; canAdmin: boolean; onChanged: () => void }) {
   const check = d.publish_check ?? null;
   const manifest = (d.manifests ?? []).find((m) => m.version_id === d.content.current_version_id) ?? null;
   const pageCount = manifest?.page_count ?? 1;
   const ratio = d.versions.find((v) => v.id === d.content.current_version_id)?.body.format.ratio;
-  const [channel, setChannel] = useState<PublishChannel>('instagram_feed');
   const [caption, setCaption] = useState('');
   const [tags, setTags] = useState('');
   const [link, setLink] = useState('');
@@ -61,6 +60,14 @@ export function PublishPanel({ d, canEdit, canAdmin, onChanged }: { d: StudioDet
   };
 
   const plans = d.publish_plans ?? [];
+  const saved = plans.find((p) => p.status === 'draft');
+  const reuse = (p: PublishPlan) => {
+    setCaption(p.caption);
+    setTags(p.hashtags.join(' '));
+    setLink(p.link_url ?? '');
+    setCta(p.cta ?? '');
+    setOrder(p.page_order.join(','));
+  };
   const recommended = CHANNEL_RATIOS[channel];
 
   return (
@@ -102,6 +109,7 @@ export function PublishPanel({ d, canEdit, canAdmin, onChanged }: { d: StudioDet
 
       {canEdit && check?.ok && (
         <div className="form-grid">
+          {saved && <div className="span-2"><button className="btn btn-sm" onClick={() => reuse(saved)}>저장된 문구 불러오기({CHANNEL_LABELS[saved.channel]})</button></div>}
           <label>채널
             <select value={channel} onChange={(e) => setChannel(e.target.value as PublishChannel)}>
               {PUBLISH_CHANNELS.map((c) => <option key={c} value={c}>{CHANNEL_LABELS[c]}{CHANNEL_TIER[c] === 'priority' ? '' : ' — 권한 확인 전'}</option>)}
