@@ -1,12 +1,14 @@
 import { useCallback, useMemo, useState } from 'react';
 import { fmtFormat, sameFormat, TEMPLATE_LABELS } from '../../lib/studio/formats';
 import { LINT_LABELS, lintDoc } from '../../lib/studio/lint';
-import type { RenderAssets } from '../../lib/studio/render';
 import { TEXT_FIELDS, type LayoutDoc, type StudioAsset, type StudioBrief, type TemplateId, type TextField } from '../../lib/studio/types';
 import { saveVersion } from '../../services/studioService';
 import { DataError, toDataError } from '../../services/errors';
+import { ImagePicker } from './ImagePicker';
+import { blockedReason, slotsOf } from './imageChoice';
 import { PagePreview } from './Preview';
 import { FIELD_LABELS, assetLabel } from './studioLogic';
+import type { AssetUrls } from './useAssetUrls';
 
 const MULTI: TextField[] = ['body', 'conditions', 'footnote'];
 /** 레이아웃 편집기: 텍스트는 원문 그대로 입력, 미리보기는 실제 출력과 같은 렌더러 */
@@ -15,7 +17,7 @@ export function Editor({ contentId, brief, base, assets, renderAssets, onSaved }
   brief: StudioBrief;
   base: LayoutDoc;
   assets: StudioAsset[];
-  renderAssets: RenderAssets;
+  renderAssets: AssetUrls;
   onSaved: () => void;
 }) {
   const [doc, setDoc] = useState<LayoutDoc>(base);
@@ -33,6 +35,12 @@ export function Editor({ contentId, brief, base, assets, renderAssets, onSaved }
     setDoc((d) => ({ ...d, pages: d.pages.map((x, i) => (i === page ? { ...x, ...patch } : x)) }));
   const setText = (f: TextField, v: string) => setPageField({ texts: { ...p.texts, [f]: v } });
   const imageAssets = assets.filter((a) => a.asset_role !== 'reference');
+
+  /** 목록 선택도 이미지 선택과 같은 조건: 쓸 수 없는 자산은 이유를 붙여 막되, 이미 쓰인 자산은 그대로 보인다 */
+  const option = (a: StudioAsset) => {
+    const why = blockedReason(a);
+    return <option key={a.id} value={a.id} disabled={!!why}>{assetLabel(a)}{why ? ` — ${why}` : ''}</option>;
+  };
 
   const save = async () => {
     setBusy(true);
@@ -80,6 +88,9 @@ export function Editor({ contentId, brief, base, assets, renderAssets, onSaved }
           </div>
         )}
 
+        <ImagePicker assets={assets} urls={renderAssets} page={p} pageNo={page + 1}
+          onApply={(slot, id) => setPageField(slot === 'photo' ? { photo: { asset_id: id } } : { background: { ...p.background, asset_id: id } })} />
+
         <div className="form-grid">
           <label>템플릿
             <select value={p.template} onChange={(e) => setPageField({ template: e.target.value as TemplateId })}>
@@ -90,13 +101,13 @@ export function Editor({ contentId, brief, base, assets, renderAssets, onSaved }
           <label>배경 이미지
             <select value={p.background?.asset_id ?? ''} onChange={(e) => setPageField({ background: { ...p.background, asset_id: e.target.value || null } })}>
               <option value="">(없음)</option>
-              {imageAssets.filter((a) => ['ai_background', 'facility_photo', 'other'].includes(a.asset_role ?? '')).map((a) => <option key={a.id} value={a.id}>{assetLabel(a)}</option>)}
+              {assets.filter((a) => slotsOf(a).includes('background')).map(option)}
             </select>
           </label>
           <label>사진 칸(원본 비율 유지)
             <select value={p.photo?.asset_id ?? ''} onChange={(e) => setPageField({ photo: { asset_id: e.target.value || null } })}>
               <option value="">(없음)</option>
-              {imageAssets.filter((a) => ['doctor_photo', 'clinical_photo', 'facility_photo', 'final_artwork'].includes(a.asset_role ?? '')).map((a) => <option key={a.id} value={a.id}>{assetLabel(a)}</option>)}
+              {assets.filter((a) => slotsOf(a).includes('photo')).map(option)}
             </select>
           </label>
           {TEXT_FIELDS.map((f) => (
