@@ -196,3 +196,44 @@ export async function assetBlobUrl(storagePath: string): Promise<string> {
   if (error || !data) throw new DataError('forbidden', '파일을 불러올 수 없습니다.');
   return URL.createObjectURL(data);
 }
+
+/** 지시 1개 자동 제작 (docs/CONTENT_STUDIO.md 11절). 진행은 서버(작업 상태 트리거)가 한다 */
+export type CampaignStatus = 'producing' | 'checking' | 'awaiting_owner' | 'ready' | 'blocked' | 'cancelled';
+export interface Campaign {
+  id: string;
+  content_id: string;
+  title: string;
+  channel: string;
+  stage: string;
+  status: CampaignStatus;
+  round: number;
+  auto_approve: boolean;
+  blocked_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  tasks: Partial<Record<'cards' | 'caption' | 'check', { id: string; status: string }>> | null;
+}
+export interface NewCampaign {
+  directive: string;
+  channel: string;
+  page_count: number;
+  required_copy: string[];
+  price_terms: string[];
+  auto_approve: boolean;
+}
+function campaignError(e: unknown): DataError {
+  const msg = (e as { message?: string })?.message ?? '';
+  if (msg.includes('personal data')) return new DataError('invalid', '전화번호·주민등록번호 같은 개인정보는 지시에 넣을 수 없습니다.');
+  if (msg.includes('required text too long')) return new DataError('invalid', '꼭 들어갈 문구와 가격·조건은 한 줄에 50자까지입니다.');
+  if (msg.includes('directive 10')) return new DataError('invalid', '지시는 10자 이상 적어 주십시오.');
+  return e instanceof DataError ? e : toDataError(e);
+}
+const campaignRpc = async <T>(fn: string, args: Record<string, unknown> = {}): Promise<T> => {
+  const { data, error } = await requireSupabase().rpc(fn, args);
+  if (error) throw campaignError(error);
+  return data as T;
+};
+export const listCampaigns = () => campaignRpc<Campaign[]>('studio_campaign_list');
+export const startCampaign = (p: NewCampaign) => campaignRpc<{ campaign_id: string; content_id: string }>('studio_campaign_start', { p });
+export const retryCampaign = (id: string, note: string) => campaignRpc('studio_campaign_retry', { p_id: id, p_note: note });
+export const cancelCampaign = (id: string) => campaignRpc('studio_campaign_cancel', { p_id: id });
