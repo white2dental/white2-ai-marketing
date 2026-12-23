@@ -132,7 +132,7 @@ function CampaignRow(p: { c: Campaign; busy: boolean; canEdit: boolean; canCance
       {v.open && <div className="muted small">{campaignSteps(c).join(' · ')}</div>}
       {v.needsAnswer && (
         <>
-          <div className="alert alert-warning" style={{ whiteSpace: 'pre-line' }}>{c.blocked_reason}</div>
+          <div className="alert alert-warning" style={{ whiteSpace: 'pre-line' }}>{c.status === 'blocked' ? c.blocked_reason : 'AI 제작과 검수가 끝났습니다. 제목을 눌러 확인하고 승인하거나, 고칠 점을 적어 주십시오.'}</div>
           {p.canEdit && (
             <div className="row-gap">
               <input value={p.note} onChange={(e) => p.onNote(e.target.value)} maxLength={500} placeholder="답변이나 수정 방향" aria-label="답변이나 수정 방향" />

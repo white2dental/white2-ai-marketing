@@ -177,6 +177,7 @@ brief → plan → copy_concept → production → review ─┬→ approved ─
 
 - 진행: `work_tasks` 상태 변경 트리거(`private.campaign_advance`). 비용·정지·한도는 기존 워커 설정(`automation.worker`, `budget.limits`)을 그대로 따른다.
 - 서버 검사: 금지 표현, 지시에 없는 금액·비율, 연락처·주민번호 형태, 필수·가격 문구 원문, 장수, 글자 수(실제 렌더러에서 겹침·잘림이 없는 한도 — `tests/studio-campaign.test.ts`).
+- 교차 검수 기록(정해진 AI 가 제작, 상대 AI 가 통과)이 없는 완료는 통과로 보지 않는다. 편집자가 재지시하거나 사람이 하위 작업에 지시를 더하면 위임이 풀려 관리자 승인으로 돌아간다. 3시간 넘게 멈춘 작업은 워커 실행 때 보고한다.
 - AI 승인 범위: admin 이상이 "제 승인 없이 게시 준비까지"를 선택한 건 + 사진·이미지 자산 없는 문자 카드만. 승인 기록은 `requested_by_actor=agent`, `decided_by=null` 로 남긴다(사람 승인으로 적지 않음). 그 외 모든 건의 `studio_gate`(사람 시각 검수 포함)는 그대로다.
 - 한계: AI 는 문구·배치 데이터를 검수하며 완성 이미지를 보지 않는다. 사진·AI 이미지 없음. 의료광고 사전심의 대상 여부는 판정하지 않는다(업로드 연동 전 병원 확인 필요).
 - 멈추기: 화면 "중단"(admin), 또는 비상 정지. 기능 전체 해제는 `drop trigger work_tasks_campaign on public.work_tasks`.

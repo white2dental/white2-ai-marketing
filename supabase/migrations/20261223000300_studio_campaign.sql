@@ -113,12 +113,20 @@ returns jsonb language sql immutable set search_path = '' as $$
          where jsonb_typeof(e.pg) = 'object') o;
 $$;
 
+-- 문구 속 금액·비율을 통째로 꺼내 표기를 맞춘다(39만9천원, 19,000원, ₩9,900, 50프로 …)
+create function private.campaign_amounts(p_text text)
+returns text[] language sql immutable set search_path = '' as $$
+  select coalesce(array_agg(distinct case when x ~ '^[₩￦]' then rtrim(substr(x, 2), '.') || '원' else regexp_replace(x, '(퍼센트|프로|％)$', '%') end), '{}')
+    from (select regexp_replace(m[1], '[\s,]', '', 'g') as x
+            from regexp_matches(p_text, '((?:[0-9][0-9,.]*\s*(?:천|백|십)?\s*(?:억|만)?\s*)+(?:원|%|％|퍼센트|프로)|[₩￦]\s*[0-9][0-9,.]*)', 'g') m) s;
+$$;
+
 -- 광고 문구 공통 검사: 금지 표현 + 지시에 없는 금액·비율(AI 가 지어낸 가격·수치) + 연락처·주민번호 형태
 create function private.campaign_text_issues(b public.studio_briefs, p_directive text, p_text text)
 returns text[] language plpgsql stable security definer set search_path = '' as $$
 declare
   v_out text[] := '{}';
-  v_known text := regexp_replace(p_directive || ' ' || array_to_string(b.required_copy || b.price_terms, ' '), '\s', '', 'g');
+  v_known text[] := private.campaign_amounts(p_directive || E'\n;' || array_to_string(b.required_copy || b.price_terms, E'\n;'));
   x text;
 begin
   foreach x in array (private.studio_blocked_phrases() || b.prohibitions) loop
@@ -126,11 +134,8 @@ begin
       v_out := v_out || ('금지 표현: ' || trim(x));
     end if;
   end loop;
-  for x in select distinct regexp_replace(m[1], '\s', '', 'g')
-             from regexp_matches(p_text, '([0-9][0-9,.]*\s*(?:천|만|백만)?\s*(?:원|%|퍼센트))', 'g') m loop
-    if v_known !~ ('(^|[^0-9,.])' || regexp_replace(x, '([.])', '\\\1', 'g')) then
-      v_out := v_out || ('지시에 없는 금액·비율: ' || x);
-    end if;
+  foreach x in array private.campaign_amounts(p_text) loop
+    if not x = any (v_known) then v_out := v_out || ('지시에 없는 금액·비율: ' || x); end if;
   end loop;
   if p_text ~ '01[016789][- .]?[0-9]{3,4}[- .]?[0-9]{4}' or p_text ~ '[0-9]{6}[- ]?[1-4][0-9]{6}' then
     v_out := v_out || '개인 연락처·주민등록번호 형태'::text;
@@ -212,22 +217,33 @@ $$;
 -- ---------------------------------------------------------------------
 -- 3. 작업 등록·중단·재제작
 -- ---------------------------------------------------------------------
+-- 참여 중인 에이전트 조회. 호출자는 관리자·서버이므로 에이전트 신원(require_verified_identity)은 요구하지 않는다
+create function private.campaign_agent(p_code text)
+returns uuid language plpgsql stable security definer set search_path = '' as $$
+declare v uuid;
+begin
+  select id into v from public.ai_agents where code = p_code and is_enabled;
+  if v is null then raise exception 'agent % is not enabled', p_code using errcode = '55000'; end if;
+  return v;
+end;
+$$;
+
 create function private.campaign_task(c public.studio_campaigns, p_agent text, p_kind text, p_type text, p_instruction text)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare
-  a public.ai_agents := private.collab_agent(p_agent, true);
+  v_agent uuid := private.campaign_agent(p_agent);
   b public.studio_briefs;
   v_id uuid;
 begin
   select * into b from public.studio_briefs where content_id = c.content_id;
   insert into public.work_tasks (title, task_type, status, priority, assigned_agent_id, created_by, created_by_actor, input,
                                  is_test, requires_approval, max_attempts, parent_task_id, content_id, idempotency_key)
-  select left('[' || p_kind || ' ' || c.round || '회차] ' || ct.title, 300), p_type, 'assigned', 2, a.id, c.created_by, 'system',
+  select left('[' || p_kind || ' ' || c.round || '회차] ' || ct.title, 300), p_type, 'assigned', 2, v_agent, c.created_by, 'system',
          jsonb_build_object('instruction', p_instruction, 'campaign_id', c.id), false, false, 3, b.task_id, c.content_id,
          'campaign:' || c.id || ':' || p_kind || ':' || c.round
     from public.contents ct where ct.id = c.content_id
   returning id into v_id;
-  perform private.collab_add_message(v_id, 'system', null, null, a.id, 'instruction', p_instruction, null, null, 'campaign');
+  perform private.collab_add_message(v_id, 'system', null, null, v_agent, 'instruction', p_instruction, null, null, 'campaign');
   return v_id;
 end;
 $$;
@@ -248,7 +264,7 @@ begin
     || E'\n\n[조건]\n- 브랜드: ' || b.brand || E'\n- 게시할 곳: ' || b.channel
     || case when cardinality(b.required_copy) > 0 then E'\n- 필수 문구(카드에 한 글자도 바꾸지 말고 포함): ' || array_to_string(b.required_copy, ' / ') else '' end
     || case when cardinality(b.price_terms) > 0 then E'\n- 가격·조건(카드에 한 글자도 바꾸지 말고 포함): ' || array_to_string(b.price_terms, ' / ')
-            else E'\n- 가격·할인율은 쓰지 않는다(지시에 있는 것만 가능)' end
+            else E'\n- 가격·할인율은 쓰지 않는다(지시에 있는 것만, 적힌 표기 그대로 가능)' end
     || E'\n- 의료광고 금지: 치료 효과 보장·과장, 최상급 표현, 비교, 치료 전후, 환자 후기, 환자 개인정보. 지시에 없는 수치·경력·장비를 지어내지 않는다'
     || E'\n- 쓰면 자동으로 막히는 표현: ' || array_to_string(private.studio_blocked_phrases() || b.prohibitions, ', ')
     || case when p_feedback is null then '' else E'\n\n[지난 회차에서 고쳐야 할 점 — 반드시 반영]\n' || p_feedback end;
@@ -270,6 +286,13 @@ begin
 end;
 $$;
 
+create function private.campaign_notify(c public.studio_campaigns, p_head text, p_body text)
+returns void language sql security definer set search_path = '' as $$
+  insert into public.notifications (severity, category, title, body, link_path, related_table, related_id)
+  select 'high', 'quality', left(p_head || ct.title, 200), left(p_body, 2000), '/content-studio', 'studio_campaigns', c.id
+    from public.contents ct where ct.id = c.content_id;
+$$;
+
 -- 멈추고 관리자에게 보고
 create function private.campaign_block(p_id uuid, p_reason text)
 returns void language plpgsql security definer set search_path = '' as $$
@@ -278,9 +301,7 @@ begin
   update public.studio_campaigns set status = 'blocked', blocked_reason = left(p_reason, 2000)
    where id = p_id and status <> 'blocked' returning * into c;
   if not found then return; end if;
-  insert into public.notifications (severity, category, title, body, link_path, related_table, related_id)
-  select 'high', 'quality', left('확인 필요: ' || ct.title, 200), left(p_reason, 2000), '/content-studio', 'studio_campaigns', c.id
-    from public.contents ct where ct.id = c.content_id;
+  perform private.campaign_notify(c, '확인 필요: ', p_reason);
   perform private.collab_audit('studio.campaign_blocked', 'studio_campaigns', p_id::text, jsonb_build_object('reason', left(p_reason, 500)));
 end;
 $$;
@@ -346,6 +367,7 @@ begin
   select cv.* into v from public.content_versions cv join public.contents ct on ct.current_version_id = cv.id where ct.id = c.content_id;
   if not c.auto_approve then
     update public.studio_campaigns set status = 'awaiting_owner' where id = p_id;
+    perform private.campaign_notify(c, '승인 대기: ', 'AI 제작과 검수가 끝났습니다. 확인 후 승인해 주십시오.');
     return;
   end if;
   -- 사람 시각 검수 항목만 관리자 위임으로 대신하고, 나머지 승인 조건은 기존 게이트를 그대로 쓴다. 자산이 있으면 위임 대상이 아니다
@@ -377,6 +399,19 @@ $$;
 -- ---------------------------------------------------------------------
 -- 5. 진행: 작업 상태가 바뀔 때마다 다음 단계를 정한다
 -- ---------------------------------------------------------------------
+-- 정해진 AI 가 만들고 상대 AI 가 그 결과를 검수해 통과시켰는가. 완료 처리만 된 작업·담당이 바뀐 작업은 통과로 보지 않는다
+create function private.campaign_reviewed(p_task uuid, p_author uuid, p_reviewer uuid)
+returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.work_tasks t
+      join lateral (select r.agent_id, r.finished_at from public.task_runs r where r.task_id = t.id and r.status = 'succeeded'
+                     order by r.attempt_no desc limit 1) run on true
+      join lateral (select q.reviewer_agent_id, q.passed, q.reviewed_at from public.quality_reviews q where q.task_id = t.id
+                     order by q.reviewed_at desc limit 1) rv on true
+     where t.id = p_task and t.assigned_agent_id = p_author and run.agent_id = p_author
+       and rv.passed and rv.reviewer_agent_id = p_reviewer and rv.reviewed_at >= run.finished_at);
+$$;
+
 create function private.campaign_advance(p_id uuid)
 returns void language plpgsql security definer set search_path = '' as $$
 declare
@@ -412,6 +447,10 @@ begin
     select * into tc from public.work_tasks where id = c.cards_task_id;
     select * into tp from public.work_tasks where id = c.caption_task_id;
     if tc.status is distinct from 'done' or tp.status is distinct from 'done' then return; end if;
+    if not private.campaign_reviewed(tc.id, v_gpt, v_claude) or not private.campaign_reviewed(tp.id, v_claude, v_gpt) then
+      perform private.campaign_block(p_id, '상대 AI 의 검수 기록 없이 완료된 작업이 있어 멈췄습니다.');
+      return;
+    end if;
     if b.stage not in ('brief', 'production', 'revision') then
       perform private.campaign_block(p_id, '제작 화면에서 단계가 직접 바뀌어 자동 진행을 멈췄습니다(현재 ' || b.stage || ').');
       return;
@@ -446,6 +485,14 @@ begin
 
   select * into tc from public.work_tasks where id = c.check_task_id;
   if tc.status is distinct from 'done' then return; end if;
+  if not private.campaign_reviewed(tc.id, v_claude, v_gpt) then
+    perform private.campaign_block(p_id, '상대 AI 의 검수 기록 없이 완료된 작업이 있어 멈췄습니다.');
+    return;
+  end if;
+  -- 사람이 하위 작업에 지시를 더한 건은 위임 범위를 벗어난다 → 관리자 승인으로 돌린다
+  if exists (select 1 from public.task_messages where task_id in (c.cards_task_id, c.caption_task_id, c.check_task_id) and from_actor = 'user') then
+    update public.studio_campaigns set auto_approve = false where id = p_id;
+  end if;
   select current_version_id into v_ver from public.contents where id = c.content_id;
   if b.stage <> 'review' or not exists (select 1 from public.content_versions where id = v_ver and created_by_agent = v_gpt and task_id = c.cards_task_id) then
     perform private.campaign_block(p_id, '제작 화면에서 내용이 직접 바뀌어 자동 진행을 멈췄습니다.');
@@ -493,6 +540,27 @@ create trigger work_tasks_campaign after update of status on public.work_tasks
   for each row when (old.status is distinct from new.status and new.status in ('done', 'on_hold', 'failed', 'cancelled'))
   execute function private.campaign_task_changed();
 
+-- 상태가 바뀌지 않아 위 트리거가 못 보는 정체(검수 호출 한도·과금 확인 대기·예산 소진 등)를 워커 실행이 끝날 때마다 확인해 보고한다.
+-- 뒤늦게 작업이 끝나면 멈춘 건도 이어서 진행된다
+create function private.campaign_stall_check()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare x record;
+begin
+  begin
+    for x in select c.id, t.title from public.studio_campaigns c
+               join public.work_tasks t on t.id in (c.cards_task_id, c.caption_task_id, c.check_task_id)
+              where c.status in ('producing', 'checking') and t.status not in ('done', 'cancelled') and t.updated_at < now() - interval '3 hours' loop
+      perform private.campaign_block(x.id, '"' || x.title || '" 작업이 3시간 넘게 진행되지 않습니다. 예산 한도나 이전 호출의 과금 확인이 필요할 수 있습니다.');
+    end loop;
+  exception when others then
+    raise warning 'campaign_stall_check: %', sqlerrm;
+  end;
+  return null;
+end;
+$$;
+create trigger worker_ticks_campaign_stall after update of status on public.worker_ticks
+  for each row when (old.status is distinct from new.status) execute function private.campaign_stall_check();
+
 -- ---------------------------------------------------------------------
 -- 6. 관리자 화면 함수
 -- ---------------------------------------------------------------------
@@ -522,7 +590,7 @@ begin
                           when 'facebook_page' then '{"ratio":"4:5","width":1080,"height":1350}'
                           when 'threads' then '{"ratio":"4:5","width":1080,"height":1350}' end::jsonb;
   if v_fmt is null then raise exception 'channel not supported' using errcode = '22023'; end if;
-  perform private.collab_agent('gpt-main', true), private.collab_agent('claude-main', true);   -- 둘 다 참여 중이어야 시작
+  perform private.campaign_agent('gpt-main'), private.campaign_agent('claude-main');   -- 둘 다 참여 중이어야 시작
   r := private.studio_create(jsonb_build_object(
     'title', left(coalesce(nullif(trim(p ->> 'title'), ''), split_part(v_dir, E'\n', 1)), 60),
     'deliverable', case when v_pages = 1 then 'ad_image' else 'card_news' end, 'brand', '화이트이치과', 'purpose', v_dir,
@@ -557,6 +625,24 @@ begin
 end;
 $$;
 
+-- 잠금 순서 = 작업 → 건 (AI 결과 제출과 같은 순서, 교착 방지)
+create function private.campaign_lock(p_id uuid)
+returns public.studio_campaigns language plpgsql security definer set search_path = '' as $$
+declare
+  a public.studio_campaigns;
+  c public.studio_campaigns;
+begin
+  select * into a from public.studio_campaigns where id = p_id;
+  if not found then raise exception 'campaign not found' using errcode = 'P0002'; end if;
+  perform 1 from public.work_tasks where id in (a.cards_task_id, a.caption_task_id, a.check_task_id) order by id for update;
+  select * into c from public.studio_campaigns where id = p_id for update;
+  if (c.cards_task_id, c.caption_task_id, c.check_task_id) is distinct from (a.cards_task_id, a.caption_task_id, a.check_task_id) then
+    raise exception 'campaign changed, try again' using errcode = '40001';
+  end if;
+  return c;
+end;
+$$;
+
 -- 멈춘 건: 관리자가 방향을 적으면 AI 가 이어서 다시 만든다(추가 2회)
 create function private.studio_campaign_retry(p_id uuid, p_note text)
 returns jsonb language plpgsql security definer set search_path = '' as $$
@@ -566,9 +652,8 @@ declare
   v_note text := left(trim(coalesce(p_note, '')), 500);
 begin
   perform private.collab_require('editor');
-  select * into c from public.studio_campaigns where id = p_id for update;
-  if not found then raise exception 'campaign not found' using errcode = 'P0002'; end if;
-  if c.status <> 'blocked' then raise exception 'only blocked campaign can be retried' using errcode = '22023'; end if;
+  c := private.campaign_lock(p_id);
+  if c.status not in ('blocked', 'awaiting_owner') then raise exception 'only waiting campaign can be retried' using errcode = '22023'; end if;
   select * into b from public.studio_briefs where content_id = c.content_id for update;
   if b.stage = 'review' then
     perform private.studio_set_stage_internal(c.content_id, 'revision', '관리자 방향 반영 → 다시 제작', null);
@@ -580,6 +665,7 @@ begin
   end if;
   -- 답변을 지시에 붙여 제작·검사·최종 점검 모두가 본다(이미 답한 문제를 다시 묻지 않도록)
   update public.studio_campaigns set round = c.round + 1, max_round = c.round + 2,
+         auto_approve = c.auto_approve and private.has_min_role('admin'),   -- 편집자가 방향을 바꾸면 위임은 풀린다
          directive = c.directive || case when v_note = '' then '' else E'\n[관리자 답변] ' || v_note end where id = p_id;
   perform private.campaign_stop_tasks(c);
   perform private.campaign_produce(p_id, c.blocked_reason);
@@ -600,7 +686,8 @@ returns jsonb language plpgsql security definer set search_path = '' as $$
 declare c public.studio_campaigns;
 begin
   perform private.collab_require('admin');
-  update public.studio_campaigns set status = 'cancelled' where id = p_id and status not in ('ready', 'cancelled') returning * into c;
+  c := private.campaign_lock(p_id);
+  update public.studio_campaigns set status = 'cancelled' where id = p_id and status not in ('ready', 'cancelled');
   if not found then raise exception 'campaign cannot be cancelled' using errcode = '22023'; end if;
   perform private.campaign_stop_tasks(c);
   perform private.collab_audit('studio.campaign_cancel', 'studio_campaigns', p_id::text, '{}'::jsonb);

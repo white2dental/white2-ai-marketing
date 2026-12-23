@@ -1,7 +1,7 @@
 -- 지시 1개 자동 제작 흐름 (로컬 전용, 실제 AI 호출 없음). 사용자: ...001 owner, ...002 viewer, ...004 editor
 \set ON_ERROR_STOP 1
 update public.ai_agents set is_enabled = true where code in ('gpt-main', 'claude-main');
-update public.system_settings set value = jsonb_set(value, '{require_verified_identity}', 'false') where key = 'automation.agent_api';
+update public.system_settings set value = jsonb_set(value, '{require_verified_identity}', 'true') where key = 'automation.agent_api';
 
 create or replace function pg_temp.camp(p uuid) returns public.studio_campaigns language sql as $$ select * from public.studio_campaigns where id = p $$;
 -- 담당 AI 가 결과를 내고 상대 AI 가 검수한다 (실제 워커와 같은 함수)
@@ -101,7 +101,7 @@ begin
   perform pg_temp.work(c.cards_task_id, pg_temp.cards('잇몸 완치', '지금 9,900원에 검진하세요')); perform pg_temp.work(c.caption_task_id, 'JSON 아님');
   c := pg_temp.camp(cid);
   select input ->> 'instruction' into v from public.work_tasks where work_tasks.id = c.cards_task_id;
-  if c.round <> 2 or c.status <> 'producing' or v not like '%금지 표현: 완치%' or v not like '%지시에 없는 금액·비율: 9,900원%' or v not like '%게시글 형식 오류%' then
+  if c.round <> 2 or c.status <> 'producing' or v not like '%금지 표현: 완치%' or v not like '%지시에 없는 금액·비율: 9900원%' or v not like '%게시글 형식 오류%' then
     raise exception 'FAIL self revision % %', to_jsonb(c), v; end if;
   perform pg_temp.work(c.cards_task_id, pg_temp.cards()); perform pg_temp.work(c.caption_task_id, pg_temp.post());
   perform pg_temp.work((pg_temp.camp(cid)).check_task_id, pg_temp.verdict(70, false, '', '표지가 약함'));
@@ -159,5 +159,56 @@ begin
   x := private.campaign_cards_issues(b, '19,000원', v);
   if array_to_string(x, '|') not like '%1장: price 는 가운데 장에만%' or array_to_string(x, '|') not like '%2장 body: 36자 초과%' then raise exception 'FAIL page rules %', x; end if;
   raise notice 'ok: card limits + invented price';
+end $$;
+-- 7) 독립 검토 회귀: 편집자 재지시는 위임 해제 · 검수 없는 완료/담당 변경 차단 · 승인 대기 알림·재지시 · 정체 보고 · 복합 금액
+do $$
+declare cid uuid := pg_temp.start('00000000-0000-0000-0000-000000000001', true); c public.studio_campaigns; r jsonb; t uuid;
+begin
+  c := pg_temp.camp(cid);
+  perform pg_temp.work(c.cards_task_id, pg_temp.cards()); perform pg_temp.work(c.caption_task_id, pg_temp.post());
+  perform pg_temp.work((pg_temp.camp(cid)).check_task_id, pg_temp.verdict(95, true, '확인 필요'));
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000004', true);
+  perform public.studio_campaign_retry(cid, '확인됨');
+  perform set_config('request.jwt.claim.sub', '', true);
+  c := pg_temp.camp(cid);
+  perform pg_temp.work(c.cards_task_id, pg_temp.cards()); perform pg_temp.work(c.caption_task_id, pg_temp.post());
+  perform pg_temp.work((pg_temp.camp(cid)).check_task_id, pg_temp.verdict(95, true));
+  if (pg_temp.camp(cid)).status <> 'awaiting_owner' or (select count(*) from public.notifications where related_id = cid) <> 2 then
+    raise exception 'FAIL editor retry keeps delegation / no notice %', to_jsonb(pg_temp.camp(cid)); end if;
+  perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', true);
+  perform public.studio_decide((select current_version_id from public.contents where id = c.content_id), 'changes', '수정');
+  perform public.studio_campaign_retry(cid, '제목을 짧게');
+  perform set_config('request.jwt.claim.sub', '', true);
+  if (pg_temp.camp(cid)).status <> 'producing' then raise exception 'FAIL retry after changes'; end if;
+
+  -- 검수를 건너뛴 완료
+  cid := pg_temp.start('00000000-0000-0000-0000-000000000001', true); c := pg_temp.camp(cid);
+  perform pg_temp.work(c.cards_task_id, pg_temp.cards());
+  perform set_config('w2.verified_agent', 'claude-main', false);
+  r := public.agent_claim_task('claude-main', c.caption_task_id);
+  perform public.agent_submit_result('claude-main', (r ->> 'run_id')::uuid, '결과', jsonb_build_object('text', pg_temp.post()), 'done');
+  if (pg_temp.camp(cid)).status <> 'blocked' or (pg_temp.camp(cid)).check_task_id is not null then raise exception 'FAIL unreviewed task passed'; end if;
+
+  -- 자기 카드를 자기가 최종 점검
+  cid := pg_temp.start('00000000-0000-0000-0000-000000000001', true); c := pg_temp.camp(cid);
+  perform pg_temp.work(c.cards_task_id, pg_temp.cards()); perform pg_temp.work(c.caption_task_id, pg_temp.post());
+  t := (pg_temp.camp(cid)).check_task_id;
+  update public.work_tasks set assigned_agent_id = (select id from public.ai_agents where code = 'gpt-main') where work_tasks.id = t;
+  perform pg_temp.work(t, pg_temp.verdict(95, true));
+  if (pg_temp.camp(cid)).status <> 'blocked' then raise exception 'FAIL author checked own cards'; end if;
+
+  -- 정체
+  cid := pg_temp.start('00000000-0000-0000-0000-000000000001', true); c := pg_temp.camp(cid);
+  alter table public.work_tasks disable trigger work_tasks_touch;
+  update public.work_tasks set updated_at = now() - interval '4 hours' where work_tasks.id = c.cards_task_id;
+  alter table public.work_tasks enable trigger work_tasks_touch;
+  insert into public.worker_ticks (trigger, mode, lease_expires_at) values ('test', 'mock', now()) returning worker_ticks.id into t;
+  update public.worker_ticks set status = 'completed', finished_at = now() where worker_ticks.id = t;
+  if (pg_temp.camp(cid)).status <> 'blocked' then raise exception 'FAIL stall not reported'; end if;
+
+  if private.campaign_amounts('임플란트 19만9천원') = private.campaign_amounts('임플란트 39만9천원')
+     or private.campaign_amounts('₩9,900 / 50프로') <> array['50%', '9900원'] or private.campaign_amounts('1인 1회 19,000 원') <> array['19000원'] then
+    raise exception 'FAIL amounts %', private.campaign_amounts('₩9,900 / 50프로'); end if;
+  raise notice 'ok: independent review regressions';
 end $$;
 select 'STUDIO CAMPAIGN TESTS PASSED' as result;

@@ -17,7 +17,7 @@ export function campaignView(c: Pick<Campaign, 'status' | 'stage'>) {
   const waiting = c.status === 'blocked' || c.status === 'awaiting_owner';
   const manual = waiting && ({ approved: '승인됨', rejected: '반려됨', cancelled: '취소됨', withdrawn: '승인 철회됨' } as Record<string, string>)[c.stage];
   const [label, tone] = manual ? ([manual, 'neutral'] as const) : LABEL[c.status];
-  return { label, tone, needsAnswer: c.status === 'blocked' && !manual, open: !manual && c.status !== 'ready' && c.status !== 'cancelled' };
+  return { label, tone, needsAnswer: waiting && !manual, open: !manual && c.status !== 'ready' && c.status !== 'cancelled' };
 }
 
 export function campaignSteps(c: Pick<Campaign, 'tasks'>): string[] {
