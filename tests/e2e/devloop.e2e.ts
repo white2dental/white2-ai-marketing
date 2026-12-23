@@ -540,6 +540,25 @@ describe.skipIf(!e2eEnabled)('개발 협업 자동화 E2E (관리자 중계 없�
     expect(one(`select string_agg(status, ',' order by created_at) from public.devloop_dispatches where task_id = '${id}'`)).toBe('cancelled,done');
   });
 
+  it('내부 승인: 실제 검수가 저장한 CI 증거 그대로 /api/agent 승인 → 사람 승인은 대기 유지', async () => {
+    devloopCfg('{"review_mode":"live","ci_required":true}');
+    const id = await gptCreatesDevTask(false);
+    expect(await runUntil(id, (s) => s === 'awaiting_approval')).toBeGreaterThan(0);
+    const agentApi = (await import('../../netlify/functions/agent-api')).default;
+    Object.assign(process.env, { SUPABASE_URL: 'https://fake.test', SUPABASE_SERVICE_ROLE_KEY: 'not-a-real-key' });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => Response.json(await pgRpc.call(String(url).split('/rpc/')[1], JSON.parse(String(init!.body))));
+    const head_sha = one(`select head_sha from public.devloop_reviews where task_id = '${id}' and status = 'passed'`);
+    const approve = async () => (await agentApi(new Request('https://site.test', { method: 'POST', headers: { authorization: `Bearer ${gptToken}` },
+      body: JSON.stringify({ action: 'approve_dev_task', args: { task_id: id, head_sha } }) }))).json();
+    expect(await approve()).toMatchObject({ ok: false, error: 'DELEGATION_OFF' }); // 기본 OFF
+    asUser(OWNER, 'select public.dev_approval_set(1);');
+    expect(await approve()).toMatchObject({ ok: true });
+    globalThis.fetch = realFetch;
+    expect(one(`select t.status || ':' || a.status from public.work_tasks t join public.approvals a on a.task_id = t.id where t.id = '${id}'`))
+      .toBe('awaiting_approval:pending');
+  });
+
   it('감사 기록: 발사·점유·제출·검수 단계가 모두 남는다', () => {
     const actions = one(`select string_agg(distinct action, ',' order by action) from public.audit_logs where action like 'devloop.%'`);
     for (const a of ['devloop.dispatch', 'devloop.fired', 'devloop.submit', 'devloop.review_begin', 'devloop.review_finish', 'devloop.hold']) {

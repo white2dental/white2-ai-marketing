@@ -14,6 +14,7 @@ const MAX_BODY_BYTES = 64 * 1024;
 const ACTIONS = new Set([
   'heartbeat', 'inbox', 'get_task', 'claim_task', 'update_progress', 'submit_result',
   'fail_run', 'post_message', 'submit_review', 'create_task',
+  'approve_dev_task', // owner 위임 중에만: 내부 완료(운영 승인 아님)
 ]);
 
 export default async (req: Request): Promise<Response> => {
@@ -42,7 +43,9 @@ export default async (req: Request): Promise<Response> => {
   void _tick;
 
   try {
-    const r = await rpc.call<{ ok: boolean; error?: string }>('svc_agent_call', { p_token: token, p_action: action, p_args: clean });
+    const dev = action === 'approve_dev_task';
+    const r = await rpc.call<{ ok: boolean; error?: string }>(dev ? 'svc_agent_dev_approve' : 'svc_agent_call',
+      { p_token: token, ...(dev ? {} : { p_action: action }), p_args: clean });
     const status = r.ok ? 200
       : r.error === 'RATE_LIMITED' ? 429
       : r.error === 'INVALID_TOKEN' || r.error === 'TOKEN_REVOKED' || r.error === 'TOKEN_EXPIRED' ? 401

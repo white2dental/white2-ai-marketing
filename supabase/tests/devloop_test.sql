@@ -487,7 +487,7 @@ begin
   perform public.svc_devloop_review_reserve(rv, 20000);
   perform public.svc_devloop_review_dispatch(rv);
   j := public.svc_devloop_review_finish(rv, 'passed', 96, '좋음', '{"security":95}', 'committed', 18000, 900, 'req_1', null, 5000, repeat('a', 64),
-                                        repeat('a', 40), '{"tests":"ci_passed"}');
+                                        repeat('a', 40), '{"tests":"ci_passed","ci":{"head_sha":"ffffffffffffffffffffffffffffffffffffffff"}}');
   if (j ->> 'status') <> 'passed' or (j ->> 'task_status') <> 'awaiting_approval' or (j ->> 'actual_krw')::numeric <> 33.75 then
     raise exception 'FAIL live pass: %', j;
   end if;
@@ -498,6 +498,7 @@ begin
   raise notice 'ok: stop between reserve and dispatch blocks the call; committed settlement acked with verdict (33.75원)';
 end $$;
 reset role;
+\ir dev_internal_approval_test.sql
 
 -- 12) 2차 검수 반영: 비운영·정지 무쓰기, 다른 채널 실행 거부, 작업 입력 민감 정보 경계, 새 지시 → superseded, CI 대기 → deferred
 update public.system_settings set value = value || '{"review_mode":"mock","emergency_stop":false}' where key = 'automation.devloop';

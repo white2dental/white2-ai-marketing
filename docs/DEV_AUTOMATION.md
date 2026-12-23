@@ -133,3 +133,10 @@ GPT(gpt-main)가 개발 작업 등록 (agent_create_task, task_type=development,
 
 1. 관리자 화면에서 끄기(또는 비상 정지) → 2. Netlify 환경변수 `DEVLOOP_*` 삭제 또는 이전 배포 게시 → 3. 예약 작업 API 토큰 삭제(claude.ai/code/routines) →
 4. SQL Editor 에서 롤백 SQL 1회(진행 중 검수 호출이 있으면 중단). 작업·메시지·검수·승인·감사·예산 원장은 남는다.
+
+## 10. GPT 내부 개발 승인 위임 (기본 OFF, 운영 미적용)
+
+- 켜기(owner)·철회(admin): 자동화 화면 → 개발 협업 자동화 → `GPT 내부 승인 위임`(1~7일, 0=철회). 호출: `POST /api/agent` `{"action":"approve_dev_task","args":{"task_id":"…","head_sha":"<검수된 40자>"}}`
+- 내부 완료는 `dev_internal_approvals` 에만 남는다. 작업은 `awaiting_approval`, 사람 승인(`approvals`)은 `pending` 그대로이고 `done` 은 사람만 만든다. 다음 개발 작업의 발사는 이전 작업의 완료를 기다리지 않는다
+- 교체와 철회는 순서대로 처리되어, 교체를 기다린 철회는 새 위임까지 끈다. 검수 시작 뒤 새 지시·피드백이 1건이라도 있으면 `CHANGED_AFTER_REVIEW`(그 검수의 통과 메시지만 제외)
+- 재개는 후속: 보류 사유가 자유 문장이라 보안·예산 보류와 구분할 수 없다

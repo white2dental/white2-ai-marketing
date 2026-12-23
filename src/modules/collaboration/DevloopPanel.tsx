@@ -4,10 +4,18 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Panel } from '../../components/ui/Panel';
 import { StatTile } from '../../components/ui/StatTile';
 import { fmtDateTime, fmtKrw, fmtNumber } from '../../lib/format';
-import { getDevloopStatus, issueDevloopToken, revokeDevloopToken, updateDevloop, type DevloopStatus } from '../../services/automationService';
+import { getDevloopStatus, issueDevloopToken, revokeDevloopToken, setDevApproval, updateDevloop, type DevloopStatus } from '../../services/automationService';
 import { toDataError } from '../../services/errors';
 import type { ServerConnections } from '../../services/systemService';
 import { useAsyncData } from './useAsyncData';
+
+const devApproval = async (show: (m: string) => void) => {
+  const v = window.prompt('GPT 내부 개발 승인 위임(운영 승인 아님) — 1~7: 그 일수만큼 켜기(소유자) · 0: 철회 · 빈칸: 상태 확인');
+  if (v === null) return;
+  await setDevApproval(v.trim() ? Number(v) : null)
+    .then((until) => show(until ? `GPT 내부 승인 위임 중 · 만료 ${fmtDateTime(until)}` : 'GPT 내부 승인 위임 꺼짐'))
+    .catch((e: unknown) => show(toDataError(e).message));
+};
 
 const BLOCK_LABELS: Record<string, string> = {
   DEVLOOP_DISABLED: '꺼짐(기본)',
@@ -152,6 +160,7 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
       )}
       <div className="row-gap">
         {isOwner && <button className="btn" onClick={issue}>실행기 토큰 발급</button>}
+        <button className="btn" onClick={() => devApproval(setMsg)}>GPT 내부 승인 위임</button>
         {d.tokens.filter((t) => !t.revoked_at).map((t) => (
           <span key={t.id} className="small">
             <code>{t.prefix}…</code> {t.label} · 만료 {fmtDateTime(t.expires_at)} · 사용 {fmtNumber(t.use_count)}회{' '}
