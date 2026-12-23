@@ -3,6 +3,7 @@ import {
   allowedActions,
   buildThread,
   heartbeatAge,
+  isInternalDevApproval,
   leaseState,
   taskStatusTone,
   validateNewTask,
@@ -193,5 +194,15 @@ describe('자동화 화면 로직', () => {
     expect(validateModelForm({ modelCode: 'a b', inputUsd: 1, outputUsd: 1 })).toBeTruthy();
     expect(validateModelForm({ modelCode: 'model-x', inputUsd: -1, outputUsd: 1 })).toBeTruthy();
     expect(validateModelForm({ modelCode: 'model-x', inputUsd: 1, outputUsd: 5 })).toBeNull();
+  });
+});
+
+describe('isInternalDevApproval', () => {
+  const comment = '[GPT 내부 개발 승인 · 운영 승인 아님] 확인';
+  it('GPT 내부 승인과 사람 승인을 구분한다', () => {
+    expect(isInternalDevApproval({ status: 'approved', decided_by: null, comment })).toBe(true);
+    expect(isInternalDevApproval({ status: 'approved', decided_by: 'user-1', comment })).toBe(false);
+    expect(isInternalDevApproval({ status: 'approved', decided_by: null, comment: '확인' })).toBe(false);
+    expect(isInternalDevApproval({ status: 'pending', decided_by: null, comment: null })).toBe(false);
   });
 });

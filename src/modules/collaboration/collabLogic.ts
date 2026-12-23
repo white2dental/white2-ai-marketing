@@ -176,3 +176,8 @@ export function validateNewTask(t: { title: string; taskType: string; instructio
     return '최대 시도 횟수는 1~10 입니다.';
   return null;
 }
+
+/** GPT 내부 개발 승인(approvals.scope='dev_internal'): 사람 결정자가 없고 서버가 고정 문구로 시작하는 의견을 남긴다 */
+export function isInternalDevApproval(a: { status: string; decided_by: string | null; comment: string | null }): boolean {
+  return a.status === 'approved' && a.decided_by == null && (a.comment ?? '').startsWith('[GPT 내부 개발 승인 · 운영 승인 아님]');
+}

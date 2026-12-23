@@ -73,6 +73,8 @@ select public.agent_submit_result('claude-main', '<run_id>', '요약', '{"text":
 |---|---|
 | `collab_create_task`, `collab_update_task`(우선순위·담당), `collab_post_message` | editor |
 | `collab_decide_approval`(승인/수정 요청/반려), `collab_set_hold`, `collab_retry_task`, `collab_cancel_task`, `collab_set_agent_enabled` | admin |
+| `dev_approval_activate`(GPT 내부 개발 승인 위임 켜기 · DEV_AUTOMATION 10절) | owner |
+| `dev_approval_revoke`, `dev_approval_status` | admin |
 | `collab_list_tasks`, `collab_summary`, `collab_get_task` (조회, invoker) | 승인된 관리자 |
 
 ## 6. 실행 방식 — 수동(현재) vs 자동(향후)

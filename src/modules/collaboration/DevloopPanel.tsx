@@ -7,6 +7,7 @@ import { fmtDateTime, fmtKrw, fmtNumber } from '../../lib/format';
 import { getDevloopStatus, issueDevloopToken, revokeDevloopToken, updateDevloop, type DevloopStatus } from '../../services/automationService';
 import { toDataError } from '../../services/errors';
 import type { ServerConnections } from '../../services/systemService';
+import { DevApprovalSection } from './DevApprovalSection';
 import { useAsyncData } from './useAsyncData';
 
 const BLOCK_LABELS: Record<string, string> = {
@@ -160,6 +161,8 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
         ))}
       </div>
 
+      <DevApprovalSection isOwner={isOwner} />
+
       <h3 className="small">최근 실행기 호출</h3>
       {d.dispatches.length === 0 ? (
         <EmptyState title="기록 없음">개발 작업이 등록되고 자동화가 켜지면 기록됩니다.</EmptyState>
@@ -208,7 +211,7 @@ export function DevloopPanel({ conn, isOwner }: { conn: ServerConnections | null
         </div>
       )}
       <p className="small muted">
-        운영 DB 변경·main 병합·배포·유료 호출·발행은 이 자동화가 하지 않습니다. 통과한 결과도 관리자 승인 전에는 완료되지 않으며, 병합·배포는 별도 승인 절차를 따릅니다.
+        운영 DB 변경·main 병합·배포·유료 호출·발행은 이 자동화가 하지 않습니다. 통과한 결과는 관리자 승인(또는 위임이 켜진 동안 GPT 내부 개발 승인) 전에는 완료되지 않으며, 병합·배포는 별도 관리자 승인 절차를 따릅니다.
         커밋이 바뀌었거나(stale), 과금이 불확실하거나, 실행기가 응답하지 않으면 작업을 보류하고 관리자 판단을 기다립니다.
       </p>
       {msg && <div className="alert alert-info">{msg}</div>}

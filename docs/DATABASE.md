@@ -127,6 +127,11 @@ notifications · system_settings ─ setting_history · integration_connections 
 - 확인 SQL: `supabase/snippets/check_content_studio.sql` (12행 모두 true)
 - 함수·게이트·저장소 상세: docs/CONTENT_STUDIO.md
 
+## 5-4. 내부 개발 승인 위임 (`20261223000100_dev_internal_approval.sql`, 운영 미적용)
+
+- 신규 테이블 `dev_approval_grants`(기간·건수 한정 위임, 열린 행 1개, RLS·직접 권한 없음). `approvals` 에 `scope`(기존 행은 `human`)·`decided_by_agent_id`·`dev_grant_id`·`dev_review_id` 추가
+- 함수: `svc_agent_dev_approve`(service_role), `dev_approval_activate`(owner)·`dev_approval_revoke`·`dev_approval_status`(admin). 상세: docs/DEV_AUTOMATION.md 10절
+
 ## 6. 테스트
 
 `./scripts/test-db.sh` — 로컬 PostgreSQL 에 Supabase 최소 스텁(`supabase/tests/local_supabase_stub.sql`)을 만들고 마이그레이션 적용 후 `supabase/tests/rls_test.sql` 실행:

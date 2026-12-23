@@ -28,6 +28,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-23 · Claude · GPT 내부 개발 승인 위임(67a0034c, 1차) · review — `/api/agent` `approve_dev_task` → `svc_agent_dev_approve`: owner 위임(기본 OFF, 최대 7일·20건, admin 철회)이 있을 때만 저장된 live 검수·CI·SHA 증거로 작업을 내부 완료 처리. `approvals.scope='dev_internal'`·실제 에이전트 신원으로 사람 승인과 구분, 병합·배포·설정 경로 없음. 켜기·철회 화면 포함. check·build·test-db 통과, 운영 미적용. 재개는 후속(보류 사유 코드·poll 한도 규칙 선행 필요, DEV_AUTOMATION 10절). #42/#46/#58·#51~61 은 그대로 둠. 위험: 검수 뒤 브랜치 push 는 재조회하지 않음(병합 때 SHA 확인 필요), 위임은 토큰이 아닌 에이전트 단위, 운영 DB webhook·GitHub·Netlify 설정 확인 실패
 ### 2026-12-22 · Claude · claim 식별자 요약 래퍼(dcb2fd59, 4차, #43 축소 대체) · review — 3차 검수(88점) 반영: 래퍼만 .curlrc 무시(-q), 거부 필드별 비교. main 병합, check·build 통과, DB 무변경. 위험: 결과 불명 시 임대 만료 대기
 ### 2026-12-22 · Claude · 합성 PNG 적재 서비스(5a7d0435, 3차) · review — 최신 main(fd37bb0) 병합, 이 문서 충돌만 해소(양쪽 기록 보존). 2차 코드·시험은 변경 없이 재검증, check·build 통과, DB 변경 없음. 위험: 2차와 같음
 ### 2026-12-22 · Claude · 합성 PNG 적재 서비스(5a7d0435, 2차) · in_progress(미제출) — 1차 검수(87점) 반영: 호출마다 세션 확인, 같은 토큰·의뢰만 병합, 응답 뒤·재조회 뒤 세션이 바뀌었으면 결과 폐기, 서버 오류는 등록된 코드만 표시(그 밖은 HTTP 상태). 진행 중 로그아웃·계정 전환·미등록 코드 회귀 추가. check·build 통과, DB 변경 없음. **claim 응답 출력을 잘라 run_id 를 잃어 제출하지 못함** — 다음 시도가 이 브랜치를 재검증 후 제출(claim 출력은 파일로 전부 저장할 것). 위험: 진행 중 토큰 갱신도 폐기(재시도 필요), 화면 미연결, 실제 Storage·RLS 미입증

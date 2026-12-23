@@ -85,7 +85,7 @@ Security Advisor 의 "SECURITY DEFINER" 경고는 "함수가 소유자 권한으
 
 ### 에이전트 신원 서버 검증 (Phase 2-B)
 - 에이전트별 전용 토큰 `w2a_…`(256비트 난수). DB 에는 SHA-256 해시만 저장, 원문은 발급 화면에서 1회만 표시. 에이전트당 활성 토큰 최대 2개(교체용), 만료일 필수.
-- 외부 AI 는 `POST /api/agent`(Netlify 함수)로만 호출 → 서버가 `svc_agent_call` 로 토큰 검증 → 허용된 10개 동작만 실행 → 모든 요청을 `agent_api_requests` 에 기록, 에이전트별 분당 호출 제한.
+- 외부 AI 는 `POST /api/agent`(Netlify 함수)로만 호출 → 서버가 `svc_agent_call` 로 토큰 검증 → 허용된 10개 동작만 실행(`approve_dev_task` 만 별도 함수 `svc_agent_dev_approve`, owner 위임 필요) → 모든 요청을 `agent_api_requests` 에 기록, 에이전트별 분당 호출 제한.
 - 설정 `automation.agent_api.require_verified_identity = true` 로 켜면 검증되지 않은 `agent_*` 직접 호출(MCP 자기 신고)은 거부된다. 기본값은 false(전환 기간). 켜기 전 GPT·Claude 의 호출 경로를 `/api/agent` 로 옮겨야 한다.
 - `svc_*` 함수는 service_role 만 실행. service_role 키는 Netlify 함수 환경변수에만 둔다.
 
