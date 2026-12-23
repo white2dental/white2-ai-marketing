@@ -9,6 +9,9 @@ import { handleSnsConnections } from '../netlify/lib/publishing/snsHandler';
 import { SnsConnectionsPage } from '../src/modules/publishing/SnsConnectionsPage';
 
 const m = vi.hoisted(() => ({ role: 'admin', auth: { getSession: async () => ({ data: { session: { access_token: 'user-test' } } }) } }));
+// 실제 값은 false. 응답 판정 시험에서만 켠다
+const gate = vi.hoisted(() => ({ on: true }));
+vi.mock('../netlify/lib/publishing/urlTokenGate', () => ({ get URL_TOKEN_CHECK_ENABLED() { return gate.on; } }));
 vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => m }));
 vi.mock('../src/auth/AuthContext', () => ({ useAuth: () => ({ profile: { role: m.role } }), hasMinRole: () => m.role === 'admin' }));
 
@@ -54,6 +57,7 @@ const TH_ME = () => j(200, { id: '99', username: 'test_th' });
 
 beforeEach(() => {
   m.role = 'admin';
+  gate.on = true;
   for (const c of SNS_CHANNELS) vi.stubEnv(SNS_ENV[c][0], SECRET);
   vi.stubEnv('FACEBOOK_PAGE_ID', '55');
   vi.stubEnv('SUPABASE_URL', 'https://fake.supabase.test');
@@ -146,6 +150,22 @@ describe('공식 API 읽기 전용 확인', () => {
   });
 });
 
+describe('토큰이 주소에 들어가는 확인 차단', () => {
+  it('저장소의 스위치는 꺼져 있음', async () => {
+    const real = await vi.importActual<{ URL_TOKEN_CHECK_ENABLED: boolean }>('../netlify/lib/publishing/urlTokenGate');
+    expect(real.URL_TOKEN_CHECK_ENABLED).toBe(false);
+  });
+
+  it('꺼져 있으면 Facebook·Threads 는 외부 호출 0회, Instagram 은 정상 확인', async () => {
+    gate.on = false;
+    for (const [c, routes] of [['facebook', FB_OK], ['threads', { '/me': TH_ME, '/debug_token': debug() }]] as const) {
+      const { r, calls } = await run(c, routes);
+      expect([r.status, r.code, r.account, calls.length]).toEqual(['blocked', 'URL_TOKEN_BLOCKED', null, 0]);
+    }
+    expect((await run('instagram', IG_OK)).r.status).toBe('connected');
+  });
+});
+
 describe('/api/sns-connections', () => {
   const req = (method: string, body?: unknown, auth = 'Bearer user-test') =>
     new Request('https://site.test/api/sns-connections', { method, headers: auth ? { authorization: auth } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -164,6 +184,19 @@ describe('/api/sns-connections', () => {
     const s = meta(profile('admin'));
     expect((await handleSnsConnections(req('POST', { channel: 'tiktok' }), s.fetchFn)).status).toBe(400);
     expect(s.calls).toHaveLength(1);
+  });
+
+  it('차단된 채널은 화면을 거치지 않고 POST 해도 Meta 를 호출하지 않음', async () => {
+    gate.on = false;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const channel of ['facebook', 'threads']) {
+      const s = meta({ ...profile('owner'), ...FB_OK, '/me': TH_ME });
+      const body = await (await handleSnsConnections(req('POST', { channel }), s.fetchFn)).json();
+      expect(body.result).toMatchObject({ status: 'blocked', code: 'URL_TOKEN_BLOCKED' });
+      expect(s.calls.map((c) => c.url.host)).toEqual(['fake.supabase.test']);
+    }
+    const listed = await (await handleSnsConnections(req('GET'), meta(profile('owner')).fetchFn)).json();
+    expect(listed.channels.map((c: { blocked: boolean }) => c.blocked)).toEqual([false, true, true]);
   });
 
   it('GET 은 설정 여부만, POST 는 1개 채널 확인. 응답·로그에 토큰 없음', async () => {
@@ -193,18 +226,18 @@ describe('화면', () => {
   it('확인 전에는 연결로 표시하지 않고, 서버 결과를 그대로 표시', async () => {
     const result = { channel: 'instagram', status: 'failed', code: 'TOKEN_EXPIRED', api_code: 190, account: null, missing_permissions: [], expires_at: null };
     const fetchMock = vi.fn(async (_u: string, i: RequestInit) => j(200, i.method === 'GET'
-      ? { ok: true, channels: [{ channel: 'instagram', configured: true, env: ['X_ENV'] }, { channel: 'threads', configured: false, env: ['Y_ENV'] }] }
+      ? { ok: true, channels: [{ channel: 'instagram', configured: true, blocked: false, env: ['X_ENV'] }, { channel: 'facebook', configured: true, blocked: true, env: ['Z_ENV'] }, { channel: 'threads', configured: false, blocked: true, env: ['Y_ENV'] }] }
       : { ok: true, checked_at: '2026-12-23T00:00:00Z', result }));
     vi.stubGlobal('fetch', fetchMock);
     const view = await mount();
     expect(text(view)).toContain('연결 미확인');
     expect(text(view)).toContain('Y_ENV');
     expect(text(view)).not.toContain('연결 확인됨');
-    // 이미 등록된 채널에는 새 토큰 발급 안내를 먼저 보이지 않는다. 주소에 토큰이 들어가는 채널만 주의 표시
+    // 이미 등록된 채널에는 새 토큰 발급 안내를 먼저 보이지 않는다. 차단된 채널은 등록돼 있어도 누를 수 없다
     expect(text(view)).not.toContain('X_ENV');
-    expect(text(view).split('주소에 토큰이 들어갑니다')).toHaveLength(2);
-    const [ig, th] = view.root.findAllByType('button');
-    expect([ig.props.disabled, th.props.disabled]).toEqual([false, true]);
+    expect(text(view).split('연결 확인을 막아 두었습니다')).toHaveLength(3);
+    const [ig, fb, th] = view.root.findAllByType('button');
+    expect([ig.props.disabled, fb.props.disabled, th.props.disabled]).toEqual([false, true, true]);
     await act(async () => ig.props.onClick());
     expect(fetchMock.mock.calls.at(-1)![1].body).toBe('{"channel":"instagram"}');
     expect(text(view)).toContain('확인 실패');

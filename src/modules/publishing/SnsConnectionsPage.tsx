@@ -58,12 +58,13 @@ function ChannelPanel({ config }: { config: SnsChannelConfig }) {
 
   const badge = r?.status === 'connected' ? <Badge tone="good">연결 확인됨</Badge>
     : r?.status === 'failed' ? <Badge tone="critical">확인 실패</Badge>
+      : config.configured && config.blocked ? <Badge tone="warning">토큰 등록됨 · 확인 차단</Badge>
       : config.configured ? <Badge tone="warning">토큰 등록됨 · 연결 미확인</Badge> : <NotConnectedBadge />;
 
   return (
     <Panel title={guide.name} subtitle={guide.account}
-      actions={<>{badge} <button className="btn btn-sm" disabled={busy || !config.configured} onClick={() => void check(config.channel)}>{busy ? '확인 중…' : '연결 확인'}</button></>}>
-      {guide.caution && <p className="small muted">{guide.caution}</p>}
+      actions={<>{badge} <button className="btn btn-sm" disabled={busy || !config.configured || config.blocked} onClick={() => void check(config.channel)}>{busy ? '확인 중…' : '연결 확인'}</button></>}>
+      {config.blocked && <p className="small muted">{snsCodeLabel('URL_TOKEN_BLOCKED')}</p>}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
       {r && (
         <div className={`alert ${r.status === 'connected' ? 'alert-success' : 'alert-warning'}`}>

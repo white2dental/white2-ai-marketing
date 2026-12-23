@@ -10,7 +10,7 @@
 ## 1. 채널별 요건
 
 2026-12-23 에 Meta 공식 문서를 **검색 요약으로** 확인했다. 개발 세션에서 `developers.facebook.com` 과 Graph API 호스트가 차단되어 원문과 실제 응답은 직접 확인하지 못했다(3차 시도까지 차단).
-원문은 GPT 가 같은 날 별도로 조회해 공동 작업실에 남겼다: Instagram 은 `graph.instagram.com`·Facebook 페이지 불필요, Facebook 은 `CREATE_CONTENT`·페이지 토큰·아래 권한 3개, Threads 는 별도 OAuth·컨테이너 생성 후 공개 게시. 아래 표·코드와 맞는다. 단, Instagram 게시 권한 이름을 GPT 는 `instagram_business_content_publishing`, 이 코드는 `instagram_business_content_publish` 로 적어 **서로 다르다(확인 필요)**. 코드에서 이 이름은 안내·표시에만 쓰고 연결 판정에는 쓰지 않는다.
+원문은 GPT 가 같은 날 별도로 조회해 공동 작업실에 남겼다: Instagram 은 `graph.instagram.com`·Facebook 페이지 불필요, Facebook 은 `CREATE_CONTENT`·페이지 토큰·아래 권한 3개, Threads 는 별도 OAuth·컨테이너 생성 후 공개 게시. 아래 표·코드와 맞는다. Instagram Login 의 게시 권한 이름은 `instagram_business_content_publish` 다(GPT 가 공식 Content Publishing 문서의 권한 표로 확인, 앞선 GPT 안내의 다른 표기는 정정됨).
 
 | 채널 | 계정·대상 | 필요한 권한 | 토큰 만료 | 이 화면의 확인 방법 |
 |---|---|---|---|---|
@@ -26,19 +26,21 @@
 ### 토큰과 URL
 
 토큰은 `Authorization: Bearer` 헤더로 보낸다. 예외는 `debug_token` 의 `input_token` 으로, 쿼리로만 보낼 수 있어 Facebook·Threads 확인 때 URL 에 들어간다. Instagram 은 URL 에 토큰이 없다.
-저장소에는 URL 을 기록하는 추적·HTTP 계측 도구가 없고(package.json·netlify·src 검색), 함수 로그에는 채널·상태·코드만 남는다. Netlify 계정 쪽 추적·로그 전송 설정은 **확인 실패**이므로, 켜져 있다면 `input_token` 마스킹을 확인한 뒤 Facebook·Threads 를 연결한다.
+저장소에는 URL 을 기록하는 추적·HTTP 계측 도구가 없고(package.json·netlify·src 검색), 함수 로그에는 채널·상태·코드만 남는다. Netlify 계정 쪽 추적·로그 전송 설정은 **확인 실패**다.
+
+그래서 **Facebook·Threads 확인은 서버에서 막혀 있다**. `netlify/lib/publishing/urlTokenGate.ts` 의 `URL_TOKEN_CHECK_ENABLED` 가 `false` 이면 토큰이 등록돼 있어도 Meta 를 호출하지 않고 `URL_TOKEN_BLOCKED` 를 돌려준다. 화면을 거치지 않은 요청도 같다. 환경변수로는 열 수 없고, 주소 마스킹을 확인한 근거와 함께 코드 변경·검수를 거쳐 연다. Instagram 은 영향이 없다.
 
 출처: [Instagram 로그인](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login) · [Instagram 게시](https://developers.facebook.com/documentation/instagram-platform/content-publishing) · [게시 한도](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit) · [Pages 게시물](https://developers.facebook.com/documentation/pages-api/posts) · [장기 토큰](https://developers.facebook.com/documentation/facebook-login/guides/access-tokens/get-long-lived) · [Threads 장기 토큰](https://developers.facebook.com/documentation/threads/get-started/long-lived-tokens) · [Threads debug_token](https://developers.facebook.com/documentation/threads/reference/debug)
 
 ## 2. 실제 연결 확인 순서 (Instagram 먼저)
 
-**현재 상태(2026-12-23 3차 시도)**: 병합·배포 전이라 운영에서 확인할 수 없다. 운영 `GET /api/sns-connections` 는 함수 응답(JSON)이 아니라 앱 화면(HTML)을 돌려준다. 토큰이 이미 등록돼 있는지는 **확인 실패**이며, 없다고 단정하지 않는다.
+**현재 상태(2026-12-23, 3차 시도에서 확인)**: 병합·배포 전이라 운영에서 확인할 수 없다. 운영 `GET /api/sns-connections` 는 함수 응답(JSON)이 아니라 앱 화면(HTML)을 돌려준다. 토큰이 이미 등록돼 있는지는 **확인 실패**이며, 없다고 단정하지 않는다.
 
 1. 이 PR 병합·배포.
 2. 관리자가 [연결 확인 화면](https://white2-ai-marketing.netlify.app/publishing/connections)을 연다. 이때 채널별 토큰 등록 여부가 나온다(Meta 호출 없음).
 3. Instagram 이 “토큰 등록됨” 이면 새로 발급하지 말고 **연결 확인**을 누른다. 결과 상태·코드만 기록한다.
 4. “미연동” 이거나 확인이 실패한 경우에만 아래 1회 연결을 한다.
-5. Facebook·Threads 는 등록돼 있어도 `input_token` 마스킹을 확인하기 전에는 누르지 않는다(화면에도 표시).
+5. Facebook·Threads 는 “확인 차단” 으로 나오며 누를 수 없다. 여는 조건은 위 “토큰과 URL” 참고.
 
 ### 토큰이 없을 때 1회 연결
 
@@ -49,7 +51,7 @@
 3. [Netlify 환경변수](https://app.netlify.com/projects/white2-ai-marketing/configuration/env)에 `INSTAGRAM_ACCESS_TOKEN` 을 비밀 값으로 등록하고 재배포한다.
 4. `/publishing` → Instagram → **연결 확인**. 계정 이름과 `OK` 가 나오면 연결이 확인된 것이다.
 
-Facebook 은 `FACEBOOK_ACCESS_TOKEN`(사용자 또는 시스템 사용자 토큰)을 등록하고 확인하면 페이지 후보가 나온다. 그 ID 를 `FACEBOOK_PAGE_ID` 로 등록한다. Threads 는 `THREADS_ACCESS_TOKEN` 이다.
+아래 두 채널은 확인 차단을 연 뒤에 진행한다. Facebook 은 `FACEBOOK_ACCESS_TOKEN`(사용자 또는 시스템 사용자 토큰)을 등록하고 확인하면 페이지 후보가 나온다. 그 ID 를 `FACEBOOK_PAGE_ID` 로 등록한다. Threads 는 `THREADS_ACCESS_TOKEN` 이다.
 
 ## 3. #13(발행 준비 목록)과 병합할 때
 

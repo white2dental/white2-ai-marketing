@@ -3,6 +3,8 @@
  * 토큰은 서버 환경변수에서만 읽고 응답·로그·오류에 넣지 않는다(공식 오류 메시지 원문도 버리고 코드만 남긴다).
  * 공식 요건·연결 절차: docs/SNS_CONNECTIONS.md
  */
+import { URL_TOKEN_CHECK_ENABLED } from './urlTokenGate.ts';
+
 export const SNS_CHANNELS = ['instagram', 'facebook', 'threads'] as const;
 export type SnsChannel = (typeof SNS_CHANNELS)[number];
 
@@ -26,8 +28,8 @@ const MAX_LIST_CALLS = 10;
 
 export interface SnsCheck {
   channel: SnsChannel;
-  /** connected: 계정·게시 권한을 공식 API 응답으로 확인함 */
-  status: 'connected' | 'failed' | 'not_configured';
+  /** connected: 계정·게시 권한을 공식 API 응답으로 확인함. blocked: 토큰이 주소에 들어가는 호출이라 보내지 않음 */
+  status: 'connected' | 'failed' | 'not_configured' | 'blocked';
   code: string;
   /** 공식 API 오류 번호(문구는 버림) */
   api_code: number | null;
@@ -50,6 +52,9 @@ const idOf = (v: unknown) => (typeof v === 'string' && /^\d{1,32}$/.test(v) ? v 
 const nameOf = (v: unknown) => (typeof v === 'string' ? v.slice(0, 100) : '');
 
 export const snsConfigured = (c: SnsChannel) => env(SNS_ENV[c][0]) !== '';
+
+/** debug_token 이 필요한 채널은 주소 마스킹 확인 전까지 서버가 확인을 실행하지 않는다 */
+export const snsCheckBlocked = (c: SnsChannel) => c !== 'instagram' && !URL_TOKEN_CHECK_ENABLED;
 
 function failureCode(status: number, code: number | null, subcode: number | null): string {
   if (code === 190) return subcode === 463 ? 'TOKEN_EXPIRED' : 'TOKEN_INVALID';
@@ -98,8 +103,9 @@ async function instagram(f: typeof fetch, token: string, seen: Found): Promise<v
 
 interface TokenInfo { scopes: unknown[]; granular: Json[] | null; expiresAt: string | null }
 
-/** 토큰 검사(debug_token): 유효성·권한·만료일. input_token 은 쿼리로만 보낼 수 있다 */
+/** 토큰 검사(debug_token): 유효성·권한·만료일. 토큰을 주소에 넣는 유일한 지점이라 여기서도 스위치를 확인한다 */
 async function inspectToken(f: typeof fetch, url: string, token: string): Promise<TokenInfo> {
+  if (!URL_TOKEN_CHECK_ENABLED) throw new ApiFailure('URL_TOKEN_BLOCKED');
   const { data } = await get(f, url, { input_token: token }, token);
   if (!isObj(data)) throw new ApiFailure('BAD_RESPONSE');
   if (data.is_valid !== true) throw new ApiFailure('TOKEN_INVALID');
@@ -190,6 +196,7 @@ export async function checkSnsConnection(channel: SnsChannel, fetchFn: typeof fe
     channel, status: 'not_configured', code: 'NOT_CONFIGURED', api_code: null, account: null, missing_permissions: [], expires_at: null,
   };
   if (!snsConfigured(channel)) return base;
+  if (snsCheckBlocked(channel)) return { ...base, status: 'blocked', code: 'URL_TOKEN_BLOCKED' };
   const seen: Found = {};
   const total = AbortSignal.timeout(TOTAL_TIMEOUT_MS);
   const limited: typeof fetch = (u, init) => fetchFn(u, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, total]) : total });

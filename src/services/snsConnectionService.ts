@@ -2,10 +2,10 @@ import { requireSupabase } from '../lib/supabase';
 import { DataError } from './errors';
 
 export type SnsChannel = 'instagram' | 'facebook' | 'threads';
-export interface SnsChannelConfig { channel: SnsChannel; configured: boolean; env: string[] }
+export interface SnsChannelConfig { channel: SnsChannel; configured: boolean; blocked: boolean; env: string[] }
 export interface SnsCheckResult {
   channel: SnsChannel;
-  status: 'connected' | 'failed' | 'not_configured';
+  status: 'connected' | 'failed' | 'not_configured' | 'blocked';
   code: string;
   api_code: number | null;
   account: { id: string; name: string } | null;

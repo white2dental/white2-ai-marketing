@@ -1,10 +1,10 @@
 /**
  * /api/sns-connections — admin 이상만.
- *   GET : 채널별 토큰 설정 여부와 필요한 환경변수 이름(외부 호출 없음)
+ *   GET : 채널별 토큰 설정 여부·확인 차단 여부와 필요한 환경변수 이름(외부 호출 없음)
  *   POST: { channel } 1개를 공식 API 로 읽기 전용 확인
  */
 import { bearer, json, verifyAdmin } from '../worker/server.ts';
-import { checkSnsConnection, SNS_CHANNELS, SNS_ENV, snsConfigured } from './snsConnections.ts';
+import { checkSnsConnection, SNS_CHANNELS, SNS_ENV, snsCheckBlocked, snsConfigured } from './snsConnections.ts';
 
 export async function handleSnsConnections(req: Request, fetchFn: typeof fetch = fetch): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'POST') return json(405, { ok: false, error: 'method_not_allowed' });
@@ -16,7 +16,7 @@ export async function handleSnsConnections(req: Request, fetchFn: typeof fetch =
   if (user.role !== 'admin' && user.role !== 'owner') return json(403, { ok: false, error: 'FORBIDDEN' });
 
   if (req.method === 'GET') {
-    return json(200, { ok: true, channels: SNS_CHANNELS.map((c) => ({ channel: c, configured: snsConfigured(c), env: SNS_ENV[c] })) });
+    return json(200, { ok: true, channels: SNS_CHANNELS.map((c) => ({ channel: c, configured: snsConfigured(c), blocked: snsCheckBlocked(c), env: SNS_ENV[c] })) });
   }
   const body = (await req.json().catch(() => null)) as { channel?: unknown } | null;
   const channel = SNS_CHANNELS.find((c) => c === body?.channel);
