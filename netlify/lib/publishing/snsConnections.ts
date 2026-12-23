@@ -18,7 +18,7 @@ const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && 
 const env = (c: SnsChannel) => (process.env[SNS_ENV[c][0]] ?? '').trim();
 export const snsConfigured = (c: SnsChannel) => env(c) !== '';
 // 기존 UI 계약 유지: 토큰을 URL에 넣는 확인 경로 자체가 없다.
-export const snsCheckBlocked = (_c: SnsChannel) => false;
+export const snsCheckBlocked = (c: SnsChannel) => !SNS_CHANNELS.includes(c);
 export interface SnsCheck {
   channel: SnsChannel;
   status: 'connected' | 'failed' | 'not_configured' | 'blocked';
