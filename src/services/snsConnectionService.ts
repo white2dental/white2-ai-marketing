@@ -1,7 +1,7 @@
 import { requireSupabase } from '../lib/supabase';
 import { DataError } from './errors';
 
-export type SnsChannel = 'instagram' | 'facebook' | 'threads';
+export type SnsChannel = 'instagram' | 'facebook' | 'threads' | 'ads';
 export interface SnsChannelConfig { channel: SnsChannel; configured: boolean; blocked: boolean; env: string[] }
 export interface SnsCheckResult {
   channel: SnsChannel;
@@ -11,7 +11,8 @@ export interface SnsCheckResult {
   account: { id: string; name: string } | null;
   missing_permissions: string[];
   expires_at: string | null;
-  pages?: { id: string; name: string }[];
+  historical_post_code?: string;
+  account_status?: number;
 }
 
 async function call<T>(init: RequestInit): Promise<T> {

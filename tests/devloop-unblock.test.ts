@@ -87,7 +87,7 @@ const review = async (diff: string, answer: Record<string, unknown>, begin: Reco
     prompt = r.prompt;
     return { ok: true, text: JSON.stringify({ score: 86, passed: true, comment: '의견', ...answer }), usage: { inputTokens: 1, outputTokens: 1 } };
   } }) as never }, 't', 'r');
-  return { prompt, fin: calls.at(-1)![1] as { p_outcome: string; p_evidence: Record<string, unknown> } };
+  return { prompt, fin: calls.at(-1)![1] as { p_outcome: string; p_comment: string; p_evidence: Record<string, unknown> } };
 };
 
 describe('저위험 검수 기준', () => {
@@ -98,6 +98,9 @@ describe('저위험 검수 기준', () => {
   });
   it('차단 결함이 있으면 통과 주장도 불합격, 형식이 없으면 미확인(null)으로 기록', async () => {
     expect((await review(UI, { blocking: ['실제 결함'] })).fin).toMatchObject({ p_outcome: 'failed', p_evidence: { blocking_count: 1 } });
+    // 지적 내용이 재작업 실행기가 받는 의견 맨 앞에 그대로 들어간다
+    expect((await review(UI, { blocking: ['실제 결함', ' 둘째 '] })).fin.p_comment).toMatch(/^\[차단 결함 — 반드시 수정\]\n1\. 실제 결함\n2\. 둘째\n\n\[의견\] /);
+    expect((await review(UI, { blocking: [] })).fin.p_comment).not.toContain('차단 결함');
     expect((await review(UI, { blocking: [] })).fin).toMatchObject({ p_outcome: 'passed', p_evidence: { blocking_count: 0, risk: { tier: 'low' } } });
     for (const blocking of [undefined, '없음', [1], ['']]) expect((await review(UI, { blocking })).fin.p_evidence.blocking_count).toBeNull();
   });

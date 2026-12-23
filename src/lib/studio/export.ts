@@ -1,3 +1,6 @@
+import { renderPage, withDraftMark, type RenderAssets } from './render';
+import type { StudioVersion } from './types';
+
 /**
  * 결과물 내보내기(브라우저). 렌더링은 화면에서만 하며 외부로 보내지 않는다.
  * SVG 안의 이미지는 blob:/data: URL 이므로 캔버스가 오염되지 않고 PNG/JPG 로 변환할 수 있다.
@@ -12,6 +15,10 @@ export function downloadBlob(blob: Blob, filename: string) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** 클립보드 복사. 권한이 없거나 지원하지 않으면 false */
+export const copyText = (s: string): Promise<boolean> =>
+  Promise.resolve().then(() => navigator.clipboard.writeText(s)).then(() => true, () => false);
 
 export const svgBlob = (svg: string) => new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
 
@@ -81,6 +88,17 @@ export async function rasterize(svg: string, width: number, height: number, type
 export async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   const d = await crypto.subtle.digest('SHA-256', buf);
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** 페이지별 이미지 내려받기. final 이 아니면 "검수용 초안" 띠와 _draft 파일명이 붙는다 */
+export async function downloadPages(v: Pick<StudioVersion, 'version_no' | 'body'>, title: string, assets: RenderAssets, final: boolean, kind: 'png' | 'jpg' | 'svg') {
+  const { format: { width, height }, pages } = v.body;
+  for (let i = 0; i < pages.length; i++) {
+    const raw = renderPage(v.body, i, assets).svg;
+    const svg = final ? raw : withDraftMark(raw, width, height);
+    const name = `${safeName(title)}_v${v.version_no}${pages.length > 1 ? `_${String(i + 1).padStart(2, '0')}` : ''}${final ? '' : '_draft'}`;
+    downloadBlob(kind === 'svg' ? svgBlob(svg) : await rasterize(svg, width, height, kind === 'png' ? 'image/png' : 'image/jpeg'), `${name}.${kind}`);
+  }
 }
 
 /** 파일명에 쓸 수 없는 문자 제거 */

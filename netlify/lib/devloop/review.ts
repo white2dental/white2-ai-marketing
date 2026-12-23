@@ -149,11 +149,11 @@ function parseCriteria(text: string): Record<string, number> {
   }
 }
 
-/** 차단 결함 수. 형식이 없거나 잘못되면 null(저위험 기준을 적용하지 않음) */
-function parseBlocking(text: string): number | null {
+/** 차단 결함 목록. 형식이 없거나 잘못되면 null(저위험 기준을 적용하지 않음) */
+function parseBlocking(text: string): string[] | null {
   try {
     const v = (JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? '') as { blocking?: unknown }).blocking;
-    return Array.isArray(v) && v.every((x) => typeof x === 'string' && x.trim()) ? v.length : null;
+    return Array.isArray(v) && v.every((x) => typeof x === 'string' && x.trim()) ? (v as string[]).map((x) => x.trim()) : null;
   } catch {
     return null;
   }
@@ -377,9 +377,12 @@ export async function runDevloopReview(deps: ReviewDeps, taskId: string, runId: 
     const changed = await recheck();
     if (changed) return await finish({ ...base0, outcome: 'stale', errorCode: changed });
     const blocking = parseBlocking(r.text);
-    evidence.blocking_count = blocking;
-    const report = await finish({ ...base0, outcome: verdict.passed && !blocking ? 'passed' : 'failed', score: verdict.score,
-                                  comment: verdict.comment, criteria: parseCriteria(r.text) });
+    evidence.blocking_count = blocking?.length ?? null;
+    // 실행기는 의견 본문만 받는다(긴 글은 뒤가 잘림) → 차단 결함을 맨 앞에 붙인다
+    const comment = blocking?.length
+      ? `[차단 결함 — 반드시 수정]\n${blocking.map((x, i) => `${i + 1}. ${x}`).join('\n')}\n\n[의견] ${verdict.comment}` : verdict.comment;
+    const report = await finish({ ...base0, outcome: verdict.passed && !blocking?.length ? 'passed' : 'failed', score: verdict.score,
+                                  comment, criteria: parseCriteria(r.text) });
     // (9) 자동 병합: 자동 승인·스위치·비상 정지는 DB 가 다시 판정한다
     if (report.outcome === 'passed' && risk.human === null && deps.mergeToken) {
       const m = await mergeApproved({ rpc, github: gh, token: deps.mergeToken }, reviewId);

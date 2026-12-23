@@ -7,7 +7,7 @@ import { ROLE_RANK } from '../../lib/labels';
 import { DataError, toDataError } from '../../services/errors';
 import { checkSnsChannel, getSnsChannels, type SnsChannel, type SnsChannelConfig, type SnsCheckResult } from '../../services/snsConnectionService';
 import { useAsyncData } from '../collaboration/useAsyncData';
-import { SNS_GUIDE, snsCodeLabel, snsExpiryLabel } from './snsLogic';
+import { SNS_GUIDE, snsCodeLabel, snsExpiryLabel, adStatusLabel } from './snsLogic';
 
 type Checked = { checked_at: string; result: SnsCheckResult };
 
@@ -20,7 +20,7 @@ export function SnsConnectionsPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">SNS 발행 관리</h1>
-          <p className="muted">공식 API 계정 연결 확인. 실제 게시: 미연동</p>
+          <p className="muted">공식 API 계정 읽기 확인. 이 화면의 실제 게시·광고 집행 기능: 미연동</p>
         </div>
       </div>
       {isAdmin ? <Connections /> : <div className="alert alert-info">연결 확인은 관리자(admin) 이상만 할 수 있습니다.</div>}
@@ -56,7 +56,7 @@ function ChannelPanel({ config }: { config: SnsChannelConfig }) {
     }
   };
 
-  const badge = r?.status === 'connected' ? <Badge tone="good">연결 확인됨</Badge>
+  const badge = r?.status === 'connected' ? <Badge tone="good">읽기 연결 확인됨</Badge>
     : r?.status === 'failed' ? <Badge tone="critical">확인 실패</Badge>
       : config.configured && config.blocked ? <Badge tone="warning">토큰 등록됨 · 확인 차단</Badge>
       : config.configured ? <Badge tone="warning">토큰 등록됨 · 연결 미확인</Badge> : <NotConnectedBadge />;
@@ -72,7 +72,8 @@ function ChannelPanel({ config }: { config: SnsChannelConfig }) {
           {r.account && <div>계정: {r.account.name} ({r.account.id})</div>}
           {r.missing_permissions.length > 0 && <div>빠진 권한: {r.missing_permissions.join(', ')}</div>}
           {r.account && <div>토큰 만료: {snsExpiryLabel(r.expires_at)}</div>}
-          {(r.pages ?? []).length > 0 && <div>선택할 수 있는 페이지: {r.pages!.map((p) => `${p.name} (${p.id})`).join(', ')}</div>}
+          {r.historical_post_code && <div>기존 게시물 재조회: {r.historical_post_code === 'READ_VERIFIED' ? '성공(새 게시 없음)' : snsCodeLabel(r.historical_post_code)}</div>}
+          {r.account_status !== undefined && <div>광고 계정 상태: {adStatusLabel(r.account_status)} ({r.account_status})</div>}
         </div>
       )}
       {/* 이미 등록된 토큰은 새로 발급하지 말고 먼저 확인한다 */}
