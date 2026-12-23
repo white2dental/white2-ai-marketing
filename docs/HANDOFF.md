@@ -29,6 +29,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-23 · Claude · 03 SNS 게시 준비 화면(12e8b05e, 1차) · review — 콘텐츠 상세에 "게시 준비" 탭 추가: 채널 선택·규격 경고·준비 상태, 승인본은 기존 게시용 패키지(채널별 발행 준비)로 ZIP·게시글 복사, 승인 전·철회 뒤는 초안 표시 이미지·문구만. 발행 준비·패키지 패널을 검수 탭에서 이 탭으로 옮김. 철회된 버전이 제작 탭에서 표시 없이 내려받아지던 문제 수정. 신규 `ChannelPrepTab`·`channelPrep`. check·build·브라우저 E2E(로컬 DB, Storage 모의) 통과, DB 변경 없음. 위험: 채널 한도는 참고값(공식 문서 재확인 필요), 실제 Storage·운영 화면 미확인, 실제 게시 미연동
 ### 2026-12-23 · Claude(관리자 직접 지시) · 04 지시 1개 → 역할 분배·동시 제작·교차 검수·게시 준비 — 신규 `20261223000300_studio_campaign.sql`, `CampaignPanel`. 문자 카드만, 사진·AI 이미지·실제 업로드 미연동. 상세 CONTENT_STUDIO.md 11절. 다음: 운영 적용·게시, 06 업로드 연동
 ### 2026-12-23 · Claude(관리자 직접 지시) · AI 우선 승인(제미나이는 규칙만, 연결 전) — `auto_approve_scope=reviewed` 추가(신규 `20261223000200_devloop_scope.sql`), AGENTS.md 8절에 원칙·실행기 이의 절차 명시. 운영: `devloop_unblock` 적용·대조 완료, 저위험 자동 승인 켬. 남은 일: 운영 사이트 배포(현재 옛 버전), 병합 토큰, 예약 작업 프롬프트 교체(선택)
 ### 2026-12-23 · Claude(관리자 직접 지시) · 개발 정체 해소 · awaiting_approval — 검수 토큰 과대 추정(실측 약 5.5배) 수정, 저위험 변경 85점·차단 결함 0건 통과, 저위험 자동 승인·병합(기본 OFF), 상호 이의 제기 규칙(AGENTS.md 8절)과 정체 경보. 신규 `20261223000100_devloop_unblock.sql`. 운영 DB·배포·설정·예약 작업 변경 없음. 적용 순서·남은 위험: docs/DEV_AUTOMATION.md 3-2절
