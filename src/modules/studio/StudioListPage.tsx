@@ -10,6 +10,7 @@ import { CHANNEL_LABELS, DELIVERABLE_LABELS, STAGE_LABELS, fmtFormat } from '../
 import { listStudio } from '../../services/studioService';
 import { useAsyncData } from '../collaboration/useAsyncData';
 import { BriefForm } from './BriefForm';
+import { CampaignPanel } from './CampaignPanel';
 import { stageTone } from './studioLogic';
 
 export function StudioListPage() {
@@ -32,6 +33,8 @@ export function StudioListPage() {
           {canEdit && <button className="btn btn-primary" onClick={() => setShowForm((v) => !v)}>{showForm ? '의뢰 닫기' : '새 제작 의뢰'}</button>}
         </div>
       </div>
+
+      <CampaignPanel />
 
       <div className="alert alert-info">
         AI 이미지 생성은 <b>미연동</b>입니다(이미지 비용 가드 구현 전 실제 호출 차단). 배경은 직접 올린 사진 또는 <b>모의 배경</b>(승인 불가)만 사용할 수 있습니다.
