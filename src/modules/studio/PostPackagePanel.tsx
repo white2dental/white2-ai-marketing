@@ -6,10 +6,11 @@ import type { PublishChannel, StudioDetail } from '../../lib/studio/types';
 import { CHANNEL_LABELS } from '../../lib/studio/formats';
 import { downloadAsset, fetchPlanLinks, getStudio } from '../../services/studioService';
 
+const COPY_BLOCKED = '복사하지 못했습니다. 브라우저의 클립보드 권한을 허용한 뒤 다시 복사하십시오. 계속 막히면 ZIP의 TXT 파일을 사용하십시오.';
+
 /** 승인본 전용. 채널을 바꾸면 key 로 새로 마운트해 진행 중이던 확인 결과를 버린다 */
 export function PostPackagePanel({ d, channel }: { d: StudioDetail; channel: PublishChannel }) {
   const [note, setNote] = useState('');
-  const [manual, setManual] = useState(false);
   const [st, setSt] = useState<{ d?: StudioDetail; x?: ReturnType<typeof derive>; built?: Blob | Error }>({});
   const seq = useRef(0);
   const check = useCallback(() => fetchPlanLinks(d.content.id)
@@ -26,35 +27,24 @@ export function PostPackagePanel({ d, channel }: { d: StudioDetail; channel: Pub
     if (zip && ok && built instanceof Blob) downloadBlob(built, `${x.base}.zip`);
   }, [d, check]);
   useEffect(() => (void run(), () => void ++seq.current), [run]);
-  const again = (zip?: boolean) => (setNote(''), setManual(false), setSt({}), void run(zip));
+  const again = (zip?: boolean) => (setNote(''), setSt({}), void run(zip));
   // 복사 직전에도 승인 상태를 다시 확인한다(다른 화면에서 철회·교체됐을 수 있음)
   const copy = async (part?: string) => {
     const n = ++seq.current;
     setNote('');
-    setManual(false);
     const y = await check();
     if (n !== seq.current) return;
     if (y.key !== st.x?.key || y.reasons.length) return setSt({ d, x: y.reasons.length ? y : { ...y, reasons: ['확인 중 상태 변경'] } });
     const ok = await copyText(part || y.text);
     if (n !== seq.current) return;
-    setManual(!ok);
-    setNote(ok ? (part ? '선택한 글을 복사했습니다.' : '게시글을 복사했습니다.') : '자동 복사가 막혔습니다. 30초 안에 아래 글을 직접 선택해 복사하십시오(1회).');
+    setNote(ok ? (part ? '선택한 글을 복사했습니다.' : '게시글을 복사했습니다.') : COPY_BLOCKED);
   };
-  // 글 칸에서 직접 복사(Ctrl+C·우클릭)해도 같은 확인을 거친다. 자동 복사가 막힌 때만 확인 직후 1회 그대로 허용한다
+  // 글 칸에서 직접 복사(Ctrl+C·우클릭)해도 같은 확인을 거친다. 확인 없는 브라우저 기본 복사는 허용하지 않는다
   const onCopy = (e: ClipboardEvent<HTMLTextAreaElement>) => {
-    if (manual) {
-      setManual(false);
-      return setNote('');
-    }
     e.preventDefault();
     const { value, selectionStart, selectionEnd } = e.currentTarget;
     void copy(value.slice(selectionStart, selectionEnd));
   };
-  useEffect(() => {
-    if (!manual) return;
-    const t = setTimeout(() => (setManual(false), setNote('')), 30_000);
-    return () => clearTimeout(t);
-  }, [manual]);
   const done = st.d === d, x = (done && st.x) || derive(d, undefined, undefined, channel), final = done && st.built instanceof Blob;
   const why = [...x.reasons, st.built instanceof Error ? `PNG 검증 실패: ${st.built.message}` : ''].filter(Boolean).join(', ');
 

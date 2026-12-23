@@ -150,7 +150,18 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
   await tab();
   await see(F);
   await po.evaluate(() => navigator.clipboard.writeText('이전'));
-  wd(); // 다른 세션 철회 → 직접 복사도 막히고 글 칸이 사라진다
+  // 자동 복사 실패 → 재시도 안내만 나오고, 실패 직후의 직접 복사도 클립보드를 바꾸지 않는다
+  await po.evaluate(() => { (navigator.clipboard as any).writeText = () => Promise.reject(new Error('막힘')); });
+  const blocked = po.getByText('클립보드 권한을 허용한 뒤 다시 복사');
+  await po.getByRole('button', { name: '승인본 게시글 복사' }).click();
+  await blocked.waitFor();
+  const rechecked = po.waitForResponse((r: any) => r.url().includes('_plans'));
+  await ctrlC();
+  await rechecked;
+  await blocked.waitFor();
+  expect(await clip()).toBe('이전');
+  await po.evaluate(() => { delete (navigator.clipboard as any).writeText; }); // 자동 복사 복구
+  wd(); // 실패 뒤 다른 세션 철회 → 직접 복사도 막히고 글 칸이 사라진다
   await ctrlC();
   await see(W);
   expect([await clip(), await area.count(), await zip.isDisabled()]).toEqual(['이전', 0, true]);

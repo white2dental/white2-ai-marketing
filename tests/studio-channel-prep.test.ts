@@ -116,37 +116,40 @@ it('복사 직전에 다른 화면에서 철회·문구 변경되면 복사하�
   expect(m.copy).not.toHaveBeenCalled();
 });
 
-it('자동 복사가 막히면 직접 복사하도록 안내한다', async () => {
+it('자동 복사가 실패해도 직접 복사는 매번 승인 상태를 다시 확인한다', async () => {
   const p = [plan('p1', 'threads', '글')];
   m.getStudio.mockResolvedValue(detail('approved', p));
   m.fetchPlanLinks.mockResolvedValue(links(p));
   m.copy.mockResolvedValue(false);
   await open(detail('approved', p));
   await click('승인본 게시글 복사');
-  expect(text()).toContain('직접 선택해 복사');
-  // 확인 직후 1회만 그대로 허용하고, 다음 복사는 다시 확인한다(그 사이 철회되면 차단)
-  expect(await nativeCopy()).toBe(false);
-  m.getStudio.mockResolvedValue(detail('withdrawn'));
+  expect(text()).toContain('클립보드 권한을 허용한 뒤 다시 복사');
+  // 실패 직후의 직접 복사도 기본 복사는 막고 재확인을 거친다
+  const before = m.getStudio.mock.calls.length;
   expect(await nativeCopy()).toBe(true);
-  expect(area()).toBeUndefined();
-  expect(m.copy).toHaveBeenCalledTimes(1);
+  expect(m.getStudio.mock.calls.length).toBe(before + 1);
+  expect(m.copy).toHaveBeenCalledTimes(2);
+  expect(text()).toContain('클립보드 권한을 허용한 뒤 다시 복사');
+  // 권한을 허용하면 재시도로 복사된다
+  m.copy.mockResolvedValue(true);
+  await click('승인본 게시글 복사');
+  expect(text()).toContain('게시글을 복사했습니다.');
 });
 
-it('직접 복사 허용은 30초 뒤 끝난다', async () => {
+it.each(['직접 복사', '버튼'])('자동 복사 실패 뒤 철회되면 %s 재시도는 클립보드에 쓰지 않는다', async (how) => {
   const p = [plan('p1', 'threads', '글')];
   m.getStudio.mockResolvedValue(detail('approved', p));
   m.fetchPlanLinks.mockResolvedValue(links(p));
   m.copy.mockResolvedValue(false);
   await open(detail('approved', p));
-  vi.useFakeTimers();
-  try {
-    await click('승인본 게시글 복사');
-    await act(async () => vi.advanceTimersByTime(30_000));
-    expect(text()).not.toContain('직접 선택해 복사');
-    expect(await nativeCopy()).toBe(true);
-  } finally {
-    vi.useRealTimers();
-  }
+  await click('승인본 게시글 복사');
+  m.copy.mockReset().mockResolvedValue(true);
+  m.getStudio.mockResolvedValue(detail('withdrawn'));
+  if (how === '버튼') await click('승인본 게시글 복사');
+  else expect(await nativeCopy()).toBe(true);
+  expect(m.copy).not.toHaveBeenCalled();
+  expect(area()).toBeUndefined();
+  expect(text()).toContain('승인·발행 판정 미통과');
 });
 
 it('승인이 유효하면 글 칸에서 선택한 부분만 확인 뒤 복사한다', async () => {
