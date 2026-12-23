@@ -7,6 +7,7 @@ import { Panel } from '../../components/ui/Panel';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { CHANNEL_LABELS, DELIVERABLE_LABELS, STAGE_LABELS, fmtFormat } from '../../lib/studio/formats';
+import type { DataError } from '../../services/errors';
 import { listStudio } from '../../services/studioService';
 import { useAsyncData } from '../collaboration/useAsyncData';
 import { BriefForm } from './BriefForm';
@@ -21,6 +22,7 @@ export function StudioListPage() {
   const [params, setParams] = useSearchParams();
   const draftId = params.get('draft');
   const [justCreated, setJustCreated] = useState<string | null>(null);
+  const [late, setLate] = useState<{ title: string; error: DataError | null } | null>(null);
   const dirty = useRef(false);
   const setDirty = useCallback((v: boolean) => { dirty.current = v; }, []);
   const load = useCallback(() => listStudio(), []);
@@ -37,6 +39,11 @@ export function StudioListPage() {
   const created = (id: string) => {
     setJustCreated(id);
     open(id);
+    list.reload();
+  };
+  /** 등록 응답 전에 폼을 떠난 경우: 지금 열린 화면과 입력은 그대로 두고 결과만 알린다 */
+  const lateResult = (title: string, error: DataError | null) => {
+    setLate({ title, error });
     list.reload();
   };
 
@@ -63,7 +70,14 @@ export function StudioListPage() {
         </div>
       )}
 
-      {showForm && canEdit && <div onChange={() => setDirty(true)}><BriefForm onCreated={created} /></div>}
+      {late && (
+        <div className={`alert ${late.error ? 'alert-error' : 'alert-success'}`} role={late.error ? 'alert' : 'status'}>
+          {late.error ? `앞서 보낸 ‘${late.title}’ 의뢰를 등록하지 못했습니다. ${late.error.message}` : `앞서 보낸 ‘${late.title}’ 의뢰가 등록되었습니다. 아래 목록에서 열 수 있습니다.`}{' '}
+          <button type="button" className="btn btn-sm" onClick={() => setLate(null)}>알림 지우기</button>
+        </div>
+      )}
+
+      {showForm && canEdit && <div onChange={() => setDirty(true)}><BriefForm onCreated={created} onLateResult={lateResult} onDirty={() => setDirty(true)} /></div>}
       {draftId && !showForm && (
         <CopyDraftPanel key={draftId} contentId={draftId} canEdit={canEdit} justCreated={justCreated === draftId}
           onDirty={setDirty} onSaved={list.reload} onLeave={guard} onClose={() => { if (canLeave()) open(null); }} />

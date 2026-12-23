@@ -59,6 +59,8 @@ async function open(url = '/content-studio', rank: number = ROLE_RANK.editor) {
     click: (t: string) => act(async () => button(t).props.onClick()),
     type: (t: string, value: string) => act(async () => field(t).props.onChange({ target: { value } })),
     submit: () => act(async () => view.root.findByType('form').props.onSubmit({ preventDefault: vi.fn() })),
+    /** 응답을 기다리지 않고 제출만 한다 */
+    send: () => act(async () => { void view.root.findByType('form').props.onSubmit({ preventDefault: vi.fn() }); }),
     text: () => text(view.root),
   };
 }
@@ -159,4 +161,86 @@ it('금지 표현은 참고로 알리고, 뷰어·제작 이후 단계는 읽기
   fail.studio_get = { code: 'P0002', message: 'studio content not found' };
   const gone = await open('/content-studio?draft=c-1');
   expect(gone.text()).toContain('의뢰를 열 수 없습니다');
+});
+
+/** 등록 응답을 붙잡아 두고, 풀 때 성공·실패를 정한다 */
+function holdCreate() {
+  const real = m.rpc.getMockImplementation()!;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  m.rpc.mockImplementation(async (fn: string, a: any) => {
+    if (fn === 'studio_create') await gate;
+    return real(fn, a);
+  });
+  return () => act(async () => { release(); await gate; });
+}
+
+it.each([
+  ['성공', undefined, '‘늦은 의뢰’ 의뢰가 등록되었습니다'],
+  ['실패', { code: '42501', message: 'x' }, '‘늦은 의뢰’ 의뢰를 등록하지 못했습니다'],
+])('등록 응답이 늦게 %s해도 다른 의뢰에서 쓰던 입력과 화면을 유지', async (_n, error, notice) => {
+  seed();
+  const p = await open();
+  await p.click('새 제작 의뢰');
+  await p.type('주제(제목)', '늦은 의뢰');
+  const release = holdCreate();
+  await p.send();
+  await p.click('카피 작성·수정');
+  await p.type('카피 초안', '작성 중');
+  fail.studio_create = error;
+  await release();
+  expect(calls('studio_create')).toHaveLength(1);
+  expect(p.text()).toContain('카피 초안 — 가상 의뢰');
+  expect(p.field('카피 초안').props.value).toBe('작성 중');
+  expect(p.text()).toContain(notice);
+  // 미저장 확인도 계속 동작한다
+  vi.mocked(confirm).mockClear().mockReturnValueOnce(false);
+  await p.click('닫기');
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(p.field('카피 초안').props.value).toBe('작성 중');
+  await p.click('카피 저장');
+  expect(rows['c-1'].brief.concept.copy).toEqual(['작성 중']);
+});
+
+it('등록 응답을 기다리는 동안 입력을 잠그고, 응답이 오면 카피 초안으로 이동', async () => {
+  const p = await open();
+  await p.click('새 제작 의뢰');
+  await p.type('주제(제목)', '가상 안내');
+  const release = holdCreate();
+  await p.send();
+  expect(p.view.root.findByType('fieldset').props.disabled).toBe(true);
+  await release();
+  expect(p.text()).toContain('카피 초안 — 가상 안내');
+});
+
+it('등록 응답 전에 폼을 닫고 새로 연 의뢰 입력도 유지', async () => {
+  const p = await open();
+  await p.click('새 제작 의뢰');
+  await p.type('주제(제목)', '늦은 의뢰');
+  const release = holdCreate();
+  await p.send();
+  await p.click('의뢰 닫기');
+  await p.click('새 제작 의뢰');
+  await p.type('주제(제목)', '두 번째 의뢰');
+  await release();
+  expect(p.field('주제(제목)').props.value).toBe('두 번째 의뢰');
+  expect(p.text()).toContain('‘늦은 의뢰’ 의뢰가 등록되었습니다');
+});
+
+it('규격 추가·삭제 버튼만 눌러도 미저장 확인', async () => {
+  const p = await open();
+  for (const change of [
+    () => p.click('×'),
+    () => p.click('규격 추가'),
+  ]) {
+    await p.click('새 제작 의뢰');
+    // 이 렌더러는 이벤트를 전파하지 않으므로 아래 확인은 버튼 자체의 표시만 검증한다
+    await act(async () => p.view.root.findByProps({ 'aria-label': '비율' }).props.onChange({ target: { value: '9:16' } }));
+    vi.mocked(confirm).mockClear().mockReturnValueOnce(false);
+    await change();
+    await p.click('의뢰 닫기');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(p.view.root.findAllByType('form')).toHaveLength(1);
+    await p.click('의뢰 닫기');
+  }
 });
