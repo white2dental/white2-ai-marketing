@@ -29,6 +29,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-24 · Claude · TikTok Sandbox 웹 인증·계정 확인(02072076, 1차) · review — 운영 설정 화면에서 인증 시작 → 고정 콜백 → 서버 코드 교환 → 지정 계정 확인 → 토큰 암호화 저장까지 코드 추가. state 는 1회용·10분·브라우저 쿠키·로그인 세션 결합. 신규 `20261224000100_tiktok_oauth.sql`(운영 미적용), `netlify/lib/tiktok/oauth.ts`, `TikTokPanel`, docs/TIKTOK.md. 모의 시험·로컬 DB 시험·check·build 통과, **실제 TikTok 호출 0회(미연동)**. #67 과 코드 파일은 겹치지 않음. 확인 실패: 공식 문서는 세션에서 차단되어 검색 요약으로만 대조. 위험: 실제 응답 형식·운영 `auth.sessions` 조회·쿠키 왕복 미실증, 표시 이름은 고유하지 않음(첫 연결 뒤 open_id 고정), 토큰 자동 갱신·연결 해제 없음. 다음: 관리자 승인 후 DB 적용·서버 설정 4개·배포·Redirect URI 등록, 이후 별도 작업으로 초안 전송
 ### 2026-12-24 · GPT · TikTok 개발자 사이트 소유권 인증 · review — 관리자 승인으로 개발자 계정·WhiteE Marketing Center 조직(Owner)·앱 생성 확인, Login Kit 및 Content Posting API 초안 추가. 공식 포털에서 발급한 공개 URL 접두어 인증 텍스트를 public/에 원본 68바이트 그대로 추가하고 재조회 대조 완료. API 비밀키·DB·코드·권한 설정 변경 없음. 로컬 저장소가 없어 npm check/build 미실행, PR CI 필요. 운영 배포 승인 및 실제 해당 URL 원본 일치 확인 후 Verify, 실제 OAuth 리디렉션 및 sandbox 데모/심사·보안 토큰 등록은 후속. 실제 TikTok 계정 API 연결·게시 미검증, 기존 광고계정 변경 없음.
 
 ### 2026-12-23 · Claude(관리자 직접 지시) · 검수 차단 결함 전달 오류 수정 — 지적 내용은 버리고 개수만 저장하던 문제(#64 계열)를 고쳐 검수 의견 맨 앞에 붙임(`netlify/lib/devloop/review.ts`). `studio_campaign` 운영 적용·대조 완료. DB·설정 변경 없음. 다음: Netlify 게시
