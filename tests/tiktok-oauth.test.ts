@@ -7,12 +7,13 @@ import { config as startConfig } from '../netlify/functions/tiktok-oauth';
 import { handleCallback, handleTikTok, ORIGIN, REDIRECT_URI } from '../netlify/lib/tiktok/oauth';
 import { tiktokResult } from '../src/modules/settings/tiktokResult';
 
+const OID1 = '-000Sandbox-Fake-Open-Id-0001', OID2 = '-000Sandbox-Fake-Open-Id-0002';
 const KEY = Buffer.alloc(32, 7);
 const SESSION = '10000000-0000-0000-0000-000000000001';
 const JWT = `h.${Buffer.from(JSON.stringify({ session_id: SESSION })).toString('base64url')}.s`;
 const ENV: Record<string, string> = {
   SUPABASE_URL: 'https://p.supabase.co', SUPABASE_ANON_KEY: 'anon', SUPABASE_SERVICE_ROLE_KEY: 'svc-FAKE',
-  TIKTOK_SANDBOX_CLIENT_KEY: 'ck', TIKTOK_SANDBOX_CLIENT_SECRET: 'cs-FAKE', TIKTOK_SANDBOX_TARGET_OPEN_ID: 'oid1', TIKTOK_TOKEN_ENC_KEY: KEY.toString('base64'),
+  TIKTOK_SANDBOX_CLIENT_KEY: 'ck', TIKTOK_SANDBOX_CLIENT_SECRET: 'cs-FAKE', TIKTOK_SANDBOX_TARGET_OPEN_ID: OID1, TIKTOK_TOKEN_ENC_KEY: KEY.toString('base64'),
 };
 const SECRETS = ['cs-FAKE', 'svc-FAKE', 'at-FAKE', 'rt-FAKE', 'code-FAKE'];
 type Call = { url: string; init: RequestInit };
@@ -52,8 +53,8 @@ beforeEach(() => {
   for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v);
   [calls, role, logs] = [[], 'admin', []];
   replies = {
-    '/oauth/token/': { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: 'oid1', scope: 'user.info.basic', expires_in: 86400, refresh_expires_in: 31536000 },
-    '/user/info/': { data: { user: { open_id: 'oid1', display_name: '시험계정' } }, error: { code: 'ok', message: '' } },
+    '/oauth/token/': { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: OID1, scope: 'user.info.basic', expires_in: 86400, refresh_expires_in: 31536000 },
+    '/user/info/': { data: { user: { open_id: OID1, display_name: '시험계정' } }, error: { code: 'ok', message: '' } },
   };
   for (const k of ['log', 'warn', 'error'] as const) vi.spyOn(console, k).mockImplementation((...a) => { logs.push(a.join(' ')); });
 });
@@ -103,6 +104,17 @@ it.each(['TIKTOK_SANDBOX_CLIENT_KEY', 'TIKTOK_SANDBOX_CLIENT_SECRET', 'TIKTOK_SA
   expect(calls).toHaveLength(0);
 });
 
+it.each(['unconfirmed', 'UNCONFIRMED', 'unconfirmed-2026-12-24-0001', 'TBD', 'pending', '미확인', 'your-tiktok-open-id-here', 'oid 0001 0001 0001 0001'])('대상 계정 미확인(%s): 유효한 state·코드여도 공급사 호출 0회', async (value) => {
+  vi.stubEnv('TIKTOK_SANDBOX_TARGET_OPEN_ID', value);
+  const start = await api('POST');
+  expect([start.status, (await start.json()).error]).toEqual([503, 'NOT_CONFIGURED']);
+  expect(start.headers.get('set-cookie')).toBeNull();
+  expect(await (await api('GET')).json()).toMatchObject({ configured: false, connection: null, rejected: null });
+  expect(await back()).toBe('not_configured');
+  expect(to('tiktokapis')).toHaveLength(0);
+  expect(to('svc_tiktok')).toHaveLength(0);
+});
+
 it('콜백: state 소비 → 코드 교환 → 계정 확인 → 암호문만 저장', async () => {
   expect(await back()).toBe('connected');
   expect(calls.map((c) => new URL(c.url).pathname.split('/').slice(-3).join('/'))).toEqual([
@@ -114,10 +126,10 @@ it('콜백: state 소비 → 코드 교환 → 계정 확인 → 암호문만 �
   expect(to('/user/info/')[0].init.redirect).toBe('error');
   const saved = bodyOf('connection_save');
   for (const s of SECRETS) expect(JSON.stringify(saved)).not.toContain(s);
-  expect(saved).toMatchObject({ p_approved_open_id: 'oid1', p_open_id: 'oid1', p_display_name: '시험계정' });
+  expect(saved).toMatchObject({ p_approved_open_id: OID1, p_open_id: OID1, p_display_name: '시험계정' });
   const [v, iv, data, tag] = saved.p_access_enc.split('.');
   const open = (kind: string) => {
-    const d = createDecipheriv('aes-256-gcm', KEY, Buffer.from(iv, 'base64url')).setAAD(Buffer.from(`tiktok:sandbox:${kind}:oid1`)).setAuthTag(Buffer.from(tag, 'base64url'));
+    const d = createDecipheriv('aes-256-gcm', KEY, Buffer.from(iv, 'base64url')).setAAD(Buffer.from(`tiktok:sandbox:${kind}:${OID1}`)).setAuthTag(Buffer.from(tag, 'base64url'));
     return d.update(Buffer.from(data, 'base64url')).toString() + d.final().toString();
   };
   expect([v, open('access')]).toEqual(['v1', 'at-FAKE']);
@@ -150,28 +162,28 @@ function account(openId: string, name: string) {
 }
 
 it('표시 이름이 같아도 승인된 open_id 가 아니면 저장하지 않고 권한을 철회한다', async () => {
-  account('oid2', '시험계정');
+  account(OID2, '시험계정');
   replies.account_reject = { ok: true, in_use: false };
   expect(await back()).toBe('account_mismatch');
   expect(to('connection_save')).toHaveLength(0);
-  expect(bodyOf('account_reject')).toEqual({ p_state_hash: sha(STATE), p_open_id: 'oid2', p_display_name: '시험계정' });
+  expect(bodyOf('account_reject')).toEqual({ p_state_hash: sha(STATE), p_open_id: OID2, p_display_name: '시험계정' });
   expect(new URLSearchParams(String(to('/oauth/revoke/')[0].init.body)).get('token')).toBe('at-FAKE');
 });
 
 it('승인된 계정은 표시 이름이 바뀌어도 저장하고 철회하지 않는다', async () => {
-  account('oid1', '바뀐이름');
+  account(OID1, '바뀐이름');
   expect(await back()).toBe('connected');
   expect(bodyOf('connection_save').p_display_name).toBe('바뀐이름');
   expect(to('/oauth/revoke/')).toHaveLength(0);
 });
 
 it('저장된 연결이 쓰는 계정이거나 저장소 오류면 철회하지 않는다', async () => {
-  account('oid2', '시험계정');
+  account(OID2, '시험계정');
   replies.account_reject = { ok: true, in_use: true };
   expect(await back()).toBe('account_mismatch');
   replies.account_reject = Response.json({ message: 'at-FAKE' }, { status: 500 });
   expect(await back()).toBe('store_unavailable');
-  account('oid1', '시험계정');
+  account(OID1, '시험계정');
   replies.connection_save = Response.json({ message: 'at-FAKE' }, { status: 500 });
   expect(await back()).toBe('store_unavailable');
   expect(to('/oauth/revoke/')).toHaveLength(0);
@@ -180,10 +192,10 @@ it('저장된 연결이 쓰는 계정이거나 저장소 오류면 철회하지 
 it.each([
   ['토큰 오류 응답', '/oauth/token/', { error: 'invalid_grant', error_description: 'code-FAKE' }, 'provider_error'],
   ['토큰 연결 실패', '/oauth/token/', new Error('at-FAKE'), 'provider_error'],
-  ['만료 값 누락', '/oauth/token/', { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: 'oid1', scope: 'user.info.basic' }, 'provider_error'],
-  ['권한 미허용', '/oauth/token/', { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: 'oid1', scope: '', expires_in: 1, refresh_expires_in: 1 }, 'scope_missing'],
+  ['만료 값 누락', '/oauth/token/', { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: OID1, scope: 'user.info.basic' }, 'provider_error'],
+  ['권한 미허용', '/oauth/token/', { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: OID1, scope: '', expires_in: 1, refresh_expires_in: 1 }, 'scope_missing'],
   ['계정 조회 오류', '/user/info/', { data: {}, error: { code: 'access_token_invalid' } }, 'provider_error'],
-  ['open_id 불일치', '/user/info/', { data: { user: { open_id: 'oid2', display_name: '시험계정' } }, error: { code: 'ok' } }, 'provider_error'],
+  ['open_id 불일치', '/user/info/', { data: { user: { open_id: OID2, display_name: '시험계정' } }, error: { code: 'ok' } }, 'provider_error'],
 ])('%s: 저장하지 않는다', async (_n, path, reply, want) => {
   replies[path] = reply;
   expect(await back()).toBe(want);
@@ -196,7 +208,7 @@ it('상태: 저장소 오류를 미연동으로 숨기지 않는다', async () =
   expect([res.status, (await res.json()).error]).toEqual([502, 'STORE_UNAVAILABLE']);
   replies.connection_status = { connection: null, rejected: null };
   expect(await (await api('GET')).json()).toMatchObject({ configured: true, connection: null });
-  expect(JSON.parse(String(to('connection_status')[1].init.body))).toEqual({ p_approved_open_id: 'oid1' });
+  expect(JSON.parse(String(to('connection_status')[1].init.body))).toEqual({ p_approved_open_id: OID1 });
 });
 
 it('화면 문구는 등록된 결과만 표시하고 서버가 보내는 모든 코드를 안다', () => {

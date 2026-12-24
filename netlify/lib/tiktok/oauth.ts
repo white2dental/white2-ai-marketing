@@ -14,6 +14,8 @@ const SCOPE = 'user.info.basic';
 const COOKIE = '__Host-w2_tiktok_oauth';
 const RANDOM_RE = /^[A-Za-z0-9_-]{43}$/;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** 확인된 open_id 형태만 허용(20자 이상 영숫자·_·-, 숫자 포함). `unconfirmed`·`TBD` 같은 미확인 표시는 설정 누락과 같다. */
+const OPEN_ID_RE = /^(?!.*unconfirmed)(?=.*\d)[A-Za-z0-9_-]{20,128}$/i;
 const TIMEOUT_MS = 8000;
 
 interface Config { clientKey: string; clientSecret: string; openId: string; encKey: Buffer }
@@ -28,7 +30,7 @@ export function tiktokConfig(): Config | null {
   const clientKey = env('TIKTOK_SANDBOX_CLIENT_KEY'), clientSecret = env('TIKTOK_SANDBOX_CLIENT_SECRET');
   const openId = env('TIKTOK_SANDBOX_TARGET_OPEN_ID');
   const encKey = Buffer.from(env('TIKTOK_TOKEN_ENC_KEY'), 'base64');
-  return clientKey && clientSecret && openId && encKey.length === 32 ? { clientKey, clientSecret, openId, encKey } : null;
+  return clientKey && clientSecret && OPEN_ID_RE.test(openId) && encKey.length === 32 ? { clientKey, clientSecret, openId, encKey } : null;
 }
 
 /** v1.<iv>.<암호문>.<인증 태그> (base64url). 용도·계정을 AAD 로 묶어 서로 바꿔 넣으면 복호화되지 않는다. */

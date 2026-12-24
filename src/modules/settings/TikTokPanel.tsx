@@ -55,7 +55,7 @@ export function TikTokPanel() {
       {!status && !error && <p className="muted small">상태 확인을 누르면 서버에 저장된 연결 상태를 조회합니다.</p>}
       {status && !c && (
         <p>
-          <NotConnectedBadge /> {status.configured ? '서버 설정 완료, 계정 인증 전입니다.' : '서버 설정(TikTok 앱 자격증명·승인 계정 open_id·암호화 키)이 없습니다.'}
+          <NotConnectedBadge /> {status.configured ? '서버 설정 완료, 계정 인증 전입니다.' : '서버 설정(TikTok 앱 자격증명·승인 계정 open_id·암호화 키)이 없거나 확인된 값이 아닙니다.'}
         </p>
       )}
       {c && (
@@ -68,7 +68,7 @@ export function TikTokPanel() {
       {status?.rejected && (
         <p className="small">
           최근 거부된 계정(저장 안 함): {status.rejected.display_name} · open_id <code>{status.rejected.open_id}</code> · {fmtDateTime(status.rejected.at)}.
-          이름은 고유하지 않으므로 본인이 직접 인증한 계정일 때만 이 값을 승인 계정으로 등록하십시오.
+          승인된 계정과 달라 거부된 기록이며, 이 값을 승인 계정으로 등록하라는 안내가 아닙니다.
         </p>
       )}
       {status && <p className="muted small">TikTok 에 등록할 Redirect URI: <code>{status.redirect_uri}</code></p>}
