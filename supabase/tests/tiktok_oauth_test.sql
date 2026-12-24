@@ -52,11 +52,16 @@ do $$ begin
   perform pg_temp.eq(public.svc_tiktok_connection_status() #>> '{identity,open_id}', 'c1', 'candidate shown');
   perform pg_temp.eq(pg_temp.start('i2') ->> 'purpose', 'identify', 'candidate is not approval');
   perform pg_temp.eat('i2'); perform pg_temp.eq(pg_temp.ident('i2', 'o1'), 'ok', 'retry with other account');
-  perform pg_temp.start('i3'); perform pg_temp.eat('i3');
+  -- 두 브라우저: i3 는 처리 중(권한 철회 전), i5 는 동의 화면에 머묾
   perform pg_temp.eq(pg_temp.confirm('c1'), 'CANDIDATE_CHANGED', 'stale candidate');
+  perform pg_temp.start('i3'); perform pg_temp.eat('i3');
+  perform pg_temp.start('i5');
   perform pg_temp.eq(pg_temp.confirm('o1', 4, 4), 'FORBIDDEN', 'admin cannot confirm');
   perform pg_temp.eq(pg_temp.confirm('o1', 1, 4), 'FORBIDDEN', 'other session cannot confirm');
+  perform pg_temp.eq(pg_temp.confirm('o1'), 'IDENTIFY_IN_PROGRESS', 'pending revoke blocks confirm, even after a new start');
+  update private.tiktok_oauth_states set consumed_at = now() - interval '3 minutes' where state_hash = pg_temp.h('i3');
   perform pg_temp.eq(pg_temp.confirm('o1'), 'ok', 'owner confirms');
+  perform pg_temp.eq(pg_temp.eat('i5'), 'ALREADY_CONFIRMED', 'late identify callback stops before provider');
   perform pg_temp.eq(pg_temp.confirm('o1'), 'CANDIDATE_CHANGED', 'confirm once');
   perform pg_temp.eq(pg_temp.ident('i3', 'c9'), 'ALREADY_CONFIRMED', 'confirmed account kept');
   if exists (select 1 from private.tiktok_connections) then raise exception 'FAIL token stored while identifying'; end if;

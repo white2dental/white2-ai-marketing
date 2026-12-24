@@ -86,7 +86,7 @@ export async function handleTikTok(req: Request, fetchFn: typeof fetch = fetch):
     try {
       const r = await rpc.call<RpcResult>('svc_tiktok_identity_confirm', { p_user: user.userId, p_session: session, p_open_id: body.open_id }, { timeoutMs: TIMEOUT_MS });
       if (r?.ok === true) return json(200, { ok: true });
-      return r?.error === 'CANDIDATE_CHANGED' ? json(409, { ok: false, error: 'CANDIDATE_CHANGED' }) : json(403, { ok: false, error: 'OWNER_ONLY' });
+      return r?.error === 'CANDIDATE_CHANGED' || r?.error === 'IDENTIFY_IN_PROGRESS' ? json(409, { ok: false, error: r.error }) : json(403, { ok: false, error: 'OWNER_ONLY' });
     } catch {
       return json(502, { ok: false, error: 'STORE_UNAVAILABLE' });
     }
@@ -161,13 +161,15 @@ async function connect(req: Request, fetchFn: typeof fetch): Promise<string> {
 
   if (begun.purpose !== 'connect') {
     // 계정 확인: 성공·실패와 관계없이 받은 권한을 철회한다. 토큰은 저장 함수에 넘기지 않는다.
+    // 철회가 끝난 뒤에만 후보를 남긴다(후보 확정·연결 뒤에 늦은 철회가 오지 않게).
+    let who: Awaited<ReturnType<typeof account>>;
     let revoked = false;
     try {
-      const who = await account(fetchFn, t, access);
-      await store('svc_tiktok_identity_save', { p_state_hash: sha256(state), p_open_id: who.openId, p_display_name: who.name });
+      who = await account(fetchFn, t, access);
     } finally {
       revoked = await revoke();
     }
+    await store('svc_tiktok_identity_save', { p_state_hash: sha256(state), p_open_id: who.openId, p_display_name: who.name });
     return revoked ? 'identified' : 'identified_not_revoked';
   }
 

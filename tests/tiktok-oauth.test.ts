@@ -115,6 +115,8 @@ it('계정 확인: 이름·open_id 만 남기고 토큰은 저장 없이 철회�
   expect(bodyOf('identity_save')).toEqual({ p_state_hash: sha(STATE), p_open_id: OID1, p_display_name: '시험계정' });
   expect(to('connection_save')).toHaveLength(0);
   expect(new URLSearchParams(String(to('/oauth/revoke/')[0].init.body)).get('token')).toBe('at-FAKE');
+  const order = calls.map((c) => c.url);
+  expect(order.findIndex((u) => u.includes('/oauth/revoke/'))).toBeLessThan(order.findIndex((u) => u.includes('identity_save')));
   for (const c of to('/rest/v1/rpc/')) expect(String(c.init.body)).not.toMatch(/at-FAKE|rt-FAKE/);
 });
 
@@ -138,6 +140,12 @@ it('계정 확인: 철회 실패를 알리고, 조회·저장이 실패해도 �
   expect(to('/oauth/revoke/')).toHaveLength(2);
 });
 
+it('확정 뒤 돌아온 늦은 계정 확인: 공급사 호출(철회 포함) 0회', async () => {
+  replies.oauth_consume = { ok: false, error: 'ALREADY_CONFIRMED' };
+  expect(await back()).toBe('already_confirmed');
+  expect(to('tiktokapis')).toHaveLength(0);
+});
+
 it('확정: 화면에서 본 후보만, 결과 코드를 구분한다', async () => {
   const send = async (body: unknown) => {
     const res = await handleTikTok(new Request(`${ORIGIN}/api/tiktok-oauth`, { method: 'POST', headers: { authorization: `Bearer ${JWT}` }, body: JSON.stringify(body) }), fetchMock);
@@ -147,6 +155,8 @@ it('확정: 화면에서 본 후보만, 결과 코드를 구분한다', async ()
   expect(bodyOf('identity_confirm')).toEqual({ p_user: 'u1', p_session: SESSION, p_open_id: OID1 });
   replies.identity_confirm = { ok: false, error: 'CANDIDATE_CHANGED' };
   expect(await send({ action: 'confirm', open_id: OID1 })).toEqual([409, 'CANDIDATE_CHANGED']);
+  replies.identity_confirm = { ok: false, error: 'IDENTIFY_IN_PROGRESS' };
+  expect(await send({ action: 'confirm', open_id: OID1 })).toEqual([409, 'IDENTIFY_IN_PROGRESS']);
   replies.identity_confirm = { ok: false, error: 'FORBIDDEN' };
   expect(await send({ action: 'confirm', open_id: OID1 })).toEqual([403, 'OWNER_ONLY']);
   expect(await send({ action: 'confirm' })).toEqual([400, 'INVALID_INPUT']);

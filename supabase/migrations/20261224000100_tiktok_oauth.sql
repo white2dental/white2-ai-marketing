@@ -58,12 +58,16 @@ $$;
 
 create function public.svc_tiktok_oauth_begin(p_state_hash text, p_binder_hash text, p_user uuid, p_session uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare v_purpose text := case when private.tiktok_approved_open_id() is null then 'identify' else 'connect' end;
+declare v_purpose text;
 begin
+  perform pg_advisory_xact_lock(hashtextextended('tiktok_identity', 0)); -- 시작·콜백·확정을 한 줄로 세운다
+  v_purpose := case when private.tiktok_approved_open_id() is null then 'identify' else 'connect' end;
   -- 계정 확인용 로그인은 owner 만 시작한다
   if not private.tiktok_actor_ok(p_user, p_session, case v_purpose when 'identify' then 'owner' else 'admin' end) then return jsonb_build_object('ok', false, 'error', 'FORBIDDEN'); end if;
-  -- 사용자당 마지막 시도 1개만 유효
-  delete from private.tiktok_oauth_states where user_id = p_user or expires_at < now() - interval '1 day';
+  -- 사용자당 마지막 시도 1개만 유효. 처리 중인 계정 확인은 남겨 확정 함수가 볼 수 있게 한다
+  delete from private.tiktok_oauth_states
+  where (user_id = p_user and not (purpose = 'identify' and consumed_at is not null and consumed_at > now() - interval '2 minutes'))
+     or expires_at < now() - interval '1 day';
   insert into private.tiktok_oauth_states (state_hash, binder_hash, user_id, purpose, session_id, expires_at)
   values (p_state_hash, p_binder_hash, p_user, v_purpose, p_session, now() + interval '10 minutes');
   return jsonb_build_object('ok', true, 'purpose', v_purpose);
@@ -74,12 +78,18 @@ create function public.svc_tiktok_oauth_consume(p_state_hash text, p_binder_hash
 language plpgsql security definer set search_path = '' as $$
 declare s private.tiktok_oauth_states;
 begin
+  perform pg_advisory_xact_lock(hashtextextended('tiktok_identity', 0)); -- 시작·콜백·확정을 한 줄로 세운다
   update private.tiktok_oauth_states set consumed_at = now()
   where state_hash = p_state_hash and binder_hash = p_binder_hash and consumed_at is null and expires_at > now()
   returning * into s;
   if not found then return jsonb_build_object('ok', false, 'error', 'STATE_INVALID'); end if;
   if not private.tiktok_actor_ok(s.user_id, s.session_id, case s.purpose when 'identify' then 'owner' else 'admin' end) then
     return jsonb_build_object('ok', false, 'error', 'SESSION_ENDED');
+  end if;
+  -- 확정 전에 시작한 계정 확인이 늦게 돌아오면 TikTok 호출 전에 끝낸다(그 철회가 새 연결을 끊지 않게)
+  if s.purpose = 'identify' and private.tiktok_approved_open_id() is not null then
+    delete from private.tiktok_oauth_states t where t.state_hash = p_state_hash;
+    return jsonb_build_object('ok', false, 'error', 'ALREADY_CONFIRMED');
   end if;
   return jsonb_build_object('ok', true, 'purpose', s.purpose, 'approved_open_id', private.tiktok_approved_open_id());
 end $$;
@@ -112,12 +122,17 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
--- owner 가 화면에서 본 바로 그 후보만 확정한다(그 사이 후보가 바뀌었으면 거부)
+-- owner 가 화면에서 본 바로 그 후보만 확정한다(그 사이 후보가 바뀌었으면 거부).
+-- 서버 함수는 철회를 끝낸 뒤에 후보를 저장(state 삭제)하므로, 처리 중인 계정 확인이 남아 있으면 확정하지 않는다(최대 2분).
 create function public.svc_tiktok_identity_confirm(p_user uuid, p_session uuid, p_open_id text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare v_name text;
 begin
   if not private.tiktok_actor_ok(p_user, p_session, 'owner') then return jsonb_build_object('ok', false, 'error', 'FORBIDDEN'); end if;
+  perform pg_advisory_xact_lock(hashtextextended('tiktok_identity', 0)); -- 시작·콜백·확정을 한 줄로 세운다
+  if exists (select 1 from private.tiktok_oauth_states where purpose = 'identify' and consumed_at > now() - interval '2 minutes') then
+    return jsonb_build_object('ok', false, 'error', 'IDENTIFY_IN_PROGRESS');
+  end if;
   update private.tiktok_identity set confirmed_at = now(), confirmed_by = p_user
   where environment = 'sandbox' and open_id = p_open_id and confirmed_at is null returning display_name into v_name;
   if not found then return jsonb_build_object('ok', false, 'error', 'CANDIDATE_CHANGED'); end if;
