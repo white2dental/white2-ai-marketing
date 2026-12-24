@@ -12,6 +12,8 @@ import { MODULES } from './modules/registry';
 // 구현된 모듈은 지연 로딩(코드 분할)하여 로그인 화면 번들을 가볍게 유지
 const TaskDetailPage = lazy(() => import('./modules/collaboration/TaskDetailPage').then((m) => ({ default: m.TaskDetailPage })));
 const StudioDetailPage = lazy(() => import('./modules/studio/StudioDetailPage').then((m) => ({ default: m.StudioDetailPage })));
+// /publishing 화면이 발행 준비 목록(#13)으로 바뀌어도 연결 확인은 /publishing/connections 에서 유지된다
+const SnsConnectionsPage = lazy(() => import('./modules/publishing/SnsConnectionsPage').then((m) => ({ default: m.SnsConnectionsPage })));
 const AutomationPage = lazy(() => import('./modules/collaboration/AutomationPage').then((m) => ({ default: m.AutomationPage })));
 
 const IMPLEMENTED: Record<string, ComponentType> = {
@@ -20,6 +22,7 @@ const IMPLEMENTED: Record<string, ComponentType> = {
     import('./modules/collaboration/CollaborationPage').then((m) => ({ default: m.CollaborationPage })),
   ),
   'content-studio': lazy(() => import('./modules/studio/StudioListPage').then((m) => ({ default: m.StudioListPage }))),
+  publishing: SnsConnectionsPage,
   settings: lazy(() => import('./modules/settings/SettingsPage').then((m) => ({ default: m.SettingsPage }))),
 };
 
@@ -59,6 +62,14 @@ export default function App() {
               element={
                 <Suspense fallback={<div className="loading">불러오는 중…</div>}>
                   <AutomationPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="publishing/connections"
+              element={
+                <Suspense fallback={<div className="loading">불러오는 중…</div>}>
+                  <SnsConnectionsPage />
                 </Suspense>
               }
             />
