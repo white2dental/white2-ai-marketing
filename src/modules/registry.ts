@@ -93,9 +93,9 @@ export const MODULES: ModuleDef[] = [
   },
   {
     id: 'publishing', no: 10, path: '/publishing', name: 'Publishing Center', nameKo: 'SNS 발행 관리', group: 'operations',
-    status: 'planned', phase: 5,
-    summary: '승인된 콘텐츠의 SNS 발행 일정과 결과를 관리합니다.',
-    plannedFeatures: ['발행 캘린더', '채널별 발행 상태', '발행 전 최종 승인'],
+    status: 'partial', phase: 5,
+    summary: 'Instagram·Facebook·Threads 및 Meta 광고 계정 공식 API 읽기를 확인합니다. 실제 게시와 일정 관리는 미연동입니다.',
+    plannedFeatures: ['실제 게시 — 미연동', '발행 캘린더', '채널별 발행 상태', '발행 전 최종 승인'],
     tables: [],
   },
   {

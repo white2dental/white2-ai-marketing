@@ -95,4 +95,6 @@ Character Studio, Video Studio (외부 이미지·영상·음성 플랫폼 연�
 
 ## Phase 5~6 — 발행·광고·인텔리전스
 
+- `/publishing` 공식 API 연결 확인(읽기 전용): 구현, 실제 계정 연결 전 — docs/SNS_CONNECTIONS.md. 실제 게시: 미연동
+
 Publishing Center(Instagram → Facebook Pages → Threads 공식 API 순, GBP·YouTube 커뮤니티는 권한 확인 후, 네이버·카카오·TikTok 제외 — 3-A 발행 준비 데이터 사용), Advertising Center, Intelligence Center (CRM은 비식별 집계만, 별도 개인정보 보안 검토 후)
