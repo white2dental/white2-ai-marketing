@@ -161,7 +161,7 @@ async function connect(req: Request, fetchFn: typeof fetch): Promise<string> {
 
   if (begun.purpose !== 'connect') {
     // 계정 확인: 성공·실패와 관계없이 받은 권한을 철회한다. 토큰은 저장 함수에 넘기지 않는다.
-    // 철회가 끝난 뒤에만 후보를 남긴다(후보 확정·연결 뒤에 늦은 철회가 오지 않게).
+    // 철회가 확인된 뒤에만 후보를 남긴다(후보 확정·연결 뒤에 늦은 철회가 오지 않게).
     let who: Awaited<ReturnType<typeof account>>;
     let revoked = false;
     try {
@@ -169,8 +169,9 @@ async function connect(req: Request, fetchFn: typeof fetch): Promise<string> {
     } finally {
       revoked = await revoke();
     }
+    if (!revoked) throw new Fail('revoke_unconfirmed');
     await store('svc_tiktok_identity_save', { p_state_hash: sha256(state), p_open_id: who.openId, p_display_name: who.name });
-    return revoked ? 'identified' : 'identified_not_revoked';
+    return 'identified';
   }
 
   const refresh = str(t.refresh_token);
@@ -197,6 +198,7 @@ async function account(fetchFn: typeof fetch, t: Record<string, unknown>, access
   const openId = str(t.open_id);
   const scopes = (str(t.scope) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   if (!scopes.includes(SCOPE)) throw new Fail('scope_missing');
+  if (scopes.some((s) => s !== SCOPE)) throw new Fail('scope_excess'); // 요청하지 않은 권한이 붙은 토큰은 쓰지 않는다
   const info = await call(fetchFn, '/user/info/?fields=open_id,display_name', { headers: { authorization: `Bearer ${access}` } });
   const user = (info.data as { user?: Record<string, unknown> } | undefined)?.user;
   const name = str(user?.display_name);

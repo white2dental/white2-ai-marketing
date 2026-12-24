@@ -126,12 +126,14 @@ it('계정 확인: 용도를 모르면 연결로 처리하지 않는다', async 
   expect(to('connection_save')).toHaveLength(0);
 });
 
-it('계정 확인: 철회 실패를 알리고, 조회·저장이 실패해도 철회한다', async () => {
+it('계정 확인: 철회가 확인되지 않으면 후보를 남기지 않고, 조회·저장이 실패해도 철회한다', async () => {
   identify();
   for (const r of [new Error('at-FAKE'), Response.json({ error: 'invalid' }, { status: 400 }), { error: { code: 'x' } }]) {
     replies['/oauth/revoke/'] = r;
-    expect(await back()).toBe('identified_not_revoked');
+    expect(await back()).toBe('revoke_unconfirmed');
   }
+  expect(to('identity_save')).toHaveLength(0);
+  replies['/oauth/revoke/'] = {};
   calls = [];
   replies.identity_save = { ok: false, error: 'ALREADY_CONFIRMED' };
   expect(await back()).toBe('already_confirmed');
@@ -244,6 +246,7 @@ it.each([
   ['토큰 연결 실패', '/oauth/token/', new Error('at-FAKE'), 'provider_error'],
   ['만료 값 누락', '/oauth/token/', { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: OID1, scope: 'user.info.basic' }, 'provider_error'],
   ['권한 미허용', '/oauth/token/', { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: OID1, scope: '', expires_in: 1, refresh_expires_in: 1 }, 'scope_missing'],
+  ['요청하지 않은 권한', '/oauth/token/', { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: OID1, scope: 'user.info.basic,video.publish', expires_in: 1, refresh_expires_in: 1 }, 'scope_excess'],
   ['계정 조회 오류', '/user/info/', { data: {}, error: { code: 'access_token_invalid' } }, 'provider_error'],
   ['open_id 불일치', '/user/info/', { data: { user: { open_id: OID2, display_name: '시험계정' } }, error: { code: 'ok' } }, 'provider_error'],
 ])('%s: 저장하지 않는다', async (_n, path, reply, want) => {
@@ -265,6 +268,6 @@ it('화면 문구는 등록된 결과만 표시하고 서버가 보내는 모든
   expect(tiktokResult('?tiktok=<script>')).toBeNull();
   expect(tiktokResult('?tiktok=constructor')).toBeNull();
   const src = readFileSync('netlify/lib/tiktok/oauth.ts', 'utf8');
-  const codes = [...src.matchAll(/new Fail\('(\w+)'\)/g)].map((x) => x[1]).concat('connected', 'session_ended', 'identified', 'identified_not_revoked', 'already_confirmed');
+  const codes = [...src.matchAll(/new Fail\('(\w+)'\)/g)].map((x) => x[1]).concat('connected', 'session_ended', 'identified', 'already_confirmed');
   for (const c of codes) expect(tiktokResult(`?tiktok=${c}`), c).toBeTruthy();
 });
