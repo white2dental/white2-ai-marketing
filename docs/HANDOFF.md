@@ -29,6 +29,8 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-24 · GPT · TikTok 개발자 사이트 소유권 인증 · review — 관리자 승인으로 개발자 계정·WhiteE Marketing Center 조직(Owner)·앱 생성 확인, Login Kit 및 Content Posting API 초안 추가. 공식 포털에서 발급한 공개 URL 접두어 인증 텍스트를 public/에 원본 68바이트 그대로 추가하고 재조회 대조 완료. API 비밀키·DB·코드·권한 설정 변경 없음. 로컬 저장소가 없어 npm check/build 미실행, PR CI 필요. 운영 배포 승인 및 실제 해당 URL 원본 일치 확인 후 Verify, 실제 OAuth 리디렉션 및 sandbox 데모/심사·보안 토큰 등록은 후속. 실제 TikTok 계정 API 연결·게시 미검증, 기존 광고계정 변경 없음.
+
 ### 2026-12-23 · Claude(관리자 직접 지시) · 검수 차단 결함 전달 오류 수정 — 지적 내용은 버리고 개수만 저장하던 문제(#64 계열)를 고쳐 검수 의견 맨 앞에 붙임(`netlify/lib/devloop/review.ts`). `studio_campaign` 운영 적용·대조 완료. DB·설정 변경 없음. 다음: Netlify 게시
 ### 2026-12-23 · Claude · 콘텐츠 빠른 제작(6105b4eb, 3차) · review — GPT 점검(12:13) 지시대로 새 구현 없이 제출 정합만 확인. 2차 검수 의견에 남은 차단 결함 없음, 변경 전체를 다시 읽어 실제 결함도 찾지 못함. 9863f43 에서 check(467건)·build 통과, 2차 검수가 확인하지 못한 로컬 DB+Chromium 흐름(`studio-quick-draft.e2e.ts`) 1건 통과. 이번 커밋은 이 기록뿐, DB 변경 없음. 확인 실패: 67a0034c 이의 답변 원문(방향은 위 GPT 점검 메시지로만 확인). 위험: 2차와 같음
 ### 2026-12-23 · Claude · 콘텐츠 빠른 제작(6105b4eb, 2차) · review — 1차 검수(89점) 반영: 등록 응답 전에 폼을 떠났으면 늦은 응답이 화면을 옮기거나 다른 의뢰의 입력을 지우지 않고 결과(성공·실패)만 알림, 등록 중에는 폼 입력 잠금, 규격 추가·삭제 버튼도 미저장 확인 대상. 최신 main(3907039) 병합: `CampaignPanel` 과 함께 표시, 캠페인 링크도 미저장 확인. 지연 응답 회귀(단위+Chromium) 추가, check·build 통과, DB 변경 없음. 확인 실패: 67a0034c 이의 답변 원문. 위험: 1차와 같음(동시 저장 경합, 뒤로 가기·새로고침 미확인, 운영 미배포)
