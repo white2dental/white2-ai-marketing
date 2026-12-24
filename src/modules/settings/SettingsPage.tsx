@@ -10,6 +10,7 @@ import { listSettingHistory, listSettingRefs, listSettings, restoreSetting, upda
 import { fetchServerStatus, type ServerStatus } from '../../services/systemService';
 import type { Json, SettingHistoryEntry, SystemSetting } from '../../types/settings';
 import { MODULES, STATUS_LABELS } from '../registry';
+import { TikTokPanel } from './TikTokPanel';
 import { SettingForm, type FormRefs } from './SettingForm';
 import { parseSettingInput } from './settingInput';
 import { diffPaths, hasTypedEditor, validateSettingValue } from './settingSchema';
@@ -61,6 +62,7 @@ export function SettingsPage() {
       {settings && settings.length === 0 && <EmptyState title="설정 항목 없음">마이그레이션의 기본값이 적용되지 않았습니다.</EmptyState>}
       {settings && settings.map((s) => <SettingCard key={s.key} setting={s} onSaved={onSaved} refs={refs} />)}
 
+      <TikTokPanel />
       <ServerStatusPanel />
       <ModuleStatusPanel />
     </div>
