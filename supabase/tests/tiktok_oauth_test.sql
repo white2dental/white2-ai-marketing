@@ -65,6 +65,9 @@ do $$ begin
   perform pg_temp.start('i6'); perform pg_temp.eat('i6');
   perform pg_temp.eq(pg_temp.ident('i6', 'o1'), 'ok', 'clean retry');
   perform pg_temp.start('i5');
+  perform pg_temp.eq(pg_temp.confirm('c1'), 'CANDIDATE_CHANGED', 'stale candidate');
+  perform pg_temp.eq(pg_temp.confirm('o1', 4, 4), 'FORBIDDEN', 'admin cannot confirm');
+  perform pg_temp.eq(pg_temp.confirm('o1', 1, 4), 'FORBIDDEN', 'other session cannot confirm');
   perform pg_temp.eq(pg_temp.confirm('o1'), 'ok', 'owner confirms');
   perform pg_temp.eq(pg_temp.eat('i5'), 'ALREADY_CONFIRMED', 'late identify callback stops before provider');
   perform pg_temp.eq(pg_temp.confirm('o1'), 'CANDIDATE_CHANGED', 'confirm once');
