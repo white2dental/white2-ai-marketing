@@ -4,6 +4,7 @@ import { requireSupabase } from '../lib/supabase';
 import { toDataError } from '../services/errors';
 import type { AdminProfile } from '../types/settings';
 import { AuthContext, type AuthState, type AuthStatus } from './AuthContext';
+import { signInFresh } from './signInFresh';
 
 async function loadProfile(): Promise<{ status: AuthStatus; profile: AdminProfile | null; error: string | null }> {
   const { data, error } = await requireSupabase().rpc('get_my_admin_profile');
@@ -63,7 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [applySession]);
 
   const signIn = useCallback(async (email: string, password: string): Promise<string | null> => {
-    const { error: err } = await requireSupabase().auth.signInWithPassword({ email, password });
+    const err = await signInFresh(requireSupabase().auth, email, password);
     if (err) {
       // 계정 존재 여부를 노출하지 않는 일반 메시지
       if (/invalid login credentials/i.test(err.message)) return '이메일 또는 비밀번호가 올바르지 않습니다.';

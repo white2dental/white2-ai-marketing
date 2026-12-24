@@ -8,7 +8,8 @@
  * - 코드·Google 토큰·로그인 토큰은 평문으로 저장·응답·로그에 남기지 않는다. 성공은 "채널 확인"일 뿐 "연동 완료"가 아니다.
  */
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
-import { bearer, json, serviceRpc, supabaseUrl, verifyAdmin } from '../worker/server.ts';
+import { bearer, json, supabaseUrl, verifyAdmin } from '../worker/server.ts';
+import type { StateStore } from './state-store.ts';
 
 export const OFFICIAL_CHANNEL_ID = 'UCb6Q3lR-8TW-d5q9PvKJ8Bw';
 export const START_PATH = '/api/youtube-oauth/start';
@@ -24,32 +25,13 @@ const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const CHANNELS_URL = 'https://www.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=50';
 const GOOGLE_TIMEOUT_MS = 8000;
-const STORE_TIMEOUT_MS = 5000;
+const AUTH_TIMEOUT_MS = 5000;
 const MAX_CODE_CHARS = 1024; // 암호화 쿠키 한도(4KB) 안
 const COOKIE_ATTRS = 'Path=/api/youtube-oauth; HttpOnly; Secure; SameSite=Lax';
 const CLEAR_COOKIE = `${COOKIE}=; ${COOKIE_ATTRS}; Max-Age=0`;
 const STATE_RE = /^[A-Za-z0-9_-]{43}$/;
 /** 코드를 받은 뒤의 쿠키에 묶는 값. state(43자)와 겹치지 않아 단계가 다른 쿠키를 서로 바꿔 쓸 수 없다 */
 const RECEIVED = 'code-received';
-
-/** state 1회 사용 보장. consume 은 발급된 해시에 대해 전체 서버에서 한 번만 true 여야 한다(원자적). 원문 state 는 넘기지 않는다. */
-export interface StateStore {
-  issue(stateHash: string): Promise<void>;
-  consume(stateHash: string): Promise<boolean>;
-}
-
-/** 배포 함수 두 곳이 함께 쓰는 저장소(DB 함수, service_role). 서버 키가 없으면 null → 거부 */
-export function stateStoreFromEnv(): StateStore | null {
-  const rpc = serviceRpc();
-  if (!rpc) return null;
-  const call = (fn: string, hash: string) => rpc.call<boolean>(fn, { p_hash: hash }, { timeoutMs: STORE_TIMEOUT_MS });
-  return {
-    issue: async (hash) => {
-      if ((await call('svc_youtube_oauth_state_issue', hash)) !== true) throw new Error('state not issued');
-    },
-    consume: async (hash) => (await call('svc_youtube_oauth_state_consume', hash)) === true,
-  };
-}
 
 export interface OAuthDeps {
   /** null 이면 미설정 → 거부 */
@@ -101,13 +83,14 @@ const setCookie = (value: string, maxAgeMs: number) => `${COOKIE}=${value}; ${CO
 /**
  * 로그인 토큰 → 지금 살아 있는 세션. Supabase Auth 의 /user 는 로그아웃으로 지워진 세션이면 만료 전 토큰도 거부한다(403 session_not_found).
  * session_id 는 토큰이 자동 갱신돼도 그대로이고, 다시 로그인하거나 계정을 바꾸면 달라진다.
+ * 서버는 브라우저 저장소를 볼 수 없다. 계정 전환 뒤 이전 토큰이 와도 거부되는 것은 앱이 전환 전에 이전 세션을 서버에서 폐기하기 때문이다(src/auth/signInFresh.ts).
  */
 async function liveSession(token: string, fetchFn: typeof fetch): Promise<{ userId: string; sessionId: string } | 'unreachable' | null> {
   const url = supabaseUrl();
   const anon = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
   if (!url || !anon) return 'unreachable';
   try {
-    const res = await fetchFn(`${url}/auth/v1/user`, { headers: { apikey: anon, authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(STORE_TIMEOUT_MS) });
+    const res = await fetchFn(`${url}/auth/v1/user`, { headers: { apikey: anon, authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(AUTH_TIMEOUT_MS) });
     if (res.status === 401 || res.status === 403) return null;
     if (!res.ok) return 'unreachable';
     const user = (await res.json()) as { id?: unknown } | null;

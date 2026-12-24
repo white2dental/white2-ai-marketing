@@ -1,12 +1,19 @@
-// YouTube OAuth: 배포되는 두 함수의 진입점을 그대로 호출. 가상 키·코드·토큰, 모의 Supabase·Google(실제 호출 없음)
+// YouTube OAuth: 배포되는 두 함수의 진입점을 그대로 호출. 저장소는 두 함수의 공통 주입 지점(state-store)에서만 바꾼다.
+// 가상 키·코드·토큰, 모의 Supabase·Google(실제 호출 없음)
 import { createHash } from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import callbackFn, { config as callbackConfig } from '../netlify/functions/youtube-oauth-callback';
 import startFn, { config as startConfig } from '../netlify/functions/youtube-oauth-start';
 import { CALLBACK_PATH, COOKIE, OFFICIAL_CHANNEL_ID, REDIRECT_URI, SCOPE, START_PATH, STATE_TTL_MS } from '../netlify/lib/youtube/oauth';
+import type { StateStore } from '../netlify/lib/youtube/state-store';
+import { signInFresh } from '../src/auth/signInFresh';
+
+const injected = vi.hoisted(() => ({ store: null as StateStore | null }));
+vi.mock('../netlify/lib/youtube/state-store', () => ({ stateStore: () => injected.store }));
 
 const ORIGIN = 'https://white2-ai-marketing.netlify.app', SUPA = 'https://fake.supabase.test';
-const CODE = 'fake-auth-code', GTOKEN = 'fake-google-access', SECRET = 'fake-client-secret', SERVICE = 'fake-service-key';
+const CODE = 'fake-auth-code', GTOKEN = 'fake-google-access', SECRET = 'fake-client-secret';
 const T0 = 1_800_000_000_000;
 const OK = 'CHANNEL_VERIFIED_NOT_CONNECTED';
 const j = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
@@ -22,15 +29,19 @@ function world() {
     now: T0, role: 'admin', active: true, calls: [] as { url: string; init: RequestInit }[],
     /** Supabase Auth 에 살아 있는 세션(로그아웃하면 삭제) */
     sessions: new Map([['s1', 'u1']]),
-    /** svc_youtube_oauth_state_* 와 같은 계약: 발급 → 만료 기록, 소모 → 삭제 */
+    /** 저장소 계약대로: 발급 → 만료 기록, 소모 → 삭제에 성공한 한 번만 true */
     states: new Map<string, number>(),
-    auth: null as Reply | null, profile: null as Reply | null, store: null as Reply | null,
+    auth: null as Reply | null, profile: null as Reply | null, logout: null as Reply | null,
     token: (() => j(200, { access_token: GTOKEN, token_type: 'Bearer', expires_in: 3599, scope: SCOPE })) as Reply,
     channels: (() => j(200, { items: [{ id: OFFICIAL_CHANNEL_ID }] })) as Reply,
   };
-  const fetchFn = async (url: string, init: RequestInit = {}) => {
+  injected.store = {
+    issue: async (h) => { w.states.set(h, w.now + STATE_TTL_MS); },
+    consume: async (h) => { const exp = w.states.get(h); return w.states.delete(h) && exp! > w.now; },
+  };
+  const fetchFn = async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = String(input), h = Object.fromEntries(new Headers(init.headers));
     w.calls.push({ url, init });
-    const h = init.headers as Record<string, string>;
     const claim = () => JSON.parse(Buffer.from(h.authorization.split('.')[1], 'base64url').toString()) as { sub: string; session_id?: string };
     if (url === `${SUPA}/auth/v1/user`) {
       if (w.auth) return w.auth();
@@ -38,13 +49,16 @@ function world() {
       return c.session_id && w.sessions.get(c.session_id) !== c.sub ? j(403, { error_code: 'session_not_found' }) : j(200, { id: c.sub });
     }
     if (url === `${SUPA}/rest/v1/rpc/get_my_admin_profile`) return w.profile ? w.profile() : j(200, { user_id: claim().sub, role: w.role, is_active: w.active });
-    if (url.startsWith(`${SUPA}/rest/v1/rpc/svc_youtube_oauth_state_`)) {
-      expect(h.apikey).toBe(SERVICE);
-      if (w.store) return w.store();
-      const { p_hash } = JSON.parse(String(init.body)) as { p_hash: string };
-      if (url.endsWith('_issue')) { w.states.set(p_hash, w.now + STATE_TTL_MS); return j(200, true); }
-      const exp = w.states.get(p_hash);
-      return j(200, w.states.delete(p_hash) && exp! > w.now);
+    // 브라우저(supabase-js)의 로그아웃·비밀번호 로그인. 로그아웃은 그 사용자의 세션을 모두 지운다(global)
+    if (url === `${SUPA}/auth/v1/logout?scope=global`) {
+      if (w.logout) return w.logout();
+      const { sub } = claim();
+      for (const [sid, uid] of w.sessions) if (uid === sub) w.sessions.delete(sid);
+      return new Response(null, { status: 204 });
+    }
+    if (url === `${SUPA}/auth/v1/token?grant_type=password`) {
+      w.sessions.set('s2', 'u2');
+      return j(200, { access_token: jwt('u2', 's2'), refresh_token: 'r2', token_type: 'bearer', expires_in: 3600, user: { id: 'u2' } });
     }
     if (url === 'https://oauth2.googleapis.com/token') return w.token();
     if (url.startsWith('https://www.googleapis.com/youtube/v3/channels?')) return w.channels();
@@ -73,7 +87,7 @@ async function begin() {
 async function noLeak(res: Response) {
   const text = await res.clone().text();
   const all = JSON.stringify([...res.headers]) + text + Buffer.from(cookieOf(res).slice(COOKIE.length + 1), 'base64url').toString('latin1');
-  for (const s of [CODE, GTOKEN, SECRET, SERVICE, LOGIN]) expect(all).not.toContain(s);
+  for (const s of [CODE, GTOKEN, SECRET, LOGIN]) expect(all).not.toContain(s);
   expect(res.headers.get('cache-control')).toBe('no-store');
 }
 /** 콜백 GET: 항상 303, 결과 코드만. 계속할 때만 새 쿠키, 그 밖에는 삭제 */
@@ -105,7 +119,6 @@ async function consented() {
 beforeEach(() => {
   vi.stubEnv('SUPABASE_URL', SUPA);
   vi.stubEnv('SUPABASE_ANON_KEY', 'anon-fake');
-  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', SERVICE);
   vi.stubEnv('YOUTUBE_OAUTH_CLIENT_ID', 'fake.apps.googleusercontent.com');
   vi.stubEnv('YOUTUBE_OAUTH_CLIENT_SECRET', SECRET);
 });
@@ -202,6 +215,43 @@ it.each<[string, (w: World) => void, string | null]>([
   expect(w.googleCalls()).toHaveLength(0);
 });
 
+/** 시작 계정(u1)으로 로그인해 둔 브라우저. 앱과 같은 supabase-js 를 쓴다 */
+function browser(w: World) {
+  const key = 'sb-test', data = new Map([[key, JSON.stringify({
+    access_token: LOGIN, refresh_token: 'r1', token_type: 'bearer', expires_in: 3600, expires_at: w.now / 1000 + 3600, user: { id: 'u1' },
+  })]]);
+  const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); }, removeItem: (k: string) => { data.delete(k); } };
+  const { auth } = createClient(SUPA, 'anon-fake', { auth: { storage, storageKey: key, persistSession: true, autoRefreshToken: false, detectSessionInUrl: false } });
+  return { auth, current: async () => (await auth.getSession()).data.session?.access_token };
+}
+
+it('계정 전환 뒤 이전 토큰: 앱 로그인이 이전 세션을 폐기하므로 관리자 권한이 남아 있어도 Google 호출 0회', async () => {
+  const w = world(), s = await consented(), b = browser(w);
+  expect(await b.current()).toBe(LOGIN);
+  expect(await signInFresh(b.auth, 'second@example.test', 'fake-password')).toBeNull();
+  expect(await b.current()).toBe(jwt('u2', 's2'));
+  expect([...w.sessions]).toEqual([['s2', 'u2']]);
+  expect(await complete(s.received, LOGIN)).toBe('ADMIN_SESSION_INVALID');
+  expect(await complete(s.received, LOGIN)).toBe('STATE_ALREADY_USED');
+  expect(w.googleCalls()).toHaveLength(0);
+});
+
+it('이전 세션 폐기에 실패하면 계정을 바꾸지 않고, 다시 시도하면 폐기 후 전환', async () => {
+  const w = world(), b = browser(w);
+  w.logout = () => j(500, {});
+  expect(await signInFresh(b.auth, 'second@example.test', 'fake-password')).not.toBeNull();
+  expect(await b.current()).toBe(LOGIN);
+  expect(w.calls.some((c) => c.url.includes('grant_type=password'))).toBe(false);
+  w.logout = null;
+  expect(await signInFresh(b.auth, 'second@example.test', 'fake-password')).toBeNull();
+  expect([...w.sessions.keys()]).toEqual(['s2']);
+});
+
+it('실제 주입 지점은 운영 저장소 연결 전까지 null(미연동 → 두 함수 모두 거부)', async () => {
+  const real = await vi.importActual<typeof import('../netlify/lib/youtube/state-store')>('../netlify/lib/youtube/state-store');
+  expect(real.stateStore()).toBeNull();
+});
+
 it('같은 세션의 갱신된 로그인 토큰은 통과', async () => {
   world();
   const s = await consented();
@@ -211,9 +261,9 @@ it('같은 세션의 갱신된 로그인 토큰은 통과', async () => {
 it.each<[string, (w: World) => void, string]>([
   ['세션 확인 불가', (w) => { w.auth = () => j(500, {}); }, 'ADMIN_CHECK_UNREACHABLE'],
   ['프로필 확인 불가', (w) => { w.profile = () => j(500, {}); }, 'ADMIN_CHECK_UNREACHABLE'],
-  ['저장소 오류', (w) => { w.store = () => j(500, {}); }, 'STATE_STORE_UNREACHABLE'],
-  ['저장소가 true 가 아닌 값', (w) => { w.store = () => j(200, 'true'); }, 'STATE_ALREADY_USED'],
-  ['서버 키 없음', () => { vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', ''); }, 'STATE_STORE_NOT_CONFIGURED'],
+  ['저장소 오류', () => { injected.store!.consume = async () => { throw new Error('x'); }; }, 'STATE_STORE_UNREACHABLE'],
+  ['저장소가 true 가 아닌 값', () => { injected.store!.consume = async () => 'true' as never; }, 'STATE_ALREADY_USED'],
+  ['저장소 없음', () => { injected.store = null; }, 'STATE_STORE_NOT_CONFIGURED'],
   ['클라이언트 미설정', () => { vi.stubEnv('YOUTUBE_OAUTH_CLIENT_SECRET', ''); }, 'NOT_CONFIGURED'],
 ])('마무리 거부: %s → Google 호출 없음', async (_n, change, expected) => {
   const w = world(), s = await consented();
@@ -225,7 +275,7 @@ it.each<[string, (w: World) => void, string]>([
 it('콜백 GET 도 미설정이면 거부', async () => {
   world();
   const s = await begin(), q = () => cbReq({ state: s.state, code: CODE }, s.cookie);
-  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
+  injected.store = null;
   expect((await receive(q())).result).toBe('STATE_STORE_NOT_CONFIGURED');
   vi.stubEnv('YOUTUBE_OAUTH_CLIENT_SECRET', '');
   expect((await receive(q())).result).toBe('NOT_CONFIGURED');
@@ -275,8 +325,8 @@ it.each<[string, (w: World) => Request, number, string]>([
   ['Supabase 오류', (w) => { w.profile = () => j(500, {}); return startReq(); }, 502, 'upstream_unreachable'],
   ['ID 미설정', () => { vi.stubEnv('YOUTUBE_OAUTH_CLIENT_ID', ''); return startReq(); }, 503, 'NOT_CONFIGURED'],
   ['비밀 미설정', () => { vi.stubEnv('YOUTUBE_OAUTH_CLIENT_SECRET', ' '); return startReq(); }, 503, 'NOT_CONFIGURED'],
-  ['저장소 없음', () => { vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', ''); return startReq(); }, 503, 'STATE_STORE_NOT_CONFIGURED'],
-  ['저장소 마이그레이션 미적용', (w) => { w.store = () => j(404, { code: 'PGRST202' }); return startReq(); }, 503, 'STATE_STORE_UNREACHABLE'],
+  ['저장소 없음', () => { injected.store = null; return startReq(); }, 503, 'STATE_STORE_NOT_CONFIGURED'],
+  ['저장소 오류', () => { injected.store!.issue = async () => { throw new Error('x'); }; return startReq(); }, 503, 'STATE_STORE_UNREACHABLE'],
   ['로그아웃된 세션', (w) => { w.sessions.clear(); return startReq(); }, 403, 'forbidden'],
   ['다른 호스트', () => startReq({ origin: 'https://deploy-preview-1--x.netlify.app' }), 409, 'WRONG_HOST'],
 ])('시작 거부: %s', async (_n, make, status, error) => {
