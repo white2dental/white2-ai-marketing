@@ -1,7 +1,8 @@
 # YouTube 공식 채널 OAuth (읽기 전용) — 연결 코어
 
 **상태: 미연동.** 서버 코어와 모의 시험만 있습니다. 실제 Google 호출·동의·채널 확인은 한 번도 하지 않았습니다.
-state 1회 사용 저장소가 아직 없어 배포해도 시작·콜백이 모두 거부됩니다(`STATE_STORE_NOT_CONFIGURED`).
+state 저장소 마이그레이션(`20261224000100_youtube_oauth_state.sql`)을 운영 DB에 적용하기 전에는 배포해도 시작이 거부됩니다(`STATE_STORE_UNREACHABLE`).
+시작 버튼과 마무리(POST)를 부르는 화면도 아직 없습니다.
 
 - 대상: 공식 `@white_e` 채널 `UCb6Q3lR-8TW-d5q9PvKJ8Bw` 1개(코드 상수)
 - 권한: `https://www.googleapis.com/auth/youtube.readonly` 만. 더 넓은 권한이 돌아와도 거부
@@ -23,37 +24,42 @@ Google 콘솔의 "웹 애플리케이션" 클라이언트에 이 값 1개만 글
 | `YOUTUBE_OAUTH_CLIENT_ID` | 새 웹 클라이언트 ID(`….apps.googleusercontent.com`) | 형식이 다르면 미설정으로 처리 |
 | `YOUTUBE_OAUTH_CLIENT_SECRET` | 같은 클라이언트의 보안 비밀 | 쿠키 암호화 키도 여기서 파생. 교체하면 진행 중이던 연결만 무효 |
 
-`VITE_` 접두사 금지. 기존 `SUPABASE_URL`·`SUPABASE_ANON_KEY` 는 관리자 확인에 그대로 씁니다. 기존 API 키·다른 채널 설정은 쓰지 않습니다.
+`VITE_` 접두사 금지. 기존 `SUPABASE_URL`·`SUPABASE_ANON_KEY`(로그인 확인)와 `SUPABASE_SERVICE_ROLE_KEY`(state 저장소)는 그대로 씁니다. 기존 API 키·다른 채널 설정은 쓰지 않습니다.
 
 ## 3. 계약
 
 **시작** `POST /api/youtube-oauth/start` — `Authorization: Bearer <관리자 로그인 토큰>`, admin 이상
 - 성공 200 `{ ok: true, authorize_url }` + 쿠키. 화면은 `authorize_url` 로 이동만 합니다.
-- 실패 `{ ok: false, error }`: 401 `unauthorized` · 403 `forbidden` · 502 `upstream_unreachable` · 503 `NOT_CONFIGURED`/`STATE_STORE_NOT_CONFIGURED` · 409 `WRONG_HOST`(운영 주소가 아님)/`SESSION_TOO_LARGE`
+- 실패 `{ ok: false, error }`: 401 `unauthorized` · 403 `forbidden` · 502 `upstream_unreachable` · 503 `NOT_CONFIGURED`/`STATE_STORE_NOT_CONFIGURED`/`STATE_STORE_UNREACHABLE` · 409 `WRONG_HOST`(운영 주소가 아님)
 
-**콜백** `GET /api/youtube-oauth/callback` — Google 이 돌려보내는 주소. 항상 쿠키를 지우고 `/?youtube_oauth=<결과 코드>` 로 303 이동(주소창에 코드가 남지 않음)
+**콜백 GET** `/api/youtube-oauth/callback` — Google 이 돌려보내는 주소. `/?youtube_oauth=<결과 코드>` 로 303 이동(주소창에 코드가 남지 않음).
+정상이면 `CONFIRM_REQUIRED` 이고 코드는 암호화 쿠키로 옮깁니다. 이 단계에서는 Google 을 호출하지 않습니다.
+
+**콜백 POST** 같은 주소 — `Authorization: Bearer <지금 로그인 토큰>`. 화면이 `CONFIRM_REQUIRED` 를 받으면 바로 1회 호출합니다.
+현재 세션이 시작 세션과 같을 때만 코드를 교환합니다. 응답 `{ ok, result }`(성공 200, 거부 409), 항상 쿠키 삭제.
 
 | 결과 코드 | 뜻 |
 |---|---|
+| `CONFIRM_REQUIRED` | (GET) 동의 완료, 아직 확인 전. POST 로 마무리해야 함 |
 | `CHANNEL_VERIFIED_NOT_CONNECTED` | 공식 채널 계정임을 확인. **토큰은 버렸으므로 연동된 것이 아님** |
 | `NOT_CONFIGURED` / `STATE_STORE_NOT_CONFIGURED` / `STATE_STORE_UNREACHABLE` | 설정·저장소 없음 또는 오류 |
 | `STATE_INVALID` / `STATE_EXPIRED` / `STATE_ALREADY_USED` | 위조·다른 브라우저 / 10분 초과 / 재사용 |
-| `ADMIN_SESSION_INVALID` / `ADMIN_CHECK_UNREACHABLE` | 시작한 관리자의 세션·권한이 유효하지 않음 / 확인 불가 |
+| `ADMIN_SESSION_INVALID` / `ADMIN_CHECK_UNREACHABLE` | 로그아웃·계정 전환·재로그인·권한 변경 / 확인 불가 |
 | `CONSENT_DENIED` / `CODE_INVALID` / `TOKEN_EXCHANGE_FAILED` / `SCOPE_MISMATCH` | 동의 거부·교환 실패·권한 불일치 |
-| `CHANNEL_LOOKUP_FAILED` / `CHANNEL_NOT_APPROVED` | 조회 실패 / 공식 채널이 아님(0개·2개 이상 포함) |
+| `CHANNEL_LOOKUP_FAILED` / `CHANNEL_NOT_APPROVED` | 조회 실패 / 공식 채널이 아님(0개·2개 이상·다음 페이지 있음 포함) |
 
-이 주소의 결과 코드는 누구나 써넣을 수 있으므로 화면은 안내 문구로만 쓰고 연결 상태의 근거로 쓰면 안 됩니다.
+주소(`?youtube_oauth=`)의 결과 코드는 누구나 써넣을 수 있으므로 화면은 안내 문구로만 쓰고 연결 상태의 근거로 쓰면 안 됩니다.
 
 ## 4. 보호 방식
 
-- **1회·10분**: 콜백은 검증 직후 state 의 SHA-256 을 저장소에 원자적으로 등록하고, 처음일 때만 계속합니다. 거부·실패도 소모합니다.
-- **관리자 세션 결합**: 시작한 관리자의 로그인 토큰·사용자 ID·PKCE 값을 AES-256-GCM 으로 암호화해 HttpOnly·Secure·SameSite=Lax 쿠키에 넣고 state 와 묶습니다. 콜백에서 같은 사용자·활성·admin 이상인지 다시 확인합니다.
-- **비노출**: 코드·Google 토큰은 함수 메모리에서만 쓰고 저장·응답·로그에 남기지 않습니다. `access_type=online` 으로 갱신 토큰을 요청하지 않습니다.
+- **1회·10분**: 시작할 때 state 의 SHA-256 을 DB에 등록하고, 삭제에 성공한 한 요청만 계속합니다(`svc_youtube_oauth_state_issue`/`_consume`, service_role 전용). 거부·실패도 소모합니다.
+- **현재 세션 결합**: 시작한 사용자 ID·로그인 세션 번호(`session_id`)·PKCE 값을 AES-256-GCM 으로 암호화해 HttpOnly·Secure·SameSite=Lax 쿠키에 둡니다(로그인 토큰은 넣지 않음). Google 이 보내는 GET 에는 지금 누가 로그인했는지가 없으므로, 교환은 POST 에서만 합니다. Supabase Auth `/auth/v1/user` 로 세션이 살아 있는지 확인하고 세션 번호·사용자·admin 권한을 대조합니다. 토큰 자동 갱신은 세션 번호가 같아 통과합니다.
+- **비노출**: Google 토큰은 함수 메모리에서만 씁니다. 코드는 GET→POST 사이에만 암호화 쿠키(남은 유효시간까지)로 옮기고, 둘 다 DB·응답 본문·로그에 남기지 않습니다. `access_type=online` 으로 갱신 토큰을 요청하지 않습니다.
 
 ## 5. 남은 일 (별도 작업)
 
-1. state 저장소: `StateStore.claimOnce(해시, 만료)` 를 구현하는 DB 테이블·함수(기본 키 충돌로 1회 보장). 운영 DB 적용은 관리자 승인 필요
-2. 화면의 연결 버튼과 결과 안내
+1. 운영 DB에 `20261224000100_youtube_oauth_state.sql` 적용(관리자 승인 필요)
+2. 화면: 연결 버튼(시작 POST), `CONFIRM_REQUIRED` 일 때 콜백 POST 1회 호출, 결과 안내
 3. 토큰 암호화 저장·갱신·해제, 그 뒤 채널 통계 읽기. 업로드 권한은 별도 검토
 4. 실제 동의 1회로 운영 확인(PKCE 포함)
 
