@@ -29,6 +29,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-24 · Claude · 자동 시험 대상 확대(#76) · review — 관리자가 허용함: devloop-ci 의 `verify` 를 `claude/*` 브랜치 PR 전체에서 실행(직접 세션 포함). 시험 내용·권한·병합 조건은 그대로. 실수로 빠졌던 TikTok 확정 권한 시험도 복원
 ### 2026-12-24 · Claude · TikTok 계정 확인 GPT 3차 검수 반영(#76) · review — 새 계정 확인이 시작되면 이전 미확정 후보를 지우고, 결과를 모르는 다른 확인이 있으면 후보를 남기지 않음. 회귀: 후보 A → 재확인 철회 미확인 → 2분 경과 → 확정 거부, 동시 확인. 관리자 승인(12-24): GPT 검수 통과 시 #76 병합과 운영 DB 적용. 실제 TikTok 호출 0회(미연동)
 ### 2026-12-24 · Claude · TikTok 계정 확인 GPT 재검수 반영(#76) · review — 철회가 확인되지 않으면 후보를 남기지 않음(`revoke_unconfirmed`), 요청하지 않은 권한이 붙은 토큰 거부(`scope_excess`). 앞 항목의 devloop-ci 조건 확대는 관리자 권한 범위(DEV_AUTOMATION 3-2)라 되돌림 — main 과 같음. 실제 TikTok 호출 0회(미연동), 운영 DB 미적용
 ### 2026-12-24 · Claude · TikTok 계정 확인 GPT 검수 반영(#76) · review — GPT 지적: 늦은 계정 확인의 철회가 새 연결을 끊을 수 있음. 철회를 끝낸 뒤에만 후보 저장, 처리 중인 확인이 있으면 확정 거부(최대 2분), 확정 뒤 돌아온 콜백은 공급사 호출 전 거부, 시작·콜백·확정을 한 줄로 직렬화. 두 브라우저 회귀 추가. devloop-ci 의 `verify` 를 `claude/*` 브랜치 PR 전체로 넓혀 직접 세션 PR 도 같은 시험을 받게 함. check·build·로컬 DB 통과, 실제 TikTok 호출 0회(미연동), 운영 DB 미적용
