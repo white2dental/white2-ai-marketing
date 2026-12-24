@@ -40,7 +40,7 @@ export function TikTokPanel() {
   return (
     <Panel
       title="TikTok 연결 (Sandbox)"
-      subtitle="지정한 시험 계정의 로그인·이름 확인만 합니다. 영상 업로드·게시는 미연동입니다."
+      subtitle="승인된 시험 계정의 로그인·계정 확인만 합니다. 영상 업로드·게시는 미연동입니다."
       actions={
         <>
           <button className="btn btn-sm" disabled={busy} onClick={() => void check()}>{busy ? '확인 중…' : '상태 확인'}</button>
@@ -55,14 +55,20 @@ export function TikTokPanel() {
       {!status && !error && <p className="muted small">상태 확인을 누르면 서버에 저장된 연결 상태를 조회합니다.</p>}
       {status && !c && (
         <p>
-          <NotConnectedBadge /> {status.configured ? '서버 설정 완료, 계정 인증 전입니다.' : '서버 설정(TikTok 앱 자격증명·대상 계정·암호화 키)이 없습니다.'}
+          <NotConnectedBadge /> {status.configured ? '서버 설정 완료, 계정 인증 전입니다.' : '서버 설정(TikTok 앱 자격증명·승인 계정 open_id·암호화 키)이 없습니다.'}
         </p>
       )}
       {c && (
         <p>
-          {!status.configured ? <NotConnectedBadge text="서버 설정 없음" />
+          {!c.approved ? <Badge tone="warning">현재 승인된 계정이 아님 — 다시 인증 필요</Badge>
             : expired ? <Badge tone="warning">접근 토큰 만료 — 다시 인증 필요</Badge> : <Badge tone="good">계정 확인됨</Badge>}{' '}
           {c.display_name} · 인증 {fmtDateTime(c.connected_at)} · 접근 토큰 만료 {fmtDateTime(c.access_expires_at)} (자동 갱신 미구현)
+        </p>
+      )}
+      {status?.rejected && (
+        <p className="small">
+          최근 거부된 계정(저장 안 함): {status.rejected.display_name} · open_id <code>{status.rejected.open_id}</code> · {fmtDateTime(status.rejected.at)}.
+          이름은 고유하지 않으므로 본인이 직접 인증한 계정일 때만 이 값을 승인 계정으로 등록하십시오.
         </p>
       )}
       {status && <p className="muted small">TikTok 에 등록할 Redirect URI: <code>{status.redirect_uri}</code></p>}

@@ -4,13 +4,16 @@ export interface TikTokStatus {
   configured: boolean;
   redirect_uri: string;
   connection: {
+    /** 저장된 계정이 현재 서버 설정의 승인된 open_id 와 같은가 */
+    approved: boolean;
     display_name: string;
-    target_name: string;
     scopes: string[];
     connected_at: string;
     access_expires_at: string;
     refresh_expires_at: string;
   } | null;
+  /** 마지막 연결 뒤에 거부된 최근 계정(저장·승인되지 않음) */
+  rejected: { open_id: string; display_name: string; at: string } | null;
 }
 
 const ERRORS: Record<string, string> = {

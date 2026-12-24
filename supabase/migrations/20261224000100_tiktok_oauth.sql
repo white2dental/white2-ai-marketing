@@ -16,7 +16,6 @@ create index tiktok_oauth_states_user_idx on private.tiktok_oauth_states (user_i
 create table private.tiktok_connections (
   environment        text primary key check (environment = 'sandbox'),
   open_id            text not null check (length(open_id) between 1 and 200),
-  target_name        text not null check (length(target_name) between 1 and 200),  -- 연결 당시 서버 설정의 대상 계정 이름
   display_name       text not null check (length(display_name) between 1 and 200),
   scopes             text[] not null,
   access_token_enc   text not null check (access_token_enc ~ '^v1(\.[A-Za-z0-9_-]+){3}$'),
@@ -64,57 +63,91 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
--- 소비된 state 1건당 저장 1회. 이미 연결된 계정과 open_id 가 다르면, 관리자가 서버 설정의 대상 이름을 바꾼 경우에만 교체한다.
-create function public.svc_tiktok_connection_save(
-  p_state_hash text, p_open_id text, p_target_name text, p_display_name text, p_scopes text[],
-  p_access_enc text, p_refresh_enc text, p_access_expires_in integer, p_refresh_expires_in integer) returns jsonb
+-- 소비된 state 를 끝낸다(1건당 1회). 시작한 관리자가 여전히 유효할 때만 그 사용자 ID 를 돌려준다.
+create function private.tiktok_state_finish(p_state_hash text, out user_id uuid, out error text)
 language plpgsql security definer set search_path = '' as $$
 declare s private.tiktok_oauth_states;
 begin
-  delete from private.tiktok_oauth_states
-  where state_hash = p_state_hash and consumed_at > now() - interval '5 minutes' returning * into s;
-  if not found then return jsonb_build_object('ok', false, 'error', 'STATE_INVALID'); end if;
-  if not private.tiktok_actor_ok(s.user_id, s.session_id) then return jsonb_build_object('ok', false, 'error', 'SESSION_ENDED'); end if;
+  delete from private.tiktok_oauth_states t
+  where t.state_hash = p_state_hash and t.consumed_at > now() - interval '5 minutes' returning * into s;
+  if not found then error := 'STATE_INVALID';
+  elsif not private.tiktok_actor_ok(s.user_id, s.session_id) then error := 'SESSION_ENDED';
+  else user_id := s.user_id; end if;
+end $$;
+
+-- 최초 저장부터 승인된 open_id(서버 설정)와 같은 계정만 저장한다. 표시 이름은 표시용이며 판정에 쓰지 않는다.
+create function public.svc_tiktok_connection_save(
+  p_state_hash text, p_approved_open_id text, p_open_id text, p_display_name text, p_scopes text[],
+  p_access_enc text, p_refresh_enc text, p_access_expires_in integer, p_refresh_expires_in integer) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare f record;
+begin
+  select * into f from private.tiktok_state_finish(p_state_hash);
+  if f.error is not null then return jsonb_build_object('ok', false, 'error', f.error); end if;
+  if p_open_id is null or p_open_id is distinct from p_approved_open_id then
+    return jsonb_build_object('ok', false, 'error', 'ACCOUNT_MISMATCH');
+  end if;
   if p_access_expires_in is null or p_access_expires_in <= 0 or p_refresh_expires_in is null or p_refresh_expires_in <= 0
-     or p_display_name is distinct from p_target_name or not coalesce('user.info.basic' = any (p_scopes), false) then
+     or not coalesce('user.info.basic' = any (p_scopes), false) then
     return jsonb_build_object('ok', false, 'error', 'INVALID_INPUT');
   end if;
 
-  insert into private.tiktok_connections as c (environment, open_id, target_name, display_name, scopes, access_token_enc, refresh_token_enc,
+  insert into private.tiktok_connections (environment, open_id, display_name, scopes, access_token_enc, refresh_token_enc,
     access_expires_at, refresh_expires_at, connected_by)
-  values ('sandbox', p_open_id, p_target_name, p_display_name, p_scopes, p_access_enc, p_refresh_enc,
-    now() + make_interval(secs => p_access_expires_in), now() + make_interval(secs => p_refresh_expires_in), s.user_id)
+  values ('sandbox', p_open_id, p_display_name, p_scopes, p_access_enc, p_refresh_enc,
+    now() + make_interval(secs => p_access_expires_in), now() + make_interval(secs => p_refresh_expires_in), f.user_id)
   on conflict (environment) do update set
-    open_id = excluded.open_id, target_name = excluded.target_name, display_name = excluded.display_name, scopes = excluded.scopes,
+    open_id = excluded.open_id, display_name = excluded.display_name, scopes = excluded.scopes,
     access_token_enc = excluded.access_token_enc, refresh_token_enc = excluded.refresh_token_enc,
     access_expires_at = excluded.access_expires_at, refresh_expires_at = excluded.refresh_expires_at,
-    connected_by = excluded.connected_by, connected_at = now()
-  where c.open_id = excluded.open_id or c.target_name <> excluded.target_name;
-  if not found then return jsonb_build_object('ok', false, 'error', 'ACCOUNT_MISMATCH'); end if;
+    connected_by = excluded.connected_by, connected_at = now();
 
   insert into public.audit_logs (actor_type, actor_user_id, action, entity_table, entity_id, details)
-  values ('user', s.user_id, 'tiktok.connect', 'tiktok_connections', 'sandbox',
+  values ('user', f.user_id, 'tiktok.connect', 'tiktok_connections', 'sandbox',
     jsonb_build_object('display_name', p_display_name, 'scopes', to_jsonb(p_scopes)));
   return jsonb_build_object('ok', true);
 end $$;
 
--- 화면용 상태: 토큰(암호문 포함)·open_id 는 반환하지 않는다
-create function public.svc_tiktok_connection_status() returns jsonb
+-- 승인되지 않은 계정: 토큰 없이 식별자만 감사 기록에 남긴다(관리자가 승인할 open_id 를 확인하는 유일한 경로).
+-- in_use = 저장된 연결이 쓰는 계정. 이때 권한을 철회하면 기존 연결이 끊기므로 서버 함수가 철회하지 않는다.
+create function public.svc_tiktok_account_reject(p_state_hash text, p_open_id text, p_display_name text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare f record;
+begin
+  select * into f from private.tiktok_state_finish(p_state_hash);
+  if f.error is not null then return jsonb_build_object('ok', false, 'error', f.error); end if;
+  insert into public.audit_logs (actor_type, actor_user_id, action, entity_table, entity_id, details)
+  values ('user', f.user_id, 'tiktok.reject', 'tiktok_connections', 'sandbox',
+    jsonb_build_object('open_id', left(p_open_id, 200), 'display_name', left(p_display_name, 200)));
+  return jsonb_build_object('ok', true, 'in_use', exists (select 1 from private.tiktok_connections c where c.open_id = p_open_id));
+end $$;
+
+-- 화면용 상태: 토큰(암호문 포함)과 연결 계정의 open_id 는 반환하지 않는다. rejected 는 마지막 연결 뒤에 거부된 최근 계정.
+create function public.svc_tiktok_connection_status(p_approved_open_id text) returns jsonb
 language sql stable security definer set search_path = '' as $$
-  select jsonb_build_object('connection', (
-    select jsonb_build_object('display_name', c.display_name, 'target_name', c.target_name, 'scopes', to_jsonb(c.scopes),
-      'connected_at', c.connected_at, 'access_expires_at', c.access_expires_at, 'refresh_expires_at', c.refresh_expires_at)
-    from private.tiktok_connections c where c.environment = 'sandbox'));
+  select jsonb_build_object(
+    'connection', (
+      select jsonb_build_object('approved', c.open_id = p_approved_open_id, 'display_name', c.display_name, 'scopes', to_jsonb(c.scopes),
+        'connected_at', c.connected_at, 'access_expires_at', c.access_expires_at, 'refresh_expires_at', c.refresh_expires_at)
+      from private.tiktok_connections c where c.environment = 'sandbox'),
+    'rejected', (
+      select a.details || jsonb_build_object('at', a.occurred_at)
+      from public.audit_logs a
+      where a.action = 'tiktok.reject'
+        and a.occurred_at > coalesce((select c.connected_at from private.tiktok_connections c where c.environment = 'sandbox'), '-infinity')
+      order by a.id desc limit 1));
 $$;
 
 alter table private.tiktok_oauth_states enable row level security;
 alter table private.tiktok_connections enable row level security;
 revoke all on table private.tiktok_oauth_states, private.tiktok_connections from public, anon, authenticated, service_role;
-revoke all on function private.tiktok_actor_ok(uuid, uuid),
+revoke all on function private.tiktok_actor_ok(uuid, uuid), private.tiktok_state_finish(text),
   public.svc_tiktok_oauth_begin(text, text, uuid, uuid), public.svc_tiktok_oauth_consume(text, text),
-  public.svc_tiktok_connection_save(text, text, text, text, text[], text, text, integer, integer), public.svc_tiktok_connection_status()
+  public.svc_tiktok_connection_save(text, text, text, text, text[], text, text, integer, integer), public.svc_tiktok_connection_status(text),
+  public.svc_tiktok_account_reject(text, text, text)
   from public, anon, authenticated, service_role;
 grant execute on function
   public.svc_tiktok_oauth_begin(text, text, uuid, uuid), public.svc_tiktok_oauth_consume(text, text),
-  public.svc_tiktok_connection_save(text, text, text, text, text[], text, text, integer, integer), public.svc_tiktok_connection_status()
+  public.svc_tiktok_connection_save(text, text, text, text, text[], text, text, integer, integer), public.svc_tiktok_connection_status(text),
+  public.svc_tiktok_account_reject(text, text, text)
   to service_role;

@@ -9,14 +9,17 @@ create function pg_temp.start(p text, u int default 1, s int default 1) returns 
   select public.svc_tiktok_oauth_begin(pg_temp.h(p), pg_temp.h('b' || p), ('00000000-0000-0000-0000-00000000000' || u)::uuid, ('10000000-0000-0000-0000-00000000000' || s)::uuid) $$;
 create function pg_temp.eat(p text, b text default null) returns text language sql as $$
   select coalesce(r ->> 'error', 'ok') from public.svc_tiktok_oauth_consume(pg_temp.h(p), pg_temp.h(coalesce(b, 'b' || p))) r $$;
-create function pg_temp.save(p text, oid text, target text default '시험계정', disp text default null, enc text default 'v1.aa.bb.cc') returns text language sql as $$
-  select coalesce(r ->> 'error', 'ok') from public.svc_tiktok_connection_save(pg_temp.h(p), oid, target, coalesce(disp, target), array['user.info.basic'], enc, 'v1.dd.ee.ff', 86400, 31536000) r $$;
+create function pg_temp.save(p text, oid text, approved text default 'o1', disp text default '시험계정', enc text default 'v1.aa.bb.cc') returns text language sql as $$
+  select coalesce(r ->> 'error', 'ok') from public.svc_tiktok_connection_save(pg_temp.h(p), approved, oid, disp, array['user.info.basic'], enc, 'v1.dd.ee.ff', 86400, 31536000) r $$;
+create function pg_temp.reject(p text, oid text) returns text language sql as $$
+  select coalesce(r ->> 'error', r ->> 'in_use') from public.svc_tiktok_account_reject(pg_temp.h(p), oid, '시험계정') r $$;
 create function pg_temp.eq(got text, want text, what text) returns void language plpgsql as $$
 begin if got is distinct from want then raise exception 'FAIL %: got % want %', what, got, want; end if; end $$;
 
 do $$ declare f text; t text; r text; begin
   foreach f in array array['public.svc_tiktok_oauth_begin(text,text,uuid,uuid)', 'public.svc_tiktok_oauth_consume(text,text)',
-    'public.svc_tiktok_connection_save(text,text,text,text,text[],text,text,integer,integer)', 'public.svc_tiktok_connection_status()'] loop
+    'public.svc_tiktok_connection_save(text,text,text,text,text[],text,text,integer,integer)', 'public.svc_tiktok_connection_status(text)',
+    'public.svc_tiktok_account_reject(text,text,text)'] loop
     if has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute')
       or not has_function_privilege('service_role', f, 'execute') then raise exception 'FAIL privilege %', f; end if;
   end loop;
@@ -38,23 +41,50 @@ do $$ begin
   perform pg_temp.eq(pg_temp.save('a', 'o1'), 'STATE_INVALID', 'save before consume');
   perform pg_temp.eq(pg_temp.eat('a'), 'ok', 'consume');
   perform pg_temp.eq(pg_temp.eat('a'), 'STATE_INVALID', 'replay');
+  -- 최초 저장: 표시 이름이 같아도 승인된 open_id 가 아니면 저장되지 않는다
+  perform pg_temp.eq(pg_temp.save('a', 'o2'), 'ACCOUNT_MISMATCH', 'first save, same name, other open_id');
+  perform pg_temp.start('a0'); perform pg_temp.eat('a0');
+  perform pg_temp.eq(pg_temp.save('a0', 'o1', null), 'ACCOUNT_MISMATCH', 'no approved id');
+  if exists (select 1 from private.tiktok_connections) then raise exception 'FAIL stored unapproved'; end if;
+  perform pg_temp.start('a'); perform pg_temp.eat('a');
   perform pg_temp.eq(pg_temp.save('a', 'o1'), 'ok', 'save');
   perform pg_temp.eq(pg_temp.save('a', 'o1'), 'STATE_INVALID', 'save twice');
   perform pg_temp.start('old'); perform pg_temp.start('new');
   perform pg_temp.eq(pg_temp.eat('old'), 'STATE_INVALID', 'superseded');
   perform pg_temp.eq(pg_temp.eat('new'), 'ok', 'latest');
-  perform pg_temp.eq(pg_temp.save('new', 'o2'), 'ACCOUNT_MISMATCH', 'pinned account');
+  perform pg_temp.eq(pg_temp.save('new', 'o2', 'o1', '새이름'), 'ACCOUNT_MISMATCH', 'name change does not allow other account');
   perform pg_temp.start('n'); perform pg_temp.eat('n');
-  perform pg_temp.eq(pg_temp.save('n', 'o1', '시험계정', '다른계정'), 'INVALID_INPUT', 'name mismatch');
+  perform pg_temp.eq(pg_temp.save('n', 'o1', 'o1', '바뀐이름'), 'ok', 'same account renamed');
+  perform pg_temp.eq(public.svc_tiktok_connection_status('o1') #>> '{connection,display_name}', '바뀐이름', 'name updated');
   perform pg_temp.start('p'); perform pg_temp.eat('p');
   begin perform pg_temp.save('p', 'o1', enc => 'plain-token'); raise exception 'FAIL plaintext accepted';
   exception when check_violation then null; end;
-  if public.svc_tiktok_connection_status()::text ~ 'o1|v1\.|token' then raise exception 'FAIL status leaks'; end if;
+  if public.svc_tiktok_connection_status('o1')::text ~ 'o1|v1\.|token' then raise exception 'FAIL status leaks'; end if;
   perform pg_temp.start('t'); perform pg_temp.eat('t');
-  perform pg_temp.eq(pg_temp.save('t', 'o2', '새계정'), 'ok', 'explicit retarget');
+  perform pg_temp.eq(pg_temp.save('t', 'o2', 'o2'), 'ok', 'approved id changed');
+  perform pg_temp.eq(public.svc_tiktok_connection_status('o2') #>> '{connection,approved}', 'true', 'approved');
+  perform pg_temp.eq(public.svc_tiktok_connection_status('o1') #>> '{connection,approved}', 'false', 'not approved any more');
   perform pg_temp.start('exp');
   raise notice 'ok: tiktok state once, session bound, account pinned';
 end $$;
+
+-- 거부 기록: 토큰 없이 식별자만, state 는 1회, 저장된 연결은 그대로
+select pg_temp.start('r1');
+select pg_temp.eq(pg_temp.reject('r1', 'o3'), 'STATE_INVALID', 'reject before consume');
+select pg_temp.eat('r1');
+select pg_temp.eq(pg_temp.reject('r1', 'o3'), 'false', 'reject other account');
+select pg_temp.eq(pg_temp.reject('r1', 'o3'), 'STATE_INVALID', 'reject once');
+select pg_temp.eq(pg_temp.save('r1', 'o2', 'o2'), 'STATE_INVALID', 'save after reject');
+select pg_temp.eq(public.svc_tiktok_connection_status('o2') #>> '{rejected,open_id}', 'o3', 'rejected shown');
+select pg_temp.eq(public.svc_tiktok_connection_status('o2') #>> '{connection,approved}', 'true', 'connection kept');
+select pg_temp.start('r2');
+select pg_temp.eat('r2');
+select pg_temp.eq(pg_temp.reject('r2', 'o2'), 'true', 'stored account in use');
+select pg_temp.start('r3');
+select pg_temp.eat('r3');
+select pg_temp.eq(pg_temp.save('r3', 'o2', 'o2'), 'ok', 'reconnect');
+select pg_temp.eq(public.svc_tiktok_connection_status('o2') ->> 'rejected', null, 'rejected cleared by newer connection');
+select pg_temp.start('exp');
 
 update private.tiktok_oauth_states set expires_at = now() - interval '1 second';
 select pg_temp.eq(pg_temp.eat('exp'), 'STATE_INVALID', 'expired');
@@ -67,9 +97,9 @@ insert into auth.sessions select * from keep;
 select pg_temp.start('out2');
 select pg_temp.eq(pg_temp.eat('out2'), 'ok', 'consume before logout');
 delete from auth.sessions where id = '10000000-0000-0000-0000-000000000001';
-select pg_temp.eq(pg_temp.save('out2', 'o2', '새계정'), 'SESSION_ENDED', 'logout before save');
+select pg_temp.eq(pg_temp.save('out2', 'o2', 'o2'), 'SESSION_ENDED', 'logout before save');
 do $$ begin
-  if (select count(*) from public.audit_logs where action = 'tiktok.connect') <> 2
+  if (select count(*) from public.audit_logs where action = 'tiktok.connect') <> 4
     or exists (select 1 from public.audit_logs where action = 'tiktok.connect' and details::text ~ 'v1\.|"o[12]"') then raise exception 'FAIL audit'; end if;
   raise notice 'TIKTOK OAUTH TESTS PASSED';
 end $$;

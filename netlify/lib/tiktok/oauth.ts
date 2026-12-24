@@ -16,20 +16,19 @@ const RANDOM_RE = /^[A-Za-z0-9_-]{43}$/;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const TIMEOUT_MS = 8000;
 
-interface Config { clientKey: string; clientSecret: string; targetName: string; encKey: Buffer }
-interface RpcResult { ok: boolean; error?: string }
+interface Config { clientKey: string; clientSecret: string; openId: string; encKey: Buffer }
+interface RpcResult { ok: boolean; error?: string; in_use?: boolean }
 /** 정해진 코드만 담는 오류(공급사 원문 메시지는 버린다) */
 class Fail extends Error {}
 
 const env = (n: string) => (process.env[n] ?? '').trim();
-const normalize = (s: string) => s.normalize('NFC').trim();
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
 export function tiktokConfig(): Config | null {
   const clientKey = env('TIKTOK_SANDBOX_CLIENT_KEY'), clientSecret = env('TIKTOK_SANDBOX_CLIENT_SECRET');
-  const targetName = normalize(env('TIKTOK_SANDBOX_TARGET_NAME'));
+  const openId = env('TIKTOK_SANDBOX_TARGET_OPEN_ID');
   const encKey = Buffer.from(env('TIKTOK_TOKEN_ENC_KEY'), 'base64');
-  return clientKey && clientSecret && targetName && encKey.length === 32 ? { clientKey, clientSecret, targetName, encKey } : null;
+  return clientKey && clientSecret && openId && encKey.length === 32 ? { clientKey, clientSecret, openId, encKey } : null;
 }
 
 /** v1.<iv>.<암호문>.<인증 태그> (base64url). 용도·계정을 AAD 로 묶어 서로 바꿔 넣으면 복호화되지 않는다. */
@@ -65,10 +64,11 @@ export async function handleTikTok(req: Request, fetchFn: typeof fetch = fetch):
   const rpc = serviceRpc(fetchFn);
   if (req.method === 'GET') {
     const base = { ok: true, environment: 'sandbox', configured: !!cfg && !!rpc, redirect_uri: REDIRECT_URI };
-    if (!rpc) return json(200, { ...base, connection: null });
+    // 설정이 불완전하면 저장소를 조회하지 않는다(DB 미적용 환경에서도 "미연동"). 아래 502 는 설정 완료 뒤의 저장소 오류뿐이다.
+    if (!cfg || !rpc) return json(200, { ...base, connection: null, rejected: null });
     try {
-      const r = await rpc.call<{ connection: unknown }>('svc_tiktok_connection_status', {}, { timeoutMs: TIMEOUT_MS });
-      return json(200, { ...base, connection: r?.connection ?? null });
+      const r = await rpc.call<{ connection: unknown; rejected: unknown }>('svc_tiktok_connection_status', { p_approved_open_id: cfg.openId }, { timeoutMs: TIMEOUT_MS });
+      return json(200, { ...base, connection: r?.connection ?? null, rejected: r?.rejected ?? null });
     } catch {
       return json(502, { ok: false, error: 'STORE_UNAVAILABLE' }); // 마이그레이션 미적용 포함
     }
@@ -130,6 +130,7 @@ async function connect(req: Request, fetchFn: typeof fetch): Promise<void> {
       const known: Record<string, string> = { STATE_INVALID: 'state_invalid', SESSION_ENDED: 'session_ended', ACCOUNT_MISMATCH: 'account_mismatch' };
       throw new Fail(known[r?.error ?? ''] ?? 'failed');
     }
+    return r;
   };
   // 거부·오류 응답이어도 state 는 먼저 소비한다
   await store('svc_tiktok_oauth_consume', { p_state_hash: sha256(state), p_binder_hash: sha256(binder) });
@@ -144,28 +145,28 @@ async function connect(req: Request, fetchFn: typeof fetch): Promise<void> {
   const t = await post('/oauth/token/', { code, grant_type: 'authorization_code', redirect_uri: REDIRECT_URI });
   const access = str(t.access_token);
   if (!access) throw new Fail('provider_error');
-  try {
-    const refresh = str(t.refresh_token), openId = str(t.open_id);
-    const scopes = (str(t.scope) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    if (!scopes.includes(SCOPE)) throw new Fail('scope_missing');
-    if (!refresh || !openId || !seconds(t.expires_in) || !seconds(t.refresh_expires_in)) throw new Fail('provider_error');
+  const refresh = str(t.refresh_token), openId = str(t.open_id);
+  const scopes = (str(t.scope) ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!scopes.includes(SCOPE)) throw new Fail('scope_missing');
+  if (!refresh || !openId || !seconds(t.expires_in) || !seconds(t.refresh_expires_in)) throw new Fail('provider_error');
 
-    const info = await call(fetchFn, '/user/info/?fields=open_id,display_name', { headers: { authorization: `Bearer ${access}` } });
-    const user = (info.data as { user?: Record<string, unknown> } | undefined)?.user;
-    const name = normalize(str(user?.display_name) ?? '');
-    if (!name || user?.open_id !== openId) throw new Fail('provider_error');
-    if (name !== cfg.targetName) throw new Fail('account_mismatch');
+  const info = await call(fetchFn, '/user/info/?fields=open_id,display_name', { headers: { authorization: `Bearer ${access}` } });
+  const user = (info.data as { user?: Record<string, unknown> } | undefined)?.user;
+  const name = str(user?.display_name);
+  if (!name || user?.open_id !== openId) throw new Fail('provider_error');
 
-    await store('svc_tiktok_connection_save', {
-      p_state_hash: sha256(state), p_open_id: openId, p_target_name: cfg.targetName, p_display_name: name, p_scopes: scopes,
-      p_access_enc: encryptToken(access, cfg.encKey, 'access', openId), p_refresh_enc: encryptToken(refresh, cfg.encKey, 'refresh', openId),
-      p_access_expires_in: t.expires_in, p_refresh_expires_in: t.refresh_expires_in,
-    });
-  } catch (e) {
-    // 다른 계정으로 확인된 권한은 남기지 않는다. 저장 실패 등 대상 계정의 오류에서는 기존 연결까지 끊을 수 있어 철회하지 않는다.
-    if (e instanceof Fail && e.message === 'account_mismatch') await post('/oauth/revoke/', { token: access }).catch(() => undefined);
-    throw e;
+  // 승인 판정은 open_id 로만 한다(표시 이름은 바뀔 수 있고 고유하지 않다)
+  if (openId !== cfg.openId) {
+    const r = await store('svc_tiktok_account_reject', { p_state_hash: sha256(state), p_open_id: openId, p_display_name: name });
+    // 승인되지 않은 계정의 권한만 철회한다. 저장된 연결이 쓰는 계정이거나 확인하지 못했으면 그 연결이 끊기지 않게 둔다.
+    if (r.in_use === false) await post('/oauth/revoke/', { token: access }).catch(() => undefined);
+    throw new Fail('account_mismatch');
   }
+  await store('svc_tiktok_connection_save', {
+    p_state_hash: sha256(state), p_approved_open_id: cfg.openId, p_open_id: openId, p_display_name: name, p_scopes: scopes,
+    p_access_enc: encryptToken(access, cfg.encKey, 'access', openId), p_refresh_enc: encryptToken(refresh, cfg.encKey, 'refresh', openId),
+    p_access_expires_in: t.expires_in, p_refresh_expires_in: t.refresh_expires_in,
+  });
 }
 
 const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
