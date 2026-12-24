@@ -83,7 +83,7 @@ const setCookie = (value: string, maxAgeMs: number) => `${COOKIE}=${value}; ${CO
 /**
  * 로그인 토큰 → 지금 살아 있는 세션. Supabase Auth 의 /user 는 로그아웃으로 지워진 세션이면 만료 전 토큰도 거부한다(403 session_not_found).
  * session_id 는 토큰이 자동 갱신돼도 그대로이고, 다시 로그인하거나 계정을 바꾸면 달라진다.
- * 서버는 브라우저 저장소를 볼 수 없다. 계정 전환 뒤 이전 토큰이 와도 거부되는 것은 앱이 전환 전에 이전 세션을 서버에서 폐기하기 때문이다(src/auth/signInFresh.ts).
+ * 서버는 브라우저 저장소를 볼 수 없으므로 화면이 마무리 직전의 현재 토큰을 보내야 한다(docs/YOUTUBE_OAUTH.md 4절).
  */
 async function liveSession(token: string, fetchFn: typeof fetch): Promise<{ userId: string; sessionId: string } | 'unreachable' | null> {
   const url = supabaseUrl();

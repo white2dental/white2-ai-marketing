@@ -1,13 +1,12 @@
 // YouTube OAuth: 배포되는 두 함수의 진입점을 그대로 호출. 저장소는 두 함수의 공통 주입 지점(state-store)에서만 바꾼다.
 // 가상 키·코드·토큰, 모의 Supabase·Google(실제 호출 없음)
 import { createHash } from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import callbackFn, { config as callbackConfig } from '../netlify/functions/youtube-oauth-callback';
 import startFn, { config as startConfig } from '../netlify/functions/youtube-oauth-start';
 import { CALLBACK_PATH, COOKIE, OFFICIAL_CHANNEL_ID, REDIRECT_URI, SCOPE, START_PATH, STATE_TTL_MS } from '../netlify/lib/youtube/oauth';
 import type { StateStore } from '../netlify/lib/youtube/state-store';
-import { signInFresh } from '../src/auth/signInFresh';
 
 const injected = vi.hoisted(() => ({ store: null as StateStore | null }));
 vi.mock('../netlify/lib/youtube/state-store', () => ({ stateStore: () => injected.store }));
@@ -31,7 +30,7 @@ function world() {
     sessions: new Map([['s1', 'u1']]),
     /** 저장소 계약대로: 발급 → 만료 기록, 소모 → 삭제에 성공한 한 번만 true */
     states: new Map<string, number>(),
-    auth: null as Reply | null, profile: null as Reply | null, logout: null as Reply | null,
+    auth: null as Reply | null, profile: null as Reply | null,
     token: (() => j(200, { access_token: GTOKEN, token_type: 'Bearer', expires_in: 3599, scope: SCOPE })) as Reply,
     channels: (() => j(200, { items: [{ id: OFFICIAL_CHANNEL_ID }] })) as Reply,
   };
@@ -49,17 +48,6 @@ function world() {
       return c.session_id && w.sessions.get(c.session_id) !== c.sub ? j(403, { error_code: 'session_not_found' }) : j(200, { id: c.sub });
     }
     if (url === `${SUPA}/rest/v1/rpc/get_my_admin_profile`) return w.profile ? w.profile() : j(200, { user_id: claim().sub, role: w.role, is_active: w.active });
-    // 브라우저(supabase-js)의 로그아웃·비밀번호 로그인. 로그아웃은 그 사용자의 세션을 모두 지운다(global)
-    if (url === `${SUPA}/auth/v1/logout?scope=global`) {
-      if (w.logout) return w.logout();
-      const { sub } = claim();
-      for (const [sid, uid] of w.sessions) if (uid === sub) w.sessions.delete(sid);
-      return new Response(null, { status: 204 });
-    }
-    if (url === `${SUPA}/auth/v1/token?grant_type=password`) {
-      w.sessions.set('s2', 'u2');
-      return j(200, { access_token: jwt('u2', 's2'), refresh_token: 'r2', token_type: 'bearer', expires_in: 3600, user: { id: 'u2' } });
-    }
     if (url === 'https://oauth2.googleapis.com/token') return w.token();
     if (url.startsWith('https://www.googleapis.com/youtube/v3/channels?')) return w.channels();
     throw new Error(`예상하지 않은 호출: ${url}`);
@@ -215,36 +203,8 @@ it.each<[string, (w: World) => void, string | null]>([
   expect(w.googleCalls()).toHaveLength(0);
 });
 
-/** 시작 계정(u1)으로 로그인해 둔 브라우저. 앱과 같은 supabase-js 를 쓴다 */
-function browser(w: World) {
-  const key = 'sb-test', data = new Map([[key, JSON.stringify({
-    access_token: LOGIN, refresh_token: 'r1', token_type: 'bearer', expires_in: 3600, expires_at: w.now / 1000 + 3600, user: { id: 'u1' },
-  })]]);
-  const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); }, removeItem: (k: string) => { data.delete(k); } };
-  const { auth } = createClient(SUPA, 'anon-fake', { auth: { storage, storageKey: key, persistSession: true, autoRefreshToken: false, detectSessionInUrl: false } });
-  return { auth, current: async () => (await auth.getSession()).data.session?.access_token };
-}
-
-it('계정 전환 뒤 이전 토큰: 앱 로그인이 이전 세션을 폐기하므로 관리자 권한이 남아 있어도 Google 호출 0회', async () => {
-  const w = world(), s = await consented(), b = browser(w);
-  expect(await b.current()).toBe(LOGIN);
-  expect(await signInFresh(b.auth, 'second@example.test', 'fake-password')).toBeNull();
-  expect(await b.current()).toBe(jwt('u2', 's2'));
-  expect([...w.sessions]).toEqual([['s2', 'u2']]);
-  expect(await complete(s.received, LOGIN)).toBe('ADMIN_SESSION_INVALID');
-  expect(await complete(s.received, LOGIN)).toBe('STATE_ALREADY_USED');
-  expect(w.googleCalls()).toHaveLength(0);
-});
-
-it('이전 세션 폐기에 실패하면 계정을 바꾸지 않고, 다시 시도하면 폐기 후 전환', async () => {
-  const w = world(), b = browser(w);
-  w.logout = () => j(500, {});
-  expect(await signInFresh(b.auth, 'second@example.test', 'fake-password')).not.toBeNull();
-  expect(await b.current()).toBe(LOGIN);
-  expect(w.calls.some((c) => c.url.includes('grant_type=password'))).toBe(false);
-  w.logout = null;
-  expect(await signInFresh(b.auth, 'second@example.test', 'fake-password')).toBeNull();
-  expect([...w.sessions.keys()]).toEqual(['s2']);
+it('YouTube 연결은 공통 로그인 코드를 바꾸지 않는다(잘못된 비밀번호로 기존 세션이 끊기지 않게)', () => {
+  expect(readFileSync('src/auth/AuthProvider.tsx', 'utf8')).toMatch(/signIn = useCallback\(async \(email: string, password: string\): Promise<string \| null> => \{\s*const \{ error: err \} = await requireSupabase\(\)\.auth\.signInWithPassword/);
 });
 
 it('실제 주입 지점은 운영 저장소 연결 전까지 null(미연동 → 두 함수 모두 거부)', async () => {
