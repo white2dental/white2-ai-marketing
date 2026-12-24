@@ -29,6 +29,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-24 · Claude · YouTube 공식 채널 확인 화면·state 저장소(8bbf2521 후속) · review — 관리자가 착수를 지시함. 운영 설정에 "YouTube 공식 채널 확인" 패널(시작 → 동의 → 현재 로그인 토큰으로 마무리 1회 → 결과 안내) 추가, 새 마이그레이션 `20261224000200_youtube_oauth_state.sql`(state 해시만, service_role 전용)로 저장소 연결, 콜백은 `/settings` 로 복귀, 조회 호스트를 `youtube.googleapis.com` 으로 변경(GPT 공식 문서 대조). #77 병합 완료. **미연동**: 토큰을 저장하지 않아 확인만 됨, 실제 Google 호출 0회, 운영 DB 미적용. 다음: GPT 검수 → 관리자 승인 후 병합·운영 DB 적용 → Google 웹 클라이언트·서버 설정 2개·배포 → 확인 1회 → 업로드 권한과 함께 토큰 저장 설계
 ### 2026-12-24 · Claude · YouTube 공통 로그인 변경 제거(#75 이어받음) · review — GPT 3차 검수(87점) 반영: `signInFresh` 삭제, `AuthProvider` 는 main 과 같음. 잘못된 비밀번호로 기존 세션·다른 기기가 끊기지 않음. 세션 결합은 OAuth 흐름 안에서만(현재 토큰의 세션 번호 대조). 아직 살아 있는 시작 세션의 토큰을 따로 보관했다가 보내는 경우는 서버가 구분하지 못함(docs/YOUTUBE_OAUTH.md 4절). DB 변경 없음, 실제 Google 호출 0회(미연동)
 ### 2026-12-24 · Claude · TikTok 운영 DB 적용 · done — 관리자 승인으로 #76 병합(4412943) 후 `tiktok_oauth` 적용(기록 버전 20261224082007). 함수 10개 본문이 병합본과 일치, 새 표 3개는 RLS 켜짐·anon/authenticated/service_role 직접 접근 없음, 저장된 계정·연결 0건. 남은 일: 서버 설정 3개, Redirect URI·Target user 등록, 배포, 관리자 TikTok 로그인 복구. **미연동**
 ### 2026-12-24 · Claude · 자동 시험 대상 확대(#76) · review — 관리자가 허용함: devloop-ci 의 `verify` 를 `claude/*` 브랜치 PR 전체에서 실행(직접 세션 포함). 시험 내용·권한·병합 조건은 그대로. 실수로 빠졌던 TikTok 확정 권한 시험도 복원

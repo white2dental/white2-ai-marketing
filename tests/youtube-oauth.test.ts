@@ -49,7 +49,7 @@ function world() {
     }
     if (url === `${SUPA}/rest/v1/rpc/get_my_admin_profile`) return w.profile ? w.profile() : j(200, { user_id: claim().sub, role: w.role, is_active: w.active });
     if (url === 'https://oauth2.googleapis.com/token') return w.token();
-    if (url.startsWith('https://www.googleapis.com/youtube/v3/channels?')) return w.channels();
+    if (url.startsWith('https://youtube.googleapis.com/youtube/v3/channels?')) return w.channels();
     throw new Error(`예상하지 않은 호출: ${url}`);
   };
   vi.stubGlobal('fetch', fetchFn);
@@ -83,7 +83,7 @@ async function receive(req: Request) {
   const res = await callbackFn(req);
   expect(res.status).toBe(303);
   await noLeak(res);
-  const result = /^\/\?youtube_oauth=([A-Z_]+)$/.exec(res.headers.get('location')!)![1];
+  const result = /^\/settings\?youtube_oauth=([A-Z_]+)$/.exec(res.headers.get('location')!)![1];
   if (result !== 'CONFIRM_REQUIRED') expect(res.headers.get('set-cookie')).toMatch(new RegExp(`^${COOKIE}=;.*Max-Age=0$`));
   return { result, cookie: cookieOf(res), setCookie: res.headers.get('set-cookie')! };
 }
@@ -207,9 +207,26 @@ it('YouTube 연결은 공통 로그인 코드를 바꾸지 않는다(잘못된 �
   expect(readFileSync('src/auth/AuthProvider.tsx', 'utf8')).toMatch(/signIn = useCallback\(async \(email: string, password: string\): Promise<string \| null> => \{\s*const \{ error: err \} = await requireSupabase\(\)\.auth\.signInWithPassword/);
 });
 
-it('실제 주입 지점은 운영 저장소 연결 전까지 null(미연동 → 두 함수 모두 거부)', async () => {
+it('실제 저장소: 서버 설정이 없으면 null, 있으면 해시만 보내고 true 가 아니거나 오류면 거부', async () => {
   const real = await vi.importActual<typeof import('../netlify/lib/youtube/state-store')>('../netlify/lib/youtube/state-store');
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', '');
   expect(real.stateStore()).toBeNull();
+  vi.stubEnv('SUPABASE_SERVICE_ROLE_KEY', 'service-fake');
+  let reply: Reply = () => j(200, true);
+  const calls: unknown[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => { calls.push([url, init.body]); return reply(); });
+  const s = real.stateStore()!, h = hash('x'), body = JSON.stringify({ p_hash: h });
+  await s.issue(h);
+  expect(await s.consume(h)).toBe(true);
+  expect(calls).toEqual([[`${SUPA}/rest/v1/rpc/svc_youtube_oauth_state_issue`, body], [`${SUPA}/rest/v1/rpc/svc_youtube_oauth_state_consume`, body]]);
+  for (const v of [false, null, 'true']) {
+    reply = () => j(200, v);
+    expect(await s.consume(h)).toBe(false);
+    await expect(s.issue(h)).rejects.toThrow();
+  }
+  reply = () => j(404, { code: 'PGRST202' }); // 마이그레이션 미적용
+  await expect(s.issue(h)).rejects.toThrow();
+  await expect(s.consume(h)).rejects.toThrow();
 });
 
 it('같은 세션의 갱신된 로그인 토큰은 통과', async () => {
