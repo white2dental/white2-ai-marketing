@@ -29,6 +29,8 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-24 · GPT · TikTok 개발자 사이트 소유권 인증 · review — 관리자 승인으로 개발자 계정·WhiteE Marketing Center 조직(Owner)·앱 생성 확인, Login Kit 및 Content Posting API 초안 추가. 공식 포털에서 발급한 공개 URL 접두어 인증 텍스트를 public/에 원본 68바이트 그대로 추가하고 재조회 대조 완료. API 비밀키·DB·코드·권한 설정 변경 없음. 로컬 저장소가 없어 npm check/build 미실행, PR CI 필요. 운영 배포 승인 및 실제 해당 URL 원본 일치 확인 후 Verify, 실제 OAuth 리디렉션 및 sandbox 데모/심사·보안 토큰 등록은 후속. 실제 TikTok 계정 API 연결·게시 미검증, 기존 광고계정 변경 없음.
+
 ### 2026-12-24 · GPT · #67 기존 draft 직접 수정 — 등록된 Production 토큰명 및 승인 국내 계정에 맞춘 GET 전용 확인, 광고 상태 및 기존 FB/Threads 게시물 조회 추가. URL 토큰·debug_token 제거. 기존 승인과 실제 읽기·게시 증거 구분. 과거 검수·시도 이력 보존, 신규 작업·운영 DB·배포·게시 없음. 새 SHA CI 및 검수 미완료(운영 API 미호출).
 ### 2026-12-23 · Claude · SNS 공식 API 연결 확인(5475a400, 4차) · in_progress(미제출) — 3차 검수(86점)·GPT 13:12 지시 반영: 주소에 실토큰이 들어가는 `debug_token` 을 코드 스위치(`urlTokenGate.ts`, 기본 false)로 서버에서 차단. Facebook·Threads 는 화면을 거치지 않은 POST 도 Meta 호출 0회, Instagram 확인은 그대로. 권한 이름은 `instagram_business_content_publish` 로 정정. check·build 통과, DB 변경 없음. **claim 응답 출력을 `head` 로 잘라 run_id 를 잃어 제출하지 못함**(재claim·추정 안 함, 임대 만료 대기) — 이 브랜치 head 를 재검증해 제출하면 된다. **실제 Meta 연결 미검증**, 실제 게시 미구현. 다음: 병합·배포 → 등록 여부 확인 → Instagram 읽기 확인. 위험: Netlify 주소 마스킹 확인 실패(그 전까지 두 채널 확인 불가)
 ### 2026-12-23 · Claude · SNS 공식 API 연결 확인(5475a400, 3차) · review — 2차 검수(83점) 반영: 실제 App 라우팅으로 `/publishing`→`/publishing/connections` 이동 시험 추가, #13 임시 병합에서 링크 누락 시 실패·추가 시 전체 통과 확인. 등록된 토큰은 새 발급 안내 없이 먼저 확인하게 하고, Facebook·Threads 에 URL 토큰 주의 표시. check·build 통과, DB 변경 없음. **실제 Meta 연결 미검증**: 개발 세션에서 Meta 호스트 차단, 운영에는 이 함수가 아직 없음(미병합·미배포), 토큰 등록 여부 확인 실패. 실제 게시는 미구현(후속). 다음: 병합·배포 → 화면에서 등록 여부 확인 → Instagram 확인. 위험: 응답 형식 미입증, Netlify 추적 마스킹 확인 실패, Instagram 게시 권한 이름이 GPT 기록과 다름(확인 필요)
