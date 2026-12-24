@@ -52,20 +52,29 @@ do $$ begin
   perform pg_temp.eq(public.svc_tiktok_connection_status() #>> '{identity,open_id}', 'c1', 'candidate shown');
   perform pg_temp.eq(pg_temp.start('i2') ->> 'purpose', 'identify', 'candidate is not approval');
   perform pg_temp.eat('i2'); perform pg_temp.eq(pg_temp.ident('i2', 'o1'), 'ok', 'retry with other account');
-  -- 두 브라우저: i3 는 처리 중(권한 철회 전), i5 는 동의 화면에 머묾
-  perform pg_temp.eq(pg_temp.confirm('c1'), 'CANDIDATE_CHANGED', 'stale candidate');
+  -- 후보 o1 이 있는데 재확인(i3)의 철회가 미확인: 2분이 지나도 예전 후보를 확정할 수 없다
   perform pg_temp.start('i3'); perform pg_temp.eat('i3');
-  perform pg_temp.start('i5');
-  perform pg_temp.eq(pg_temp.confirm('o1', 4, 4), 'FORBIDDEN', 'admin cannot confirm');
-  perform pg_temp.eq(pg_temp.confirm('o1', 1, 4), 'FORBIDDEN', 'other session cannot confirm');
+  perform pg_temp.start('i4');
   perform pg_temp.eq(pg_temp.confirm('o1'), 'IDENTIFY_IN_PROGRESS', 'pending revoke blocks confirm, even after a new start');
+  -- 동시 확인: 다른 확인의 결과를 모르면 후보를 남기지 않는다
+  perform pg_temp.eat('i4');
+  perform pg_temp.eq(pg_temp.ident('i4', 'o1'), 'IDENTIFY_IN_PROGRESS', 'no candidate while another revoke is pending');
   update private.tiktok_oauth_states set consumed_at = now() - interval '3 minutes' where state_hash = pg_temp.h('i3');
+  perform pg_temp.eq(pg_temp.confirm('o1'), 'CANDIDATE_CHANGED', 'old candidate gone after unconfirmed revoke');
+  perform pg_temp.eq(public.svc_tiktok_connection_status() ->> 'identity', null, 'no candidate shown');
+  perform pg_temp.start('i6'); perform pg_temp.eat('i6');
+  perform pg_temp.eq(pg_temp.ident('i6', 'o1'), 'ok', 'clean retry');
+  perform pg_temp.start('i5');
   perform pg_temp.eq(pg_temp.confirm('o1'), 'ok', 'owner confirms');
   perform pg_temp.eq(pg_temp.eat('i5'), 'ALREADY_CONFIRMED', 'late identify callback stops before provider');
   perform pg_temp.eq(pg_temp.confirm('o1'), 'CANDIDATE_CHANGED', 'confirm once');
-  perform pg_temp.eq(pg_temp.ident('i3', 'c9'), 'ALREADY_CONFIRMED', 'confirmed account kept');
+  perform pg_temp.eq(pg_temp.ident('i3', 'c9'), 'STATE_INVALID', 'expired identify cannot save');
+  -- 확정 뒤에도 남은 확인 state 가 있다고 가정해도 확정 계정은 덮어쓰지 못한다
+  insert into private.tiktok_oauth_states (state_hash, binder_hash, user_id, purpose, session_id, expires_at, consumed_at)
+  values (pg_temp.h('i8'), pg_temp.h('bi8'), '00000000-0000-0000-0000-000000000001', 'identify', '10000000-0000-0000-0000-000000000001', now() + interval '5 minutes', now());
+  perform pg_temp.eq(pg_temp.ident('i8', 'c9'), 'ALREADY_CONFIRMED', 'confirmed account kept');
   if exists (select 1 from private.tiktok_connections) then raise exception 'FAIL token stored while identifying'; end if;
-  perform pg_temp.eq(pg_temp.start('i4', 4, 4) ->> 'purpose', 'connect', 'admin may connect after confirm');
+  perform pg_temp.eq(pg_temp.start('i7', 4, 4) ->> 'purpose', 'connect', 'admin may connect after confirm');
   update public.admin_users set role = 'editor' where user_id = '00000000-0000-0000-0000-000000000004';
   raise notice 'ok: tiktok identity confirmed by owner, no token stored';
 end $$;

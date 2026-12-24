@@ -137,9 +137,11 @@ it('계정 확인: 철회가 확인되지 않으면 후보를 남기지 않고, 
   calls = [];
   replies.identity_save = { ok: false, error: 'ALREADY_CONFIRMED' };
   expect(await back()).toBe('already_confirmed');
+  replies.identity_save = { ok: false, error: 'IDENTIFY_IN_PROGRESS' };
+  expect(await back()).toBe('identify_in_progress');
   replies['/user/info/'] = new Error('down');
   expect(await back()).toBe('provider_error');
-  expect(to('/oauth/revoke/')).toHaveLength(2);
+  expect(to('/oauth/revoke/')).toHaveLength(3);
 });
 
 it('확정 뒤 돌아온 늦은 계정 확인: 공급사 호출(철회 포함) 0회', async () => {
@@ -268,6 +270,6 @@ it('화면 문구는 등록된 결과만 표시하고 서버가 보내는 모든
   expect(tiktokResult('?tiktok=<script>')).toBeNull();
   expect(tiktokResult('?tiktok=constructor')).toBeNull();
   const src = readFileSync('netlify/lib/tiktok/oauth.ts', 'utf8');
-  const codes = [...src.matchAll(/new Fail\('(\w+)'\)/g)].map((x) => x[1]).concat('connected', 'session_ended', 'identified', 'already_confirmed');
+  const codes = [...src.matchAll(/new Fail\('(\w+)'\)/g)].map((x) => x[1]).concat('connected', 'session_ended', 'identified', 'already_confirmed', 'identify_in_progress');
   for (const c of codes) expect(tiktokResult(`?tiktok=${c}`), c).toBeTruthy();
 });

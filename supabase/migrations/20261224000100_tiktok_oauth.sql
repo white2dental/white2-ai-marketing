@@ -91,6 +91,8 @@ begin
     delete from private.tiktok_oauth_states t where t.state_hash = p_state_hash;
     return jsonb_build_object('ok', false, 'error', 'ALREADY_CONFIRMED');
   end if;
+  -- 새 계정 확인이 시작되면 이전 후보는 무효다. 이번 철회가 확인되지 않으면 확정할 후보가 없게 한다
+  if s.purpose = 'identify' then delete from private.tiktok_identity where confirmed_at is null; end if;
   return jsonb_build_object('ok', true, 'purpose', s.purpose, 'approved_open_id', private.tiktok_approved_open_id());
 end $$;
 
@@ -111,8 +113,13 @@ create function public.svc_tiktok_identity_save(p_state_hash text, p_open_id tex
 language plpgsql security definer set search_path = '' as $$
 declare f record;
 begin
+  perform pg_advisory_xact_lock(hashtextextended('tiktok_identity', 0));
   select * into f from private.tiktok_state_finish(p_state_hash, 'identify');
   if f.error is not null then return jsonb_build_object('ok', false, 'error', f.error); end if;
+  -- 철회 결과를 모르는 다른 계정 확인이 있으면 후보를 남기지 않는다(마지막으로 끝난 확인만 후보가 된다)
+  if exists (select 1 from private.tiktok_oauth_states where purpose = 'identify' and consumed_at > now() - interval '2 minutes') then
+    return jsonb_build_object('ok', false, 'error', 'IDENTIFY_IN_PROGRESS');
+  end if;
   insert into private.tiktok_identity as i (environment, open_id, display_name) values ('sandbox', p_open_id, p_display_name)
   on conflict (environment) do update set open_id = excluded.open_id, display_name = excluded.display_name, seen_at = now()
   where i.confirmed_at is null;

@@ -139,7 +139,7 @@ async function connect(req: Request, fetchFn: typeof fetch): Promise<string> {
   const store = async (fn: string, args: Record<string, unknown>) => {
     const r = await rpc.call<RpcResult>(fn, args, { timeoutMs: TIMEOUT_MS }).catch(() => { throw new Fail('store_unavailable'); });
     if (r?.ok !== true) {
-      const known: Record<string, string> = { STATE_INVALID: 'state_invalid', SESSION_ENDED: 'session_ended', ACCOUNT_MISMATCH: 'account_mismatch', ALREADY_CONFIRMED: 'already_confirmed' };
+      const known: Record<string, string> = { STATE_INVALID: 'state_invalid', SESSION_ENDED: 'session_ended', ACCOUNT_MISMATCH: 'account_mismatch', ALREADY_CONFIRMED: 'already_confirmed', IDENTIFY_IN_PROGRESS: 'identify_in_progress' };
       throw new Fail(known[r?.error ?? ''] ?? 'failed');
     }
     return r;
