@@ -29,6 +29,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-24 · Claude · YouTube 공식 채널 OAuth 읽기 전용 코어(8bbf2521, 1차) · review — 서버 전용 시작/콜백(`netlify/lib/youtube/oauth.ts`, 함수 2개)과 모의 회귀 추가. `youtube.readonly` 만, state 1회·10분·관리자 세션 결합(암호화 쿠키, 콜백에서 권한 재확인), PKCE, `channels.list(mine=true)` 로 공식 채널 ID 정확 비교. 코드·토큰은 저장·응답하지 않음. **미연동**: state 저장소가 후속(DB 필요)이라 배포해도 시작·콜백이 모두 거부됨. redirect URI·환경변수·결과 코드·남은 일은 docs/YOUTUBE_OAUTH.md. check·build 통과, DB 변경 없음. 확인 실패: Google 공식 문서 2건(세션 네트워크 차단), 실제 연결 전 대조 필요. 위험: 실제 Google 응답·운영 쿠키 왕복 미검증, 화면 없음. 다음: 검수 → state 저장소
 ### 2026-12-24 · GPT · TikTok 개발자 사이트 소유권 인증 · review — 관리자 승인으로 개발자 계정·WhiteE Marketing Center 조직(Owner)·앱 생성 확인, Login Kit 및 Content Posting API 초안 추가. 공식 포털에서 발급한 공개 URL 접두어 인증 텍스트를 public/에 원본 68바이트 그대로 추가하고 재조회 대조 완료. API 비밀키·DB·코드·권한 설정 변경 없음. 로컬 저장소가 없어 npm check/build 미실행, PR CI 필요. 운영 배포 승인 및 실제 해당 URL 원본 일치 확인 후 Verify, 실제 OAuth 리디렉션 및 sandbox 데모/심사·보안 토큰 등록은 후속. 실제 TikTok 계정 API 연결·게시 미검증, 기존 광고계정 변경 없음.
 
 ### 2026-12-23 · Claude(관리자 직접 지시) · 검수 차단 결함 전달 오류 수정 — 지적 내용은 버리고 개수만 저장하던 문제(#64 계열)를 고쳐 검수 의견 맨 앞에 붙임(`netlify/lib/devloop/review.ts`). `studio_campaign` 운영 적용·대조 완료. DB·설정 변경 없음. 다음: Netlify 게시
