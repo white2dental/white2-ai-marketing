@@ -4,7 +4,7 @@ import { Badge, NotConnectedBadge } from '../../components/ui/Badge';
 import { Panel } from '../../components/ui/Panel';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
-import { fetchTikTokStatus, startTikTokAuth, type TikTokStatus } from '../../services/tiktokService';
+import { confirmTikTokAccount, fetchTikTokStatus, startTikTokAuth, type TikTokStatus } from '../../services/tiktokService';
 import { tiktokResult } from './tiktokResult';
 
 /** TikTok Sandbox 계정 확인. 콜백 결과 문구는 안내일 뿐이고, 연결 여부는 항상 서버 상태로 표시한다. */
@@ -35,7 +35,15 @@ export function TikTokPanel() {
   });
   const start = () => run(async () => window.location.assign(await startTikTokAuth()));
 
+  const confirm = (openId: string) => run(async () => {
+    await confirmTikTokAccount(openId);
+    setStatus(await fetchTikTokStatus());
+    setNow(Date.now());
+  });
+
   const c = status?.connection;
+  const who = status?.identity;
+  const isOwner = hasMinRole(profile, ROLE_RANK.owner);
   const expired = !!c && Date.parse(c.access_expires_at) <= now;
   return (
     <Panel
@@ -44,8 +52,10 @@ export function TikTokPanel() {
       actions={
         <>
           <button className="btn btn-sm" disabled={busy} onClick={() => void check()}>{busy ? '확인 중…' : '상태 확인'}</button>
-          {status?.configured && (
-            <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void start()}>{c ? '다시 인증' : 'TikTok 인증 시작'}</button>
+          {status?.configured && (who?.confirmed || isOwner) && (
+            <button className={who && !who.confirmed ? 'btn btn-sm' : 'btn btn-sm btn-primary'} disabled={busy} onClick={() => void start()}>
+              {c ? '다시 인증' : who?.confirmed ? 'TikTok 인증 시작' : who ? '다른 계정으로 다시 확인' : '계정 확인 로그인'}
+            </button>
           )}
         </>
       }
@@ -55,8 +65,17 @@ export function TikTokPanel() {
       {!status && !error && <p className="muted small">상태 확인을 누르면 서버에 저장된 연결 상태를 조회합니다.</p>}
       {status && !c && (
         <p>
-          <NotConnectedBadge /> {status.configured ? '서버 설정 완료, 계정 인증 전입니다.' : '서버 설정(TikTok 앱 자격증명·승인 계정 open_id·암호화 키)이 없거나 확인된 값이 아닙니다.'}
+          <NotConnectedBadge /> {!status.configured ? '서버 설정(TikTok 앱 자격증명·암호화 키)이 없습니다.'
+            : who?.confirmed ? `연결할 계정: ${who.display_name} (확정됨). 인증을 시작하면 연결됩니다.`
+              : '먼저 연결할 계정을 확인합니다. 이름과 고유번호만 읽고, 게시 권한은 요청하지 않으며, 로그인 정보는 저장하지 않습니다.'}
         </p>
+      )}
+      {status?.configured && who && !who.confirmed && who.open_id && (
+        <div className="alert alert-warning">
+          <div>방금 로그인한 계정: <strong>{who.display_name}</strong> · 고유번호 <code>{who.open_id}</code> · {fmtDateTime(who.seen_at)}</div>
+          {isOwner ? <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void confirm(who.open_id!)}>이 계정이 맞습니다 (확정)</button>
+            : <div className="small">최고 관리자(owner)의 확정을 기다립니다.</div>}
+        </div>
       )}
       {c && (
         <p>

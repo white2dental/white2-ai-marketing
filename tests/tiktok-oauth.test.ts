@@ -13,7 +13,7 @@ const SESSION = '10000000-0000-0000-0000-000000000001';
 const JWT = `h.${Buffer.from(JSON.stringify({ session_id: SESSION })).toString('base64url')}.s`;
 const ENV: Record<string, string> = {
   SUPABASE_URL: 'https://p.supabase.co', SUPABASE_ANON_KEY: 'anon', SUPABASE_SERVICE_ROLE_KEY: 'svc-FAKE',
-  TIKTOK_SANDBOX_CLIENT_KEY: 'ck', TIKTOK_SANDBOX_CLIENT_SECRET: 'cs-FAKE', TIKTOK_SANDBOX_TARGET_OPEN_ID: OID1, TIKTOK_TOKEN_ENC_KEY: KEY.toString('base64'),
+  TIKTOK_SANDBOX_CLIENT_KEY: 'ck', TIKTOK_SANDBOX_CLIENT_SECRET: 'cs-FAKE', TIKTOK_TOKEN_ENC_KEY: KEY.toString('base64'),
 };
 const SECRETS = ['cs-FAKE', 'svc-FAKE', 'at-FAKE', 'rt-FAKE', 'code-FAKE'];
 type Call = { url: string; init: RequestInit };
@@ -53,6 +53,7 @@ beforeEach(() => {
   for (const [k, v] of Object.entries(ENV)) vi.stubEnv(k, v);
   [calls, role, logs] = [[], 'admin', []];
   replies = {
+    oauth_consume: { ok: true, purpose: 'connect', approved_open_id: OID1 },
     '/oauth/token/': { access_token: 'at-FAKE', refresh_token: 'rt-FAKE', open_id: OID1, scope: 'user.info.basic', expires_in: 86400, refresh_expires_in: 31536000 },
     '/user/info/': { data: { user: { open_id: OID1, display_name: '시험계정' } }, error: { code: 'ok', message: '' } },
   };
@@ -91,7 +92,7 @@ it('시작 차단: 로그인·역할·출처·세션', async () => {
   expect((await api('POST')).status).toBe(403);
 });
 
-it.each(['TIKTOK_SANDBOX_CLIENT_KEY', 'TIKTOK_SANDBOX_CLIENT_SECRET', 'TIKTOK_SANDBOX_TARGET_OPEN_ID', 'TIKTOK_TOKEN_ENC_KEY'])('%s 누락: 미연동, 시작·콜백 모두 호출 없음', async (name) => {
+it.each(['TIKTOK_SANDBOX_CLIENT_KEY', 'TIKTOK_SANDBOX_CLIENT_SECRET', 'TIKTOK_TOKEN_ENC_KEY'])('%s 누락: 미연동, 시작·콜백 모두 호출 없음', async (name) => {
   vi.stubEnv(name, name === 'TIKTOK_TOKEN_ENC_KEY' ? 'c2hvcnQ=' : ' ');
   expect((await api('POST')).status).toBe(503);
   replies.connection_status = Response.json({ message: 'function not found' }, { status: 404 }); // DB 미적용
@@ -104,15 +105,54 @@ it.each(['TIKTOK_SANDBOX_CLIENT_KEY', 'TIKTOK_SANDBOX_CLIENT_SECRET', 'TIKTOK_SA
   expect(calls).toHaveLength(0);
 });
 
-it.each(['unconfirmed', 'UNCONFIRMED', 'unconfirmed-2026-12-24-0001', 'TBD', 'pending', '미확인', 'your-tiktok-open-id-here', 'oid 0001 0001 0001 0001'])('대상 계정 미확인(%s): 유효한 state·코드여도 공급사 호출 0회', async (value) => {
-  vi.stubEnv('TIKTOK_SANDBOX_TARGET_OPEN_ID', value);
-  const start = await api('POST');
-  expect([start.status, (await start.json()).error]).toEqual([503, 'NOT_CONFIGURED']);
-  expect(start.headers.get('set-cookie')).toBeNull();
-  expect(await (await api('GET')).json()).toMatchObject({ configured: false, connection: null, rejected: null });
-  expect(await back()).toBe('not_configured');
+/** 확정된 계정이 없는 상태의 로그인 */
+const identify = () => { replies.oauth_consume = { ok: true, purpose: 'identify', approved_open_id: null }; };
+
+it('계정 확인: 이름·open_id 만 남기고 토큰은 저장 없이 철회한다', async () => {
+  identify();
+  replies['/oauth/revoke/'] = new Response(null, { status: 200 });
+  expect(await back()).toBe('identified');
+  expect(bodyOf('identity_save')).toEqual({ p_state_hash: sha(STATE), p_open_id: OID1, p_display_name: '시험계정' });
+  expect(to('connection_save')).toHaveLength(0);
+  expect(new URLSearchParams(String(to('/oauth/revoke/')[0].init.body)).get('token')).toBe('at-FAKE');
+  for (const c of to('/rest/v1/rpc/')) expect(String(c.init.body)).not.toMatch(/at-FAKE|rt-FAKE/);
+});
+
+it('계정 확인: 용도를 모르면 연결로 처리하지 않는다', async () => {
+  replies.oauth_consume = { ok: true };
+  expect(await back()).toBe('identified');
+  expect(to('connection_save')).toHaveLength(0);
+});
+
+it('계정 확인: 철회 실패를 알리고, 조회·저장이 실패해도 철회한다', async () => {
+  identify();
+  for (const r of [new Error('at-FAKE'), Response.json({ error: 'invalid' }, { status: 400 }), { error: { code: 'x' } }]) {
+    replies['/oauth/revoke/'] = r;
+    expect(await back()).toBe('identified_not_revoked');
+  }
+  calls = [];
+  replies.identity_save = { ok: false, error: 'ALREADY_CONFIRMED' };
+  expect(await back()).toBe('already_confirmed');
+  replies['/user/info/'] = new Error('down');
+  expect(await back()).toBe('provider_error');
+  expect(to('/oauth/revoke/')).toHaveLength(2);
+});
+
+it('확정: 화면에서 본 후보만, 결과 코드를 구분한다', async () => {
+  const send = async (body: unknown) => {
+    const res = await handleTikTok(new Request(`${ORIGIN}/api/tiktok-oauth`, { method: 'POST', headers: { authorization: `Bearer ${JWT}` }, body: JSON.stringify(body) }), fetchMock);
+    return [res.status, ((await res.json()) as { error?: string }).error];
+  };
+  expect(await send({ action: 'confirm', open_id: OID1 })).toEqual([200, undefined]);
+  expect(bodyOf('identity_confirm')).toEqual({ p_user: 'u1', p_session: SESSION, p_open_id: OID1 });
+  replies.identity_confirm = { ok: false, error: 'CANDIDATE_CHANGED' };
+  expect(await send({ action: 'confirm', open_id: OID1 })).toEqual([409, 'CANDIDATE_CHANGED']);
+  replies.identity_confirm = { ok: false, error: 'FORBIDDEN' };
+  expect(await send({ action: 'confirm', open_id: OID1 })).toEqual([403, 'OWNER_ONLY']);
+  expect(await send({ action: 'confirm' })).toEqual([400, 'INVALID_INPUT']);
+  expect(await send({ action: 'x', open_id: OID1 })).toEqual([400, 'INVALID_INPUT']);
+  expect(to('oauth_begin')).toHaveLength(0);
   expect(to('tiktokapis')).toHaveLength(0);
-  expect(to('svc_tiktok')).toHaveLength(0);
 });
 
 it('콜백: state 소비 → 코드 교환 → 계정 확인 → 암호문만 저장', async () => {
@@ -126,7 +166,7 @@ it('콜백: state 소비 → 코드 교환 → 계정 확인 → 암호문만 �
   expect(to('/user/info/')[0].init.redirect).toBe('error');
   const saved = bodyOf('connection_save');
   for (const s of SECRETS) expect(JSON.stringify(saved)).not.toContain(s);
-  expect(saved).toMatchObject({ p_approved_open_id: OID1, p_open_id: OID1, p_display_name: '시험계정' });
+  expect(saved).toMatchObject({ p_open_id: OID1, p_display_name: '시험계정' });
   const [v, iv, data, tag] = saved.p_access_enc.split('.');
   const open = (kind: string) => {
     const d = createDecipheriv('aes-256-gcm', KEY, Buffer.from(iv, 'base64url')).setAAD(Buffer.from(`tiktok:sandbox:${kind}:${OID1}`)).setAuthTag(Buffer.from(tag, 'base64url'));
@@ -206,15 +246,15 @@ it('상태: 저장소 오류를 미연동으로 숨기지 않는다', async () =
   replies.connection_status = Response.json({ message: 'x' }, { status: 404 });
   const res = await api('GET');
   expect([res.status, (await res.json()).error]).toEqual([502, 'STORE_UNAVAILABLE']);
-  replies.connection_status = { connection: null, rejected: null };
+  replies.connection_status = { identity: null, connection: null, rejected: null };
   expect(await (await api('GET')).json()).toMatchObject({ configured: true, connection: null });
-  expect(JSON.parse(String(to('connection_status')[1].init.body))).toEqual({ p_approved_open_id: OID1 });
+  expect(JSON.parse(String(to('connection_status')[1].init.body))).toEqual({});
 });
 
 it('화면 문구는 등록된 결과만 표시하고 서버가 보내는 모든 코드를 안다', () => {
   expect(tiktokResult('?tiktok=<script>')).toBeNull();
   expect(tiktokResult('?tiktok=constructor')).toBeNull();
   const src = readFileSync('netlify/lib/tiktok/oauth.ts', 'utf8');
-  const codes = [...src.matchAll(/new Fail\('(\w+)'\)/g)].map((x) => x[1]).concat('connected', 'session_ended');
+  const codes = [...src.matchAll(/new Fail\('(\w+)'\)/g)].map((x) => x[1]).concat('connected', 'session_ended', 'identified', 'identified_not_revoked', 'already_confirmed');
   for (const c of codes) expect(tiktokResult(`?tiktok=${c}`), c).toBeTruthy();
 });
