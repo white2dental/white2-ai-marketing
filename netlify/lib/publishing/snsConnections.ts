@@ -10,9 +10,10 @@ export const SNS_ENV: Record<SnsChannel, readonly string[]> = {
   threads: ['THREADS_ACCESS_TOKEN'],
   ads: ['META_UNIFIED_ACCESS_TOKEN'],
 };
-const TARGET = { instagram: '17841400249890063', facebook: '1421533938069657', threads: 'white2dental', ads: '1148308119117100' } as const;
+export const TARGET = { instagram: '17841400249890063', facebook: '1421533938069657', threads: 'white2dental', ads: '1148308119117100' } as const;
 const PREVIOUS = { facebook: '1421533938069657_1203601132019282', threads: '18157188082532037' } as const;
-const FB = 'https://graph.facebook.com/v27.0', TH = 'https://graph.threads.net/v1.0';
+export const FB = 'https://graph.facebook.com/v27.0';
+const TH = 'https://graph.threads.net/v1.0';
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 const env = (c: SnsChannel) => (process.env[SNS_ENV[c][0]] ?? '').trim();
@@ -40,13 +41,13 @@ const safeName = (v: unknown, token: string) => {
   if (typeof v !== 'string' || !v.trim() || v.includes(token)) fail('BAD_RESPONSE');
   return (v as string).slice(0, 100);
 };
-function failureCode(status: number, code: number | null, sub: number | null): string {
+export function failureCode(status: number, code: number | null, sub: number | null): string {
   if (code === 190) return sub === 463 ? 'TOKEN_EXPIRED' : 'TOKEN_INVALID';
   if (status === 429 || code === 4 || code === 17 || code === 32 || code === 613) return 'RATE_LIMITED';
   if (status === 403 || code === 10 || (code !== null && code >= 200 && code <= 299)) return 'PERMISSION_DENIED';
   return status >= 500 ? 'API_UNAVAILABLE' : 'API_ERROR';
 }
-async function get(f: typeof fetch, url: string, fields: string, token: string, total: AbortSignal, limit?: string): Promise<Json> {
+export async function get(f: typeof fetch, url: string, fields: string, token: string, total: AbortSignal, limit?: string): Promise<Json> {
   // 모든 URL/필드/한도는 서버 코드 상수이며 응답의 paging.next·cursor를 따라가지 않는다.
   const params = new URLSearchParams({ fields, ...(limit ? { limit } : {}) });
   let response: Response; let body: unknown;

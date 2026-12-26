@@ -18,3 +18,21 @@
 - https://docs.netlify.com/build/environment-variables/get-started/
 
 기존 비밀변수 재발급·새 공개 게시 불필요. 운영 배포는 별도 승인.
+
+
+## Facebook 초안 전송 코어 (미연동)
+
+`netlify/lib/publishing/facebookDraft.ts` — 승인된 발행 준비의 **글만** 국내 페이지에 미게시(`published=false`)로 보내는 서버 코어. 어떤 함수·화면도 부르지 않으며 시험은 전부 모의 응답이다. 공개 게시·예약·카드 이미지 첨부는 없다(발행 준비의 예약 시각도 보내지 않음).
+
+- 순서: 상태 조회·판정 → 페이지 ID 읽기 확인 → 선점 → 상태 재확인 → `POST /v27.0/1421533938069657/feed` 1회 → `is_published` 재조회 → 결과 저장
+- 판정: 캠페인 `ready` 와 그 `publish_plan_id`, 최신 draft, 기존 `studio_publish_check`(승인·철회·현재 버전), 스냅샷 지문. 별도 승인 절차는 없다. 휴대전화·주민번호 형식이 있으면 차단하지만 이름 등 형식 없는 개인정보는 잡지 못한다
+- 재전송: Meta 가 명확히 거부한 경우(`not_sent`)만 가능. 응답 없음·5xx·형식 이상·결과 저장 실패는 `uncertain` 또는 진행 중으로 남아 같은 승인본은 다시 보내지 않으며 사람이 페이지에서 확인해야 한다
+
+**연결 전 필요한 최소 작업** (`studio_publish_plans.status` 는 draft/cancelled 뿐이라 전송 기록을 둘 곳이 없다):
+1. 새 마이그레이션: `manifest_id` 를 유일 키로 하는 전송 기록 테이블과 service_role 전용 함수 3개(`DraftStore` 의 load·claim·finish). load 는 `private.studio_publish_check`·`private.studio_sha256(snapshot)` 을 한 번에 읽고, claim 은 같은 판정을 트랜잭션 안에서 다시 한 뒤 선점한다. RLS·`supabase/tests` 검증 포함, 운영 적용은 관리자 승인
+2. 그 함수를 부르는 `DraftStore` 구현과 admin 이상만 쓰는 함수·버튼 1개
+3. 관리자 승인 후 실제 초안 1건으로 아래 미확인 항목 확인
+
+**문서 대조**: 개발 세션에서 developers.facebook.com 이 차단되어 원문은 열지 못했고 검색 요약으로만 확인했다. 요약상 `message`·`published`(기본 true), 미게시 글은 `/feed` 에 안 보이고 `is_published` 로 구분, `pages_manage_posts` 권한 필요. 미확인: v27 원문의 정확한 매개변수·응답, 현재 토큰의 `pages_manage_posts` 보유, 미게시 글이 Business Suite "초안"에 보이는지. `unpublished_content_type=DRAFT` 는 사진·동영상 문서에서만 확인되어 보내지 않는다.
+- https://developers.facebook.com/docs/graph-api/reference/page/feed/
+- https://developers.facebook.com/docs/graph-api/reference/page-post

@@ -1,4 +1,5 @@
 import { rasterize, safeName, sha256Hex } from './export';
+import { postText } from './postText';
 import { renderPage } from './render';
 import type { PublishChannel, PublishPlan, StudioDetail } from './types';
 
@@ -22,7 +23,7 @@ export function derive(d: StudioDetail, links: Record<string, PlanLink> | null |
     [s && channel && s.channel !== channel, '다른 채널의 발행 준비'],
     [s && (s.schema !== V1 || link?.manifest_id !== m?.id || s.manifest_id !== m?.id || s.version_id !== vid || s.manifest_sha256 !== m?.manifest_sha256), '현 승인본이 아닌 발행 준비'],
   ] as const).filter(([x]) => x).map(([, t]): string => t);
-  const text = p ? [p.caption, [p.cta, p.link_url].filter(Boolean).join('\n'), (p.hashtags ?? []).map((t) => (t[0] === '#' ? t : `#${t}`)).join(' ')].filter(Boolean).join('\n\n') : '';
+  const text = p ? postText(p) : '';
   return { key: JSON.stringify([vid, m, plan, link]), cur, link, p, order, base, reasons, text, files: [...order.map((x, k) => `${base}_${String(k + 1).padStart(2, '0')}_p${x + 1}.png`), `${base}_post.txt`] };
 }
 
