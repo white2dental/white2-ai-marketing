@@ -56,10 +56,83 @@ function grantProblem(g: DraftGrant): string | null {
   return g.approvedOpenId && g.verifiedOpenId === g.approvedOpenId ? null : 'ACCOUNT_NOT_VERIFIED';
 }
 
+interface Box { type: string; start: number; end: number }
+const VIDEO_CODECS = ['avc1', 'avc3', 'hvc1', 'hev1', 'vp08', 'vp09'];
+
+/** [from, to) 를 빈틈없이 채우는 MP4 상자 목록. 크기가 맞지 않으면 예외 */
+function readBoxes(v: DataView, from: number, to: number): Box[] {
+  const list: Box[] = [];
+  for (let at = from; at < to;) {
+    const size32 = v.getUint32(at);
+    const size = size32 === 1 ? Number(v.getBigUint64(at + 8)) : size32 === 0 ? to - at : size32;
+    const start = at + (size32 === 1 ? 16 : 8);
+    if (at + size < start || at + size > to) throw new RangeError('box');
+    list.push({ type: fourcc(v, at + 4), start, end: at + size });
+    at += size;
+  }
+  return list;
+}
+const fourcc = (v: DataView, at: number) => String.fromCharCode(...[0, 1, 2, 3].map((i) => v.getUint8(at + i)));
+
+/**
+ * 전송 전 구조 검사: ftyp·moov·mdat 가 있고, 영상 트랙의 표본이 mdat 안의 실제 데이터를 가리켜야 한다.
+ * 디코딩은 하지 않으므로 재생 가능 여부·길이·해상도는 보장하지 않는다. 조각 MP4(moof)와 MOV 는 받지 않는다.
+ */
+function mp4Problem(bytes: Uint8Array): string | null {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const top = readBoxes(v, 0, v.byteLength);
+  const moov = top.filter((b) => b.type === 'moov');
+  if (top[0]?.type !== 'ftyp' || fourcc(v, top[0].start) === 'qt  ' || moov.length !== 1) return 'NOT_MP4';
+  const mdats = top.filter((b) => b.type === 'mdat');
+
+  const hasVideo = (trak: Box): boolean => {
+    /** 경로의 상자를 1개씩 따라간다. 없으면 예외 */
+    const find = (parent: Box, ...path: string[]): Box => path.reduce((p, type) => {
+      const hit = readBoxes(v, p.start, p.end).find((b) => b.type === type);
+      if (!hit) throw new RangeError(type);
+      return hit;
+    }, parent);
+    const mdia = find(trak, 'mdia');
+    if (fourcc(v, find(mdia, 'hdlr').start + 8) !== 'vide') return false;
+    const stbl = find(mdia, 'minf', 'stbl');
+    const inside = readBoxes(v, stbl.start, stbl.end);
+    /** 표 상자의 n번째 32비트 값. 상자 밖을 읽으면 예외 */
+    const u32 = (box: Box, n: number) => {
+      if (box.start + n * 4 + 4 > box.end) throw new RangeError(box.type);
+      return v.getUint32(box.start + n * 4);
+    };
+
+    const stsd = find(stbl, 'stsd');
+    if (u32(stsd, 1) < 1 || !VIDEO_CODECS.includes(readBoxes(v, stsd.start + 8, stsd.end)[0]?.type ?? '')) return false;
+
+    const stsz = find(stbl, 'stsz');
+    const [fixed, samples] = [u32(stsz, 1), u32(stsz, 2)];
+    if (samples < 1) return false;
+    const first = fixed || u32(stsz, 3);
+    let total = fixed * samples;
+    if (!fixed) for (let i = 0; i < samples; i++) total += u32(stsz, 3 + i);
+    if (first < 1 || total > mdats.reduce((sum, m) => sum + m.end - m.start, 0)) return false;
+
+    const table = inside.find((b) => b.type === 'stco' || b.type === 'co64');
+    const chunks = table ? u32(table, 1) : 0;
+    if (!table || chunks < 1) return false;
+    const wide = table.type === 'co64';
+    const offset = (i: number) => (wide ? u32(table, 2 + i * 2) * 2 ** 32 + u32(table, 3 + i * 2) : u32(table, 2 + i));
+    const inMdat = (from: number, size: number) => mdats.some((m) => from >= m.start && from + size <= m.end);
+    for (let i = 0; i < chunks; i++) if (!inMdat(offset(i), 1)) return false;
+    return inMdat(offset(0), first) && bytes.subarray(offset(0), offset(0) + first).some((b) => b !== 0);
+  };
+  return readBoxes(v, moov[0].start, moov[0].end).filter((b) => b.type === 'trak').some(hasVideo) ? null : 'NO_VIDEO_TRACK';
+}
+
 function videoProblem({ bytes, patientFree }: DraftVideo): string | null {
   if (patientFree !== true) return 'PATIENT_CHECK_MISSING';
   if (bytes.length < MIN_VIDEO_BYTES || bytes.length > MAX_VIDEO_BYTES) return 'VIDEO_SIZE';
-  return String.fromCharCode(...bytes.subarray(4, 8)) === 'ftyp' ? null : 'NOT_MP4';
+  try {
+    return mp4Problem(bytes);
+  } catch {
+    return 'NOT_MP4'; // 상자 크기가 어긋나거나 파일이 잘림
+  }
 }
 
 /** 공식 호스트·경로와 글자까지 같고 정규화해도 바뀌지 않는 주소만 허용. 다르면 파일을 보내지 않는다 */
@@ -72,7 +145,7 @@ export function isUploadUrl(raw: unknown): raw is string {
 /** 공급사 오류 코드 → 정해진 코드. 표에 없는 값은 옮기지 않는다 */
 const ERRORS = new Map([
   ['scope_not_authorized', 'SCOPE_NOT_AUTHORIZED'], ['access_token_invalid', 'TOKEN_INVALID'], ['rate_limit_exceeded', 'RATE_LIMITED'],
-  ['spam_risk_too_many_pending_share', 'TOO_MANY_PENDING_DRAFTS'], ['invalid_params', 'INVALID_PARAMS'],
+  ['spam_risk_too_many_pending_share', 'TOO_MANY_PENDING_DRAFTS'], ['invalid_param', 'INVALID_PARAMS'], ['invalid_params', 'INVALID_PARAMS'],
   ['invalid_publish_id', 'PUBLISH_ID_INVALID'], ['token_not_authorized_for_specified_publish_id', 'PUBLISH_ID_OTHER_ACCOUNT'],
 ]);
 
@@ -100,9 +173,11 @@ export async function sendDraft(grant: DraftGrant, video: DraftVideo, { fetchFn,
     return { status: 'uncertain', code: 'INIT_NO_RESPONSE', publish_id: null };
   }
   if (!init.ok) {
+    // 3xx 는 본문에 알려진 오류 코드가 있어도 처리 여부를 알 수 없다
+    if (init.http >= 300 && init.http < 400) return { status: 'uncertain', code: 'INIT_REDIRECTED', publish_id: null };
     // 5xx·408 은 처리됐을 수 있으므로 오류 코드가 있어도 거부로 단정하지 않는다
     if (init.http < 500 && init.http !== 408 && (init.known || init.http >= 400)) return { status: 'rejected', code: init.known ?? 'INIT_REJECTED' };
-    return { status: 'uncertain', code: init.http >= 300 && init.http < 400 ? 'INIT_REDIRECTED' : 'INIT_UNCLEAR', publish_id: null };
+    return { status: 'uncertain', code: 'INIT_UNCLEAR', publish_id: null };
   }
   const { publish_id, upload_url } = init.data;
   if (!isPublishId(publish_id)) return { status: 'uncertain', code: 'PUBLISH_ID_MALFORMED', publish_id: null };

@@ -7,7 +7,22 @@ const STATUS = 'https://open.tiktokapis.com/v2/post/publish/status/fetch/';
 const URL_OK = 'https://open-upload.tiktokapis.com/video/?upload_id=67890&upload_token=ut-FAKE';
 const PID = 'v_inbox_file~v2.123456789';
 const GRANT = { accessToken: 'at-FAKE', scope: 'user.info.basic,video.upload', verifiedOpenId: 'oid-FAKE', approvedOpenId: 'oid-FAKE' };
-const mp4 = (size = MIN_VIDEO_BYTES) => { const b = new Uint8Array(size); b.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70]); return b; };
+const u32 = (...n: number[]) => n.flatMap((x) => [x >>> 24, (x >>> 16) & 255, (x >>> 8) & 255, x & 255]);
+const cc = (s: string) => [...s].map((c) => c.charCodeAt(0));
+const box = (type: string, ...body: number[][]) => { const b = body.flat(); return [...u32(b.length + 8), ...cc(type), ...b]; };
+/** ftyp + moov(트랙 1개, 표본 2개) + mdat. 구조만 맞춘 가상 영상이며 over 로 한 곳씩 망가뜨린다 */
+const mp4 = (size = MIN_VIDEO_BYTES, over: { brand?: string; handler?: string; codec?: string; samples?: number[]; chunk?: number; co64?: boolean; media?: number } = {}) => {
+  const { brand = 'isom', handler = 'vide', codec = 'avc1', samples = [16, 16], co64 = false, media = 1 } = over;
+  const ftyp = box('ftyp', cc(brand), u32(0), cc('isom'));
+  const moov = (at: number) => box('moov', box('trak', box('mdia', box('hdlr', u32(0, 0), cc(handler), u32(0, 0, 0)), box('minf', box('stbl',
+    box('stsd', u32(0, 1), box(codec, u32(0, 1))), box('stsz', u32(0, 0, samples.length, ...samples)),
+    co64 ? box('co64', u32(0, 1, 0, at)) : box('stco', u32(0, 1, at)))))));
+  const head = ftyp.length + moov(0).length;
+  const b = new Uint8Array(size);
+  b.set([...ftyp, ...moov(over.chunk ?? head + 8), ...u32(size - head), ...cc('mdat'), ...Array<number>(32).fill(media)]);
+  return b;
+};
+const ftypOnly = (rest: number[] = []) => { const b = new Uint8Array(MIN_VIDEO_BYTES); b.set([...box('ftyp', cc('isom'), u32(0), cc('isom')), ...rest]); return b; };
 const VIDEO = { bytes: mp4(), patientFree: true };
 const ok = (data: unknown) => Response.json({ data, error: { code: 'ok', message: '', log_id: 'log-FAKE' } });
 const err = (status: number, code: string) => Response.json({ error: { code, message: 'raw-FAKE at-FAKE' } }, { status });
@@ -52,10 +67,31 @@ it.each([
   ['VIDEO_SIZE', {}, { bytes: mp4(MIN_VIDEO_BYTES - 1) }],
   ['VIDEO_SIZE', {}, { bytes: mp4(MAX_VIDEO_BYTES + 1) }],
   ['NOT_MP4', {}, { bytes: new Uint8Array(MIN_VIDEO_BYTES) }],
+  ['NOT_MP4', {}, { bytes: ftypOnly() }], // ftyp 뒤가 0 뿐
+  ['NOT_MP4', {}, { bytes: ftypOnly([...u32(MIN_VIDEO_BYTES - 20), ...cc('mdat')]) }], // moov 없음
+  ['NOT_MP4', {}, { bytes: mp4(MIN_VIDEO_BYTES + 10).subarray(0, MIN_VIDEO_BYTES) }], // 잘린 파일
+  ['NOT_MP4', {}, { bytes: mp4(MIN_VIDEO_BYTES, { brand: 'qt  ' }) }],
+  ['NO_VIDEO_TRACK', {}, { bytes: ftypOnly([...box('moov'), ...u32(MIN_VIDEO_BYTES - 28), ...cc('mdat')]) }],
+  ['NO_VIDEO_TRACK', {}, { bytes: mp4(MIN_VIDEO_BYTES, { handler: 'soun' }) }],
+  ['NO_VIDEO_TRACK', {}, { bytes: mp4(MIN_VIDEO_BYTES, { codec: 'mp4a' }) }],
+  ['NO_VIDEO_TRACK', {}, { bytes: mp4(MIN_VIDEO_BYTES, { samples: [] }) }],
+  ['NO_VIDEO_TRACK', {}, { bytes: mp4(MIN_VIDEO_BYTES, { samples: [16, MIN_VIDEO_BYTES] }) }], // 표본이 mdat 보다 큼
+  ['NO_VIDEO_TRACK', {}, { bytes: mp4(MIN_VIDEO_BYTES, { chunk: 0 }) }], // mdat 밖을 가리킴
+  ['NO_VIDEO_TRACK', {}, { bytes: mp4(MIN_VIDEO_BYTES, { media: 0 }) }], // 표본이 0 뿐
 ])('사전 차단 %s: 요청 0회', async (code, grant, video) => {
   const r = await sendDraft({ ...GRANT, ...grant }, { ...VIDEO, ...video }, { fetchFn: mock(), savePublishId: async () => {} });
   expect(r).toEqual({ status: 'blocked', code });
   expect(calls).toHaveLength(0);
+});
+
+it('64비트 청크 표와 버퍼 중간에서 시작하는 영상도 받는다', async () => {
+  const shifted = new Uint8Array(MIN_VIDEO_BYTES + 5);
+  shifted.set(mp4(), 5);
+  for (const bytes of [mp4(MAX_VIDEO_BYTES, { co64: true }), shifted.subarray(5)]) {
+    calls = [];
+    const r = await sendDraft(GRANT, { ...VIDEO, bytes }, { fetchFn: mock(initOk(), new Response(null, { status: 201 })), savePublishId: async () => {} });
+    expect(r.status).toBe('file_sent');
+  }
 });
 
 it.each([
@@ -65,6 +101,9 @@ it.each([
   ['5xx', err(500, 'invalid_params'), 'uncertain', 'INIT_UNCLEAR'],
   ['408', err(408, 'x'), 'uncertain', 'INIT_UNCLEAR'],
   ['본문이 JSON 아님', new Response('raw-FAKE'), 'uncertain', 'INIT_UNCLEAR'],
+  ['공식 표기 invalid_param', err(400, 'invalid_param'), 'rejected', 'INVALID_PARAMS'],
+  ['알려진 오류 코드가 든 307', err(307, 'scope_not_authorized'), 'uncertain', 'INIT_REDIRECTED'],
+  ['알려진 오류 코드가 든 302', err(302, 'access_token_invalid'), 'uncertain', 'INIT_REDIRECTED'],
   ['redirect', new Response(null, { status: 307, headers: { location: URL_OK } }), 'uncertain', 'INIT_REDIRECTED'],
   ['응답 없음', new Error('raw-FAKE at-FAKE'), 'uncertain', 'INIT_NO_RESPONSE'],
   ['publish_id 이상', initOk({ publish_id: 'a b' }), 'uncertain', 'PUBLISH_ID_MALFORMED'],
