@@ -133,6 +133,23 @@ it.each<[string, () => Response]>([
   expect(posts).toHaveLength(1);
 });
 
+it.each<[string, number, Record<string, unknown>, string | null]>([
+  ['게시물 id', 400, { id: POST }, POST],
+  ['게시물 id(403)', 403, { id: POST }, POST],
+  ['게시물 id(200)', 200, { id: POST }, POST],
+  ['형식이 다른 id', 400, { id: '999_1' }, null],
+  ['post_id', 400, { post_id: POST }, null],
+  ['success', 400, { success: true }, null],
+])('거부 코드와 성공 신호가 섞이면 불확실로 남기고 다시 보내지 않는다: %s', async (_, status, extra, post_id) => {
+  const { store, rows } = memory();
+  const { f, posts } = meta({ feed: () => j(status, { ...extra, error: { code: 190, message: `원문 ${SECRET}` } }) });
+  const end = { status: 'uncertain', code: 'BAD_RESPONSE', post_id };
+  expect(await run(store, f)).toEqual(end);
+  expect(rows.get('m1')).toEqual(end);
+  expect(await run(store, f)).toMatchObject({ status: 'blocked', code: 'ALREADY_ATTEMPTED' });
+  expect(posts).toHaveLength(1);
+});
+
 it.each([[190, 'TOKEN_INVALID'], [200, 'PERMISSION_DENIED'], [100, 'API_ERROR'], [4, 'RATE_LIMITED']])('명확한 거부(%i)만 다시 시도할 수 있다', async (n, code) => {
   const { store } = memory();
   expect(await run(store, meta({ feed: err(400, n) }).f)).toEqual({ status: 'not_sent', code, post_id: null });

@@ -68,13 +68,13 @@ async function post(f: typeof fetch, token: string, message: string): Promise<At
     body = (await r.json()) as typeof body;
   } catch { return { status: 'uncertain', code: 'NO_RESPONSE', post_id: null }; }
   const code = int(body?.error?.code);
-  if (status >= 400 && status < 500 && code !== null && REFUSED(code)) {
+  // 거부로 보려면 본문이 오류뿐이어야 한다. id 등 다른 값이 섞이면 글이 만들어졌을 수 있어 재전송을 막는다
+  if (status >= 400 && status < 500 && code !== null && REFUSED(code) && Object.keys(body ?? {}).length === 1) {
     return { status: 'not_sent', code: failureCode(status, code, int(body?.error?.error_subcode)), post_id: null };
   }
-  const id = body?.id;
-  if (status !== 200 || body?.error || typeof id !== 'string' || !new RegExp(`^${TARGET.facebook}_\\d{1,32}$`).test(id)) {
-    return { status: 'uncertain', code: 'BAD_RESPONSE', post_id: null };
-  }
+  const id = typeof body?.id === 'string' && new RegExp(`^${TARGET.facebook}_\\d{1,32}$`).test(body.id) ? body.id : null;
+  // 모순된 응답이라도 이 페이지의 글 ID 가 있으면 사람이 확인할 수 있게 남긴다
+  if (status !== 200 || body?.error || !id) return { status: 'uncertain', code: 'BAD_RESPONSE', post_id: id };
   // 만들어진 글이 정말 미게시인지 다시 읽는다. 읽기 실패는 전송 실패가 아니므로 재전송하지 않는다
   let seen = 'DRAFT_UNVERIFIED';
   try {
