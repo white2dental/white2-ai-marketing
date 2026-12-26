@@ -1,8 +1,8 @@
 # YouTube 공식 채널 OAuth (읽기 전용) — 연결 코어
 
-**상태: 미연동.** 서버 코어와 모의 시험만 있습니다. 실제 Google 호출·동의·채널 확인은 한 번도 하지 않았습니다.
-운영 state 저장소도 연결하지 않았습니다. 환경변수를 모두 넣고 배포해도 시작·콜백은 `STATE_STORE_NOT_CONFIGURED` 로 거부됩니다(의도된 동작).
-시작 버튼과 마무리(POST)를 부르는 화면도 아직 없습니다.
+**상태: 미연동.** 서버 코어, state 저장소, 화면(운영 설정 → "YouTube 공식 채널 확인")까지 코드가 있고 모의 시험만 했습니다. 실제 Google 호출·동의·채널 확인은 한 번도 하지 않았습니다.
+확인에 성공해도 Google 토큰을 저장하지 않으므로 "연동"이 아니라 "공식 채널 계정이 맞는지 확인"입니다. 통계 수집·업로드는 없습니다.
+마이그레이션 `20261224000200_youtube_oauth_state.sql` 은 **운영 미적용**입니다(적용은 관리자 승인 후). 적용 전에는 시작이 `STATE_STORE_UNREACHABLE` 로 거부됩니다.
 
 - 대상: 공식 `@white_e` 채널 `UCb6Q3lR-8TW-d5q9PvKJ8Bw` 1개(코드 상수)
 - 권한: `https://www.googleapis.com/auth/youtube.readonly` 만. 더 넓은 권한이 돌아와도 거부
@@ -32,7 +32,7 @@ Google 콘솔의 "웹 애플리케이션" 클라이언트에 이 값 1개만 글
 - 성공 200 `{ ok: true, authorize_url }` + 쿠키. 화면은 `authorize_url` 로 이동만 합니다.
 - 실패 `{ ok: false, error }`: 401 `unauthorized` · 403 `forbidden` · 502 `upstream_unreachable` · 503 `NOT_CONFIGURED`/`STATE_STORE_NOT_CONFIGURED`/`STATE_STORE_UNREACHABLE` · 409 `WRONG_HOST`(운영 주소가 아님)
 
-**콜백 GET** `/api/youtube-oauth/callback` — Google 이 돌려보내는 주소. `/?youtube_oauth=<결과 코드>` 로 303 이동(주소창에 코드가 남지 않음).
+**콜백 GET** `/api/youtube-oauth/callback` — Google 이 돌려보내는 주소. `/settings?youtube_oauth=<결과 코드>` 로 303 이동(주소창에 코드가 남지 않음).
 정상이면 `CONFIRM_REQUIRED` 이고 코드는 암호화 쿠키로 옮깁니다. 이 단계에서는 Google 을 호출하지 않습니다.
 
 **콜백 POST** 같은 주소 — `Authorization: Bearer <지금 로그인 토큰>`. 화면이 `CONFIRM_REQUIRED` 를 받으면 바로 1회 호출합니다.
@@ -48,28 +48,27 @@ Google 콘솔의 "웹 애플리케이션" 클라이언트에 이 값 1개만 글
 | `CONSENT_DENIED` / `CODE_INVALID` / `TOKEN_EXCHANGE_FAILED` / `SCOPE_MISMATCH` | 동의 거부·교환 실패·권한 불일치 |
 | `CHANNEL_LOOKUP_FAILED` / `CHANNEL_NOT_APPROVED` | 조회 실패 / 공식 채널이 아님(0개·2개 이상·다음 페이지 있음 포함) |
 
-주소(`?youtube_oauth=`)의 결과 코드는 누구나 써넣을 수 있으므로 화면은 안내 문구로만 쓰고 연결 상태의 근거로 쓰면 안 됩니다.
+주소(`?youtube_oauth=`)의 결과 코드는 누구나 써넣을 수 있으므로 화면은 안내 문구로만 씁니다. 성공 코드는 콜백 POST 응답으로만 인정하고 주소에 있으면 무시합니다.
 
 ## 4. 보호 방식
 
-- **1회·10분**: 시작할 때 state 의 SHA-256 을 저장소에 등록하고, 소모에 성공한 한 요청만 계속합니다. 두 함수는 같은 주입 지점(`netlify/lib/youtube/state-store.ts`)에서 저장소를 받으며, 구현이 지킬 계약도 그 파일에 있습니다. 시험은 이 지점에 모의 저장소를 넣고 두 함수를 직접 호출합니다. 거부·실패도 소모합니다.
+- **1회·10분**: 시작할 때 state 의 SHA-256 을 저장소에 등록하고, 소모에 성공한 한 요청만 계속합니다. 두 함수는 같은 주입 지점(`netlify/lib/youtube/state-store.ts`)에서 저장소를 받으며, 운영 구현은 DB 함수 `svc_youtube_oauth_state_issue`·`svc_youtube_oauth_state_consume`(service_role 전용, 표는 private)입니다. 시험은 이 지점에 모의 저장소를 넣고 두 함수를 직접 호출합니다. 거부·실패도 소모합니다.
 - **현재 세션 결합**: 시작한 사용자 ID·로그인 세션 번호(`session_id`)·PKCE 값을 AES-256-GCM 으로 암호화해 HttpOnly·Secure·SameSite=Lax 쿠키에 둡니다(로그인 토큰은 넣지 않음). Google 이 보내는 GET 에는 지금 누가 로그인했는지가 없으므로, 교환은 POST 에서만 합니다. Supabase Auth `/auth/v1/user` 로 세션이 살아 있는지 확인하고 세션 번호·사용자·admin 권한을 대조합니다. 토큰 자동 갱신은 세션 번호가 같아 통과합니다.
-- **계정 전환**: 전환·재로그인·로그아웃 뒤 브라우저가 보내는 현재 토큰은 시작 세션과 달라 거부됩니다. 화면은 마무리 직전에 현재 로그인 토큰을 읽어 보내야 합니다. 서버는 브라우저 저장소를 볼 수 없으므로, 아직 살아 있는 시작 세션의 토큰을 따로 보관했다가 보내는 경우는 구분하지 못합니다(그 토큰 자체가 유효한 관리자 로그인이고, 암호화 쿠키도 함께 있어야 합니다). 이를 막으려고 공통 로그인을 바꾸지는 않습니다.
+- **계정 전환**: 전환·재로그인·로그아웃 뒤 브라우저가 보내는 현재 토큰은 시작 세션과 달라 거부됩니다. 화면은 마무리 직전에 현재 로그인 토큰을 읽어 보냅니다. 서버는 브라우저 저장소를 볼 수 없으므로, 아직 살아 있는 시작 세션의 토큰을 따로 보관했다가 보내는 경우는 구분하지 못합니다(그 토큰 자체가 유효한 관리자 로그인이고, 암호화 쿠키도 함께 있어야 합니다). 이를 막으려고 공통 로그인을 바꾸지는 않습니다.
 - **비노출**: Google 토큰은 함수 메모리에서만 씁니다. 코드는 GET→POST 사이에만 암호화 쿠키(남은 유효시간까지)로 옮기고, 둘 다 DB·응답 본문·로그에 남기지 않습니다. `access_type=online` 으로 갱신 토큰을 요청하지 않습니다.
 
 ## 5. 남은 일 (별도 작업)
 
-1. 운영 state 저장소 연결(별도 승인·별도 PR). 새 스키마가 필요하면 그 PR에서 다룹니다. 2차 시도의 DB 초안은 커밋 `bfa97b2` 에 있습니다(이 PR에서는 제거, 운영 미적용)
-2. 화면: 연결 버튼(시작 POST), `CONFIRM_REQUIRED` 일 때 콜백 POST 1회 호출, 결과 안내
-3. 토큰 암호화 저장·갱신·해제, 그 뒤 채널 통계 읽기. 업로드 권한은 별도 검토
-4. 실제 동의 1회로 운영 확인(PKCE 포함)
+1. 관리자 승인 후 운영 DB 적용, Google Cloud 웹 클라이언트 생성(1절 URI 등록, YouTube Data API v3 사용 설정, 동의 화면 시험 사용자 등록), 서버 환경변수 2개, 배포
+2. 실제 확인 1회(PKCE·쿠키 왕복 포함)
+3. 실제 연동: 토큰 암호화 저장·갱신·해제. 업로드에는 `youtube.upload` 동의가 새로 필요하므로, 읽기 전용 토큰을 먼저 저장하지 않고 업로드 권한과 함께 설계합니다(관리자가 동의를 두 번 하지 않게)
 
 근거 문서(작업 지시 지정): [웹 서버 OAuth](https://developers.google.com/identity/protocols/oauth2/web-server), [YouTube 인증](https://developers.google.com/youtube/data/guides/authentication).
-두 문서와의 대조는 **확인 실패**입니다. 3차 세션(2026-12-24)에서도 `developers.google.com` 이 네트워크 설정에 막혀 열리지 않았습니다. 아래는 코드가 쓰는 값이며, 클라이언트 등록 전에 문서와 대조해야 합니다.
+이 세션에서는 `developers.google.com` 이 네트워크 설정에 막혀 직접 대조하지 못했습니다. GPT 가 2026-12-24 웹 서버 OAuth 문서와 channels.list 문서를 대조해 방향이 일치하고 REST 호스트는 `youtube.googleapis.com` 이라고 보고했습니다(아래 값에 반영). 실제 호출로는 확인하지 않았습니다.
 
 | 대조할 항목 | 코드 값 |
 |---|---|
 | 동의 주소 | `https://accounts.google.com/o/oauth2/v2/auth` |
 | 동의 매개변수 | `client_id` `redirect_uri` `response_type=code` `scope` `state` `code_challenge` `code_challenge_method=S256` `access_type=online` `prompt=select_account consent` |
 | 교환 | `POST https://oauth2.googleapis.com/token` — `grant_type=authorization_code` `code` `redirect_uri` `client_id` `client_secret` `code_verifier` |
-| 채널 조회 | `GET https://www.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=50` |
+| 채널 조회 | `GET https://youtube.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=50` |

@@ -23,7 +23,7 @@ export const STATE_TTL_MS = 10 * 60 * 1000;
 
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const CHANNELS_URL = 'https://www.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=50';
+const CHANNELS_URL = 'https://youtube.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=50';
 const GOOGLE_TIMEOUT_MS = 8000;
 const AUTH_TIMEOUT_MS = 5000;
 const MAX_CODE_CHARS = 1024; // 암호화 쿠키 한도(4KB) 안
@@ -174,7 +174,7 @@ export async function handleCallback(req: Request, deps: OAuthDeps): Promise<Res
   const { result, cookie = CLEAR_COOKIE } = await receive(req, deps);
   return new Response(null, {
     status: 303,
-    headers: { location: `/?youtube_oauth=${result}`, 'set-cookie': cookie, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
+    headers: { location: `/settings?youtube_oauth=${result}`, 'set-cookie': cookie, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
   });
 }
 
