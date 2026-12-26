@@ -1,7 +1,7 @@
 # YouTube 공식 채널 OAuth (읽기 전용) — 연결 코어
 
 **상태: 미연동.** 서버 코어, state 저장소, 화면(운영 설정 → "YouTube 공식 채널 확인")까지 코드가 있고 모의 시험만 했습니다. 실제 Google 호출·동의·채널 확인은 한 번도 하지 않았습니다.
-확인에 성공해도 Google 토큰을 저장하지 않으므로 "연동"이 아니라 "공식 채널 계정이 맞는지 확인"입니다. 통계 수집·업로드는 없습니다.
+확인에 성공해도 Google 토큰을 저장하지 않으므로 "연동"이 아니라 "공식 채널 계정이 맞는지 확인"입니다. 통계 수집은 없고, 업로드는 연결되지 않은 코어만 있습니다(6절).
 마이그레이션 `20261224000200_youtube_oauth_state.sql` 은 **운영 미적용**입니다(적용은 관리자 승인 후). 적용 전에는 시작이 `STATE_STORE_UNREACHABLE` 로 거부됩니다.
 
 - 대상: 공식 `@white_e` 채널 `UCb6Q3lR-8TW-d5q9PvKJ8Bw` 1개(코드 상수)
@@ -72,3 +72,21 @@ Google 콘솔의 "웹 애플리케이션" 클라이언트에 이 값 1개만 글
 | 동의 매개변수 | `client_id` `redirect_uri` `response_type=code` `scope` `state` `code_challenge` `code_challenge_method=S256` `access_type=online` `prompt=select_account consent` |
 | 교환 | `POST https://oauth2.googleapis.com/token` — `grant_type=authorization_code` `code` `redirect_uri` `client_id` `client_secret` `code_verifier` |
 | 채널 조회 | `GET https://youtube.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=50` |
+
+## 6. 비공개 영상 업로드 코어 (미연동)
+
+`netlify/lib/youtube/private-upload.ts` 는 소형 MP4(32MiB 이하) 1개를 비공개로 보내는 서버 코어입니다. **실연동이 아닙니다**: 호출하는 함수·화면이 없고 모의 시험만 했으며, 실제 업로드는 0회입니다.
+
+- **전제(호출자가 지킬 계약)**: 관리자가 별도로 승인한 `youtube.upload` 동의와, 그 **같은 토큰**으로 한 공식 채널 확인. 채널 확인에 `youtube.readonly` 도 필요하므로 두 권한만 허용합니다. 1~4절의 읽기 전용 토큰은 쓸 수 없고 바뀌지도 않았습니다. 영상·문구의 콘텐츠 승인 확인도 호출자 몫입니다.
+- **고정 값**: `privacyStatus=private`, `notifySubscribers=false`. 공개·일부 공개·예약 기능은 없습니다.
+- **순서**: 세션 시작 1회 → 세션 주소 저장(`saveSession`, 구현 없음) → PUT 1회 → 응답의 채널 ID·비공개 확인.
+- **세션 주소**: `https://www.googleapis.com/upload/youtube/v3/videos` 와 글자까지 같고 query 가 `uploadType`·`upload_id`·`part`·`notifySubscribers` 뿐일 때만 씁니다. 업로드 권한이 있는 비밀이므로 저장 구현은 암호화해야 합니다.
+
+| 결과 | 뜻 |
+|---|---|
+| `blocked` / `not_sent` | 요청 없음 / 파일을 보내지 않음(영상 없음) |
+| `uncertain` | **성공 아님.** 308·시간 초과·PUT 오류·응답 불일치. 새로 업로드하지 말고 저장한 같은 세션의 상태부터 확인. `video_id` 가 있으면 사람이 그 영상의 채널·공개 상태도 확인 |
+| `uploaded_private` | 응답에서 공식 채널·비공개를 확인함(영상 처리 완료를 뜻하지는 않음) |
+
+남은 일(별도 작업): 업로드 동의·토큰 암호화 저장, 세션 저장과 같은 영상의 중복 실행 방지, 같은 세션 상태 확인, 화면, 실제 비공개 업로드 1회.
+근거 문서: [videos.insert](https://developers.google.com/youtube/data/reference/rest/v3/videos/insert), [재개 가능한 업로드](https://developers.google.com/youtube/data/guides/using_resumable_upload_protocol), [변경 이력](https://developers.google.com/youtube/data/revision_history). 작성 세션에서 `developers.google.com` 이 막혀 원문은 열지 못하고 검색 요약으로만 대조했습니다. 실제 세션 주소에 다른 query 가 붙으면 `SESSION_URL_REJECTED` 로 멈추므로 첫 실연동 때 확인해야 합니다.
