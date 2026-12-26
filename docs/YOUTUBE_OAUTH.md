@@ -1,7 +1,7 @@
 # YouTube 공식 채널 OAuth (읽기 전용) — 연결 코어
 
 **상태: 미연동.** 서버 코어, state 저장소, 화면(운영 설정 → "YouTube 공식 채널 확인")까지 코드가 있고 모의 시험만 했습니다. 실제 Google 호출·동의·채널 확인은 한 번도 하지 않았습니다.
-확인에 성공해도 Google 토큰을 저장하지 않으므로 "연동"이 아니라 "공식 채널 계정이 맞는지 확인"입니다. 통계 수집·업로드는 없습니다.
+확인에 성공해도 Google 토큰을 저장하지 않으므로 "연동"이 아니라 "공식 채널 계정이 맞는지 확인"입니다. 통계 수집은 없고, 업로드는 연결되지 않은 코어만 있습니다(6절).
 마이그레이션 `20261224000200_youtube_oauth_state.sql` 은 **운영 미적용**입니다(적용은 관리자 승인 후). 적용 전에는 시작이 `STATE_STORE_UNREACHABLE` 로 거부됩니다.
 
 - 대상: 공식 `@white_e` 채널 `UCb6Q3lR-8TW-d5q9PvKJ8Bw` 1개(코드 상수)
@@ -72,3 +72,17 @@ Google 콘솔의 "웹 애플리케이션" 클라이언트에 이 값 1개만 글
 | 동의 매개변수 | `client_id` `redirect_uri` `response_type=code` `scope` `state` `code_challenge` `code_challenge_method=S256` `access_type=online` `prompt=select_account consent` |
 | 교환 | `POST https://oauth2.googleapis.com/token` — `grant_type=authorization_code` `code` `redirect_uri` `client_id` `client_secret` `code_verifier` |
 | 채널 조회 | `GET https://youtube.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=50` |
+
+## 6. 비공개 영상 업로드 코어 (미연동)
+
+`netlify/lib/youtube/private-upload.ts` 는 소형 MP4(32MiB 이하) 1개를 비공개로 보내는 서버 코어입니다. **실연동이 아닙니다**: 호출하는 함수·화면이 없고 모의 시험만 했으며, 실제 업로드는 0회입니다.
+
+- **전제(호출자가 지킬 계약)**: 관리자가 별도로 승인한 `youtube.upload` 동의와, 그 **같은 토큰**으로 한 공식 채널 확인(`youtube.readonly`). 1~4절의 읽기 전용 토큰은 쓸 수 없습니다. 콘텐츠 승인 확인도 호출자 몫입니다.
+- **세션 주소**: 업로드 권한이 있는 비밀이므로 저장 구현(`saveSession`)은 암호화해야 합니다. 허용 규칙과 다르면 파일을 보내기 전에 `SESSION_URL_REJECTED` 로 멈춥니다.
+- **결과**: `blocked`(요청 없음), `not_sent`(파일을 보내지 않음), `uploaded_private`(공식 채널·비공개 확인, 처리 완료는 아님), `uncertain`(**성공 아님** — 새로 업로드하지 말고 저장한 같은 세션의 상태부터 확인, `video_id` 가 있으면 사람이 그 영상도 확인).
+- **남은 일(별도 작업)**: 업로드 동의·토큰 암호화 저장, 세션 저장과 중복 실행 방지, 같은 세션 상태 확인, 화면, 실제 비공개 업로드 1회.
+
+공식 문서 대조(2026-12-26): `developers.google.com` 이 막혀 **원문은 모두 미검증**이고, 그 문서를 색인한 검색 요약만 봤습니다.
+
+- 요약과 일치: [변경 이력](https://developers.google.com/youtube/data/revision_history) 2026-11-02(비심사 프로젝트의 비공개 제한 폐지, `privacyStatus` 생략 시 public), [videos.insert](https://developers.google.com/youtube/data/reference/rest/v3/videos/insert) 기본값 public, [재개 가능한 업로드](https://developers.google.com/youtube/data/guides/using_resumable_upload_protocol)의 시작 200 + `Location`, 308 미완료
+- **미검증**: 문서의 세션 `Location` 예시와 코드의 허용 규칙(호스트·경로·query 이름)이 맞는지(예시를 찾지 못함)
