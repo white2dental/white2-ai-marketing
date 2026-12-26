@@ -36,4 +36,27 @@ open_id 는 앱마다 다르고 로그인해야만 알 수 있다. 그래서 확
 
 ## 확인 한계
 - 공식 문서([Login Kit Web](https://developers.tiktok.com/docs/en/login-kit-web), [Sandbox](https://developers.tiktok.com/docs/en/add-a-sandbox))는 개발 세션에서 직접 열리지 않아 검색 요약으로만 대조했다. 실제 응답 형식은 첫 인증에서 확인해야 한다.
-- 후속 `video.upload`(초안 전송, 최종 게시는 사용자가 앱에서 동의)는 별도 작업이다. Direct Post 는 제외한다. 내부 용도 앱이 심사에 맞는지는 TikTok 에 확인해야 한다.
+- `video.upload`(초안 전송, 최종 게시는 사용자가 앱에서 동의)는 아래 2단계의 코어만 있고 연결은 별도 작업이다. Direct Post 는 제외한다. 내부 용도 앱이 심사에 맞는지는 TikTok 에 확인해야 한다.
+
+## 2단계: 초안 영상 전송 코어 (미연동)
+`netlify/lib/tiktok/draft-upload.ts` 는 소형 MP4 1개를 TikTok 받은편지함에 초안으로 보내는 서버 코어다. **부르는 함수·화면이 없고 모의 시험만 했으며 실제 전송은 0회다.**
+
+- **전제(호출자 몫)**: `video.upload` 동의를 받은 토큰과, 그 **같은 토큰**으로 확인한 open_id 가 확정 계정과 같을 것. 1단계 토큰(`user.info.basic`)은 쓸 수 없다. 환자가 나오지 않는 영상인지는 사람이 확인해 `patientFree` 로 넘긴다(코드는 판별하지 못함)
+- **요청**: `FILE_UPLOAD`, 1~10MB, 단일 청크(`video_size`=`chunk_size`=실제 바이트). 업로드 주소는 `https://open-upload.tiktokapis.com/video/` 만 허용하고 리디렉션은 따라가지 않는다. PUT 에는 토큰을 보내지 않는다. 업로드 주소는 권한이 있는 비밀이라 결과에 넣지 않는다
+- **영상 검사(요청 전)**: MP4 상자 구조가 파일 끝까지 맞고, 영상 트랙(H.264·H.265·VP8·VP9)의 표본이 `mdat` 안의 데이터를 가리켜야 한다. 아니면 `NOT_MP4`·`NO_VIDEO_TRACK` 으로 막는다. 디코딩은 하지 않아 재생 가능 여부·길이·해상도·프레임은 TikTok 의 검사에 맡긴다. 조각 MP4 와 MOV 는 받지 않는다
+- **생성 응답**: 3xx 는 본문에 오류 코드가 있어도 `uncertain` 이다
+
+| `sendDraft` 결과 | 뜻과 다음 행동 |
+|---|---|
+| `blocked` / `rejected` | 요청 없음 / TikTok 이 생성을 거부함 |
+| `not_sent` | 생성됐지만 파일은 보내지 않음 |
+| `file_sent` | PUT 201. **파일 전송만 완료**, 초안 도착은 상태 조회로 확인 |
+| `uncertain` | 성공 아님. **다시 보내지 않는다.** `publish_id` 가 있으면 상태 조회, 없으면 사람이 앱에서 확인 |
+
+`fetchDraftStatus`(저장된 `publish_id`): `processing` → `in_inbox`(SEND_TO_USER_INBOX, 초안 도착) → `published_by_user`(PUBLISH_COMPLETE, 사용자가 앱에서 게시. 공개 범위는 알 수 없음). `failed` 는 TikTok 이 알린 실패, `unknown` 은 조회를 못 한 것이다.
+
+**남은 일(각각 별도 승인)**: `video.upload` 추가 동의·앱 설정, 토큰 읽기·갱신, `publish_id` 저장과 동시 실행 방지, 서버 연결·화면, 실제 Sandbox 시험.
+
+**공식 문서 대조(2026-12-26)**: `developers.tiktok.com` 이 막혀 원문과 2026-12-16 개정 여부는 **확인 실패**, 검색 요약만 봤다.
+- 요약과 일치: [초안 생성](https://developers.tiktok.com/docs/en/content-posting-api-reference-upload-video/) 주소·필드·주소 256자, [전송](https://developers.tiktok.com/docs/en/content-posting-api-media-transfer-guide) 헤더와 201/206, 5MB 미만은 통째로·청크 5~64MB, [상태](https://developers.tiktok.com/docs/en/content-posting-api-reference-get-video-status/) 값의 뜻, 지원 코덱, 오류 코드 `invalid_param`(2차에서 표기를 바로잡음, 이전 표기도 계속 인식)
+- 미검증: 실제 업로드 주소의 query 이름, `publish_id` 글자 종류, 실패 사유 목록. 전송 안내의 예시에는 `upload.us.tiktokapis.com` 도 있어, 실제로 그 호스트가 오면 전송 전에 `UPLOAD_URL_REJECTED` 로 멈춘다
