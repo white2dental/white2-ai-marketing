@@ -77,16 +77,12 @@ Google 콘솔의 "웹 애플리케이션" 클라이언트에 이 값 1개만 글
 
 `netlify/lib/youtube/private-upload.ts` 는 소형 MP4(32MiB 이하) 1개를 비공개로 보내는 서버 코어입니다. **실연동이 아닙니다**: 호출하는 함수·화면이 없고 모의 시험만 했으며, 실제 업로드는 0회입니다.
 
-- **전제(호출자가 지킬 계약)**: 관리자가 별도로 승인한 `youtube.upload` 동의와, 그 **같은 토큰**으로 한 공식 채널 확인. 채널 확인에 `youtube.readonly` 도 필요하므로 두 권한만 허용합니다. 1~4절의 읽기 전용 토큰은 쓸 수 없고 바뀌지도 않았습니다. 영상·문구의 콘텐츠 승인 확인도 호출자 몫입니다.
-- **고정 값**: `privacyStatus=private`, `notifySubscribers=false`. 공개·일부 공개·예약 기능은 없습니다.
-- **순서**: 세션 시작 1회 → 세션 주소 저장(`saveSession`, 구현 없음) → PUT 1회 → 응답의 채널 ID·비공개 확인.
-- **세션 주소**: `https://www.googleapis.com/upload/youtube/v3/videos` 와 글자까지 같고 query 가 `uploadType`·`upload_id`·`part`·`notifySubscribers` 뿐일 때만 씁니다. 업로드 권한이 있는 비밀이므로 저장 구현은 암호화해야 합니다.
+- **전제(호출자가 지킬 계약)**: 관리자가 별도로 승인한 `youtube.upload` 동의와, 그 **같은 토큰**으로 한 공식 채널 확인(`youtube.readonly`). 1~4절의 읽기 전용 토큰은 쓸 수 없습니다. 콘텐츠 승인 확인도 호출자 몫입니다.
+- **세션 주소**: 업로드 권한이 있는 비밀이므로 저장 구현(`saveSession`)은 암호화해야 합니다. 허용 규칙과 다르면 파일을 보내기 전에 `SESSION_URL_REJECTED` 로 멈춥니다.
+- **결과**: `blocked`(요청 없음), `not_sent`(파일을 보내지 않음), `uploaded_private`(공식 채널·비공개 확인, 처리 완료는 아님), `uncertain`(**성공 아님** — 새로 업로드하지 말고 저장한 같은 세션의 상태부터 확인, `video_id` 가 있으면 사람이 그 영상도 확인).
+- **남은 일(별도 작업)**: 업로드 동의·토큰 암호화 저장, 세션 저장과 중복 실행 방지, 같은 세션 상태 확인, 화면, 실제 비공개 업로드 1회.
 
-| 결과 | 뜻 |
-|---|---|
-| `blocked` / `not_sent` | 요청 없음 / 파일을 보내지 않음(영상 없음) |
-| `uncertain` | **성공 아님.** 308·시간 초과·PUT 오류·응답 불일치. 새로 업로드하지 말고 저장한 같은 세션의 상태부터 확인. `video_id` 가 있으면 사람이 그 영상의 채널·공개 상태도 확인 |
-| `uploaded_private` | 응답에서 공식 채널·비공개를 확인함(영상 처리 완료를 뜻하지는 않음) |
+공식 문서 대조(2026-12-26): `developers.google.com` 이 막혀 **원문은 모두 미검증**이고, 그 문서를 색인한 검색 요약만 봤습니다.
 
-남은 일(별도 작업): 업로드 동의·토큰 암호화 저장, 세션 저장과 같은 영상의 중복 실행 방지, 같은 세션 상태 확인, 화면, 실제 비공개 업로드 1회.
-근거 문서: [videos.insert](https://developers.google.com/youtube/data/reference/rest/v3/videos/insert), [재개 가능한 업로드](https://developers.google.com/youtube/data/guides/using_resumable_upload_protocol), [변경 이력](https://developers.google.com/youtube/data/revision_history). 작성 세션에서 `developers.google.com` 이 막혀 원문은 열지 못하고 검색 요약으로만 대조했습니다. 실제 세션 주소에 다른 query 가 붙으면 `SESSION_URL_REJECTED` 로 멈추므로 첫 실연동 때 확인해야 합니다.
+- 요약과 일치: [변경 이력](https://developers.google.com/youtube/data/revision_history) 2026-11-02(비심사 프로젝트의 비공개 제한 폐지, `privacyStatus` 생략 시 public), [videos.insert](https://developers.google.com/youtube/data/reference/rest/v3/videos/insert) 기본값 public, [재개 가능한 업로드](https://developers.google.com/youtube/data/guides/using_resumable_upload_protocol)의 시작 200 + `Location`, 308 미완료
+- **미검증**: 문서의 세션 `Location` 예시와 코드의 허용 규칙(호스트·경로·query 이름)이 맞는지(예시를 찾지 못함)
