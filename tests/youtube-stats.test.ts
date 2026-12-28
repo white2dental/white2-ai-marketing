@@ -13,7 +13,7 @@ vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => ({ auth: { getSes
 const SUPA = 'https://fake.supabase.test', KEY = 'fake-youtube-key', API = 'https://youtube.googleapis.com/youtube/v3/';
 const j = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
 const V1 = 'aaaaaaaaaa1', V2 = 'aaaaaaaaaa2';
-const video = (id: string, at: string, statistics: object, channelId = OFFICIAL_CHANNEL_ID) => ({ id, snippet: { title: `영상 ${id}`, publishedAt: at, channelId }, statistics });
+const video = (id: string, at: string, statistics: object, channelId = OFFICIAL_CHANNEL_ID) => ({ id, snippet: { title: `영상 ${id}`, publishedAt: at, channelId }, statistics, status: { privacyStatus: 'public' } });
 const channel = (statistics: object, id = OFFICIAL_CHANNEL_ID) => ({ items: [{ id, snippet: { title: '화이트' }, statistics, contentDetails: { relatedPlaylists: { uploads: 'UUx' } } }] });
 
 function world() {
@@ -58,7 +58,7 @@ it('공식 채널만 조회하고 키는 헤더로만 보낸다. 없는 숫자�
   expect(w.calls.map((c) => Object.fromEntries(c.url.searchParams))).toEqual([
     { part: 'snippet,statistics,contentDetails', id: OFFICIAL_CHANNEL_ID },
     { part: 'contentDetails', playlistId: 'UUx', maxResults: '10' },
-    { part: 'snippet,statistics', id: `${V1},${V2}` },
+    { part: 'snippet,statistics,status', id: `${V1},${V2}` },
   ]);
   for (const c of w.calls) {
     expect(c.url.href).not.toContain(KEY);
@@ -74,6 +74,15 @@ it('구독자 숨김은 null, 영상 0개는 목록을 조회하지 않고, 다�
   const o = world();
   o.videos = () => j(200, { items: [video(V1, '2026-12-01T00:00:00Z', {}, 'UCother'), video('zzzzzzzzzzz', '2026-12-01T00:00:00Z', {})] });
   expect((await call()).body.recent).toEqual([]);
+});
+
+it.each(['unlisted', 'private', 'unknown', undefined])('공개 상태가 아닌 영상 또는 상태 누락은 제외: %s', async (privacyStatus) => {
+  const w = world();
+  w.videos = () => j(200, { items: [video(V1, '2026-12-01T00:00:00Z', { viewCount: '10' }), { ...video(V2, '2026-12-02T00:00:00Z', { viewCount: '20' }), status: privacyStatus === undefined ? undefined : { privacyStatus } }] });
+  const r = await call();
+  expect(r.status).toBe(200);
+  expect(r.body.recent).toMatchObject([{ id: V1, views: 10 }]);
+  expect(JSON.stringify(r.body)).not.toContain(V2);
 });
 
 it.each<[string, string | null, string, string, string | undefined, number, string]>([

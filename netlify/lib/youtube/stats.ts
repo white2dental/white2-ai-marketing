@@ -73,9 +73,9 @@ export async function readYouTubeStats(key: string, fetchFn: typeof fetch): Prom
     .map((i) => obj(i.contentDetails).videoId).filter((v): v is string => typeof v === 'string' && VIDEO_ID.test(v));
   if (ids.length === 0) return { channel, recent: [] };
 
-  const recent = items(await get('videos', { part: 'snippet,statistics', id: ids.join(',') }))
-    // 요청한 영상 가운데 공식 채널 것만
-    .filter((v) => ids.includes(v.id as string) && obj(v.snippet).channelId === OFFICIAL_CHANNEL_ID)
+  const recent = items(await get('videos', { part: 'snippet,statistics,status', id: ids.join(',') }))
+    // 공개 상태가 명시된 공식 채널의 요청 영상만 표시한다(일부공개·비공개·누락 제외).
+    .filter((v) => ids.includes(v.id as string) && obj(v.snippet).channelId === OFFICIAL_CHANNEL_ID && obj(v.status).privacyStatus === 'public')
     .map((v) => {
       const n = obj(v.snippet), t = obj(v.statistics);
       return { id: v.id as string, title: text(n.title), published_at: text(n.publishedAt), views: count(t.viewCount), likes: count(t.likeCount), comments: count(t.commentCount) };
