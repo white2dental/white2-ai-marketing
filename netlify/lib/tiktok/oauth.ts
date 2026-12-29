@@ -3,7 +3,8 @@
  * 비밀·토큰·인증 코드·state 원문은 응답·로그·DB 에 남기지 않는다. 설정 3개가 모두 유효하기 전에는 TikTok 을 호출하지 않는다.
  * 연결할 계정이 확정되기 전의 로그인은 "계정 확인"이다: 이름·open_id 만 후보로 남기고 토큰은 저장 없이 바로 철회한다. owner 가 확정한 계정만 연결된다.
  */
-import { createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import type { Rpc } from '../worker/engine.ts';
 import { bearer, json, serviceRpc, verifyAdmin } from '../worker/server.ts';
 
 export const ORIGIN = 'https://white2-ai-marketing.netlify.app';
@@ -80,8 +81,9 @@ export async function handleTikTok(req: Request, fetchFn: typeof fetch = fetch):
   const session = sessionId(token);
   if (!session) return json(403, { ok: false, error: 'forbidden' });
 
-  const body = (await req.json().catch(() => null)) as { action?: unknown; open_id?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { action?: unknown; open_id?: unknown; connected_at?: unknown } | null;
   if (body) {
+    if (body.action === 'disconnect') return disconnect(fetchFn, cfg, rpc, user.userId, session, body.connected_at);
     if (body.action !== 'confirm' || typeof body.open_id !== 'string' || !body.open_id) return json(400, { ok: false, error: 'INVALID_INPUT' });
     try {
       const r = await rpc.call<RpcResult>('svc_tiktok_identity_confirm', { p_user: user.userId, p_session: session, p_open_id: body.open_id }, { timeoutMs: TIMEOUT_MS });
@@ -96,6 +98,7 @@ export async function handleTikTok(req: Request, fetchFn: typeof fetch = fetch):
   try {
     const r = await rpc.call<RpcResult>('svc_tiktok_oauth_begin',
       { p_state_hash: sha256(state), p_binder_hash: sha256(binder), p_user: user.userId, p_session: session }, { timeoutMs: TIMEOUT_MS });
+    if (r?.error === 'DISCONNECT_IN_PROGRESS' || r?.error === 'REVOKE_UNCONFIRMED') return json(409, { ok: false, error: r.error });
     if (r?.ok !== true) return json(403, { ok: false, error: 'OWNER_ONLY' });
   } catch {
     return json(502, { ok: false, error: 'STORE_UNAVAILABLE' });
@@ -105,6 +108,38 @@ export async function handleTikTok(req: Request, fetchFn: typeof fetch = fetch):
     client_key: cfg.clientKey, scope: SCOPE, response_type: 'code', redirect_uri: REDIRECT_URI, state, disable_auto_auth: '1',
   }).toString();
   return json(200, { ok: true, authorize_url: url.toString() }, { 'set-cookie': cookie(binder, 600) });
+}
+
+interface Begun extends RpcResult { revoked?: boolean; id: string; open_id: string; access_enc: string; refresh_enc: string; access_expired: boolean }
+
+/** 연결 해제(owner): 화면에서 본 연결만 DB 에서 먼저 지우고 철회를 1회 시도한다. 철회가 확인된 때만 ok */
+async function disconnect(fetchFn: typeof fetch, cfg: Config, rpc: Rpc, user: string, session: string, version: unknown): Promise<Response> {
+  if (typeof version !== 'string' || !/^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)$/.test(version)) return json(400, { ok: false, error: 'INVALID_INPUT' });
+  const done = (revoked: boolean) => (revoked ? json(200, { ok: true, local: 'deleted', remote: 'revoked' })
+    : json(502, { ok: false, error: 'REVOKE_UNCONFIRMED', local: 'deleted', remote: 'unconfirmed', manual_revoke: true }));
+  const r = await rpc.call<Begun>('svc_tiktok_disconnect_begin', { p_user: user, p_session: session, p_version: version }, { timeoutMs: TIMEOUT_MS }).catch(() => null);
+  if (!r) return json(502, { ok: false, error: 'STORE_UNAVAILABLE' }); // 지워졌는지 모름: 같은 요청을 다시 보내면 결과만 준다
+  if (r.error === 'ALREADY_DISCONNECTED') return done(r.revoked === true);
+  if (r.ok !== true) return r.error === 'FORBIDDEN' ? json(403, { ok: false, error: 'OWNER_ONLY' }) : json(409, { ok: false, error: r.error });
+  const open = (enc: string, kind: string) => { // encryptToken 의 역. 키·용도·계정이 다르면 예외
+    const [iv, data, tag] = enc.split('.').slice(1).map((x) => Buffer.from(x, 'base64url'));
+    const d = createDecipheriv('aes-256-gcm', cfg.encKey, iv, { authTagLength: 16 }).setAAD(Buffer.from(`tiktok:sandbox:${kind}:${r.open_id}`)).setAuthTag(tag);
+    return d.update(data).toString('utf8') + d.final('utf8');
+  };
+  let revoked = false;
+  try {
+    let access: string | null;
+    if (r.access_expired) { // 만료된 토큰은 1회만 갱신해 철회한다(새 토큰은 저장하지 않음)
+      const t = await call(fetchFn, '/oauth/token/', {
+        method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_key: cfg.clientKey, client_secret: cfg.clientSecret, grant_type: 'refresh_token', refresh_token: open(r.refresh_enc, 'refresh') }).toString(),
+      });
+      access = t.open_id === r.open_id ? str(t.access_token) : null;
+    } else access = open(r.access_enc, 'access');
+    revoked = !!access && await revokeToken(fetchFn, cfg, access);
+  } catch { /* 미확인 */ }
+  const saved = await rpc.call<RpcResult>('svc_tiktok_disconnect_finish', { p_id: r.id, p_revoked: revoked }, { timeoutMs: TIMEOUT_MS }).catch(() => null);
+  return done(revoked && saved?.ok === true); // 기록 실패도 미확인
 }
 
 /** GET 콜백 — 결과 코드만 붙여 설정 화면으로 돌려보낸다(code·state 가 주소창·Referer 에 남지 않게 303) */
@@ -206,16 +241,15 @@ async function account(fetchFn: typeof fetch, t: Record<string, unknown>, access
   return { openId, name, scopes };
 }
 
-/** 권한 철회. 성공 응답은 본문이 비어 있을 수 있어 상태 코드와 오류 코드만 본다 */
+/** 권한 철회. 200 이고 본문이 0바이트이거나 빈 JSON 객체일 때만 성공(공백만 있는 본문은 실패) */
 async function revokeToken(fetchFn: typeof fetch, cfg: Config, access: string): Promise<boolean> {
   try {
     const res = await fetchFn(`${API}/oauth/revoke/`, {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
       body: new URLSearchParams({ client_key: cfg.clientKey, client_secret: cfg.clientSecret, token: access }).toString(),
     });
-    const text = await res.text();
-    const err = text ? (JSON.parse(text) as { error?: { code?: unknown } | string } | null)?.error : null;
-    return res.ok && (!err || (typeof err === 'object' && err.code === 'ok'));
+    const raw = Buffer.from(await res.arrayBuffer());
+    return res.status === 200 && (raw.length === 0 || JSON.stringify(JSON.parse(raw.toString('utf8'))) === '{}');
   } catch {
     return false;
   }

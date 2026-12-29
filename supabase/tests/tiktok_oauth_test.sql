@@ -158,3 +158,79 @@ do $$ begin
     or exists (select 1 from public.audit_logs where action = 'tiktok.connect' and details::text ~ 'v1\.|"o[12]"') then raise exception 'FAIL audit'; end if;
   raise notice 'TIKTOK OAUTH TESTS PASSED';
 end $$;
+
+-- 연결 해제(확정 계정·연결 = o2). 한 트랜잭션에서는 now() 가 같아 버전을 직접 벌린다
+insert into auth.sessions select * from keep;
+create function pg_temp.off(v timestamptz, s int default 1) returns jsonb language sql as $$
+  select public.svc_tiktok_disconnect_begin(('00000000-0000-0000-0000-00000000000' || s)::uuid, ('10000000-0000-0000-0000-00000000000' || s)::uuid, v) $$;
+create function pg_temp.fin(r jsonb, ok boolean) returns text language sql as $$
+  select coalesce(x ->> 'error', 'ok') from public.svc_tiktok_disconnect_finish((r ->> 'id')::uuid, ok) x $$;
+create function pg_temp.conn(p text, n int) returns timestamptz language plpgsql as $$
+declare v timestamptz := now() + make_interval(secs => n);
+begin
+  update private.tiktok_disconnects set revoked = true; -- 시험 준비용
+  perform pg_temp.start(p); perform pg_temp.eat(p); perform pg_temp.eq(pg_temp.save(p, 'o2'), 'ok', p);
+  update private.tiktok_connections set connected_at = v;
+  return v;
+end $$;
+do $$ declare v1 timestamptz; v2 timestamptz; r jsonb; f text; x text; begin
+  foreach x in array array['anon', 'authenticated', 'service_role'] loop
+    foreach f in array array['disconnect_begin(uuid,uuid,timestamptz)', 'disconnect_finish(uuid,boolean)', 'oauth_begin(text,text,uuid,uuid)'] loop
+      if has_function_privilege(x, 'public.svc_tiktok_' || f, 'execute') <> (x = 'service_role') then raise exception 'FAIL privilege % %', x, f; end if;
+    end loop;
+    if has_table_privilege(x, 'private.tiktok_disconnects', 'select,insert,update,delete') then raise exception 'FAIL table %', x; end if;
+  end loop;
+  if not (select relrowsecurity from pg_class where oid = 'private.tiktok_disconnects'::regclass) then raise exception 'FAIL rls'; end if;
+  delete from private.tiktok_oauth_states;
+  v1 := pg_temp.conn('d0', 0);
+  update public.admin_users set role = 'admin' where user_id = '00000000-0000-0000-0000-000000000004';
+  perform pg_temp.eq(pg_temp.off(v1, 4) ->> 'error', 'FORBIDDEN', 'admin');
+  perform pg_temp.eq(pg_temp.off(null) ->> 'error', 'CONNECTION_CHANGED', 'no version');
+  perform pg_temp.approve('o1');
+  perform pg_temp.eq(pg_temp.off(v1) ->> 'error', 'ACCOUNT_MISMATCH', 'not approved');
+  perform pg_temp.approve('o2');
+  -- 소비 뒤 5분까지: 같은 사용자가 새로 시작해도 처리 중인 콜백이 보인다. 재연결되면 예전 버전으로 해제할 수 없다
+  perform pg_temp.start('d1'); perform pg_temp.eat('d1');
+  foreach x in array array['0 seconds', '2 minutes 1 second', '4 minutes 59 seconds'] loop
+    update private.tiktok_oauth_states set consumed_at = now() - x::interval where state_hash = pg_temp.h('d1');
+    perform pg_temp.start('d2');
+    perform pg_temp.eq(pg_temp.off(v1) ->> 'error', 'CONNECT_IN_PROGRESS', 'callback in flight ' || x);
+  end loop;
+  perform pg_temp.eq(pg_temp.save('d1', 'o2'), 'ok', 'reconnect');
+  v2 := now() + interval '1 second'; update private.tiktok_connections set connected_at = v2;
+  perform pg_temp.eq(pg_temp.off(v1) ->> 'error', 'CONNECTION_CHANGED', 'old version');
+  r := pg_temp.off(v2);
+  perform pg_temp.eq(concat_ws(' ', r ->> 'open_id', r ->> 'access_enc', r ->> 'refresh_enc', r ->> 'access_expired'), 'o2 v1.aa.bb.cc v1.dd.ee.ff false', 'begin');
+  perform pg_temp.eq(public.svc_tiktok_connection_status() ->> 'connection', null, 'tokens deleted');
+  perform pg_temp.eq(pg_temp.eat('d2'), 'STATE_INVALID', 'earlier start invalidated');
+  perform pg_temp.eq(pg_temp.start('d3') ->> 'error', 'DISCONNECT_IN_PROGRESS', 'start blocked');
+  perform pg_temp.eq(pg_temp.off(v2)::text, '{"ok": false, "error": "DISCONNECT_IN_PROGRESS", "revoked": false}'::jsonb::text, 'repeat gets no token');
+  perform pg_temp.eq(pg_temp.fin(r, true), 'ok', 'finish');
+  perform pg_temp.eq(pg_temp.fin(r, false), 'NOT_PENDING', 'finish once');
+  perform pg_temp.eq(pg_temp.start('d4') ->> 'ok', 'true', 'reconnect allowed after confirmed revoke');
+  v1 := pg_temp.conn('d5', 2);
+  perform pg_temp.eq(pg_temp.off(v2) ->> 'revoked', 'true', 'late repeat');
+  perform pg_temp.eq((select connected_at from private.tiktok_connections)::text, v1::text, 'new connection kept');
+  update private.tiktok_connections set access_expires_at = now();
+  r := pg_temp.off(v1);
+  perform pg_temp.eq(r ->> 'access_expired', 'true', 'expired');
+  perform pg_temp.eq(pg_temp.fin(r, null), 'ok', 'null result');
+  perform pg_temp.eq(pg_temp.off(v1) ->> 'revoked', 'false', 'null is not revoked');
+  perform pg_temp.eq(pg_temp.start('d6') ->> 'error', 'DISCONNECT_IN_PROGRESS', 'late revoke may land');
+  -- 철회 미확인·중단은 시간이 아무리 지나도 재연결을 풀지 않는다
+  update private.tiktok_disconnects set started_at = now() - interval '1 year';
+  perform pg_temp.eq(pg_temp.start('d6') ->> 'error', 'REVOKE_UNCONFIRMED', 'time never unblocks');
+  perform pg_temp.eq(pg_temp.fin(r, true), 'NOT_PENDING', 'result is final');
+  perform pg_temp.eq(pg_temp.eat('d6'), 'STATE_INVALID', 'no state while blocked');
+  v2 := pg_temp.conn('d7', 3); r := pg_temp.off(v2); -- 서버가 도중에 멈춘 해제
+  update private.tiktok_disconnects set started_at = now() - interval '1 year';
+  perform pg_temp.eq(pg_temp.start('d8') ->> 'error', 'REVOKE_UNCONFIRMED', 'crash never unblocks');
+  v1 := pg_temp.conn('d8', 4);
+  perform pg_temp.eq(pg_temp.off(v2) ->> 'error', 'ALREADY_DISCONNECTED', 'crash: unconfirmed');
+  perform pg_temp.off(v1);
+  perform pg_temp.eq(pg_temp.fin(r, true), 'NOT_PENDING', 'older finish');
+  if (select count(*) from public.audit_logs where action like 'tiktok.disconnect%' and details::text !~ 'v1\.|"o[12]"') <> 6 then raise exception 'FAIL audit'; end if;
+  update public.admin_users set role = 'editor' where user_id = '00000000-0000-0000-0000-000000000004';
+  delete from auth.sessions where user_id = '00000000-0000-0000-0000-000000000001';
+  raise notice 'TIKTOK DISCONNECT TESTS PASSED';
+end $$;
