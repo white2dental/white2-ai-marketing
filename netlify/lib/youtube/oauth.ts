@@ -158,7 +158,8 @@ export async function handleStart(req: Request, deps: OAuthDeps): Promise<Respon
 export type CallbackResult =
   | 'CHANNEL_VERIFIED_NOT_CONNECTED' | 'NOT_CONFIGURED' | 'STATE_STORE_NOT_CONFIGURED' | 'STATE_STORE_UNREACHABLE'
   | 'STATE_INVALID' | 'STATE_EXPIRED' | 'STATE_ALREADY_USED' | 'ADMIN_SESSION_INVALID' | 'ADMIN_CHECK_UNREACHABLE'
-  | 'CONFIRM_REQUIRED' | 'CONSENT_DENIED' | 'CODE_INVALID' | 'TOKEN_EXCHANGE_FAILED' | 'SCOPE_MISMATCH' | 'CHANNEL_LOOKUP_FAILED' | 'CHANNEL_NOT_APPROVED';
+  | 'CONFIRM_REQUIRED' | 'CONSENT_DENIED' | 'CODE_INVALID' | 'TOKEN_EXCHANGE_FAILED' | 'SCOPE_MISMATCH' | 'CHANNEL_LOOKUP_FAILED' | 'CHANNEL_NOT_APPROVED'
+  | 'CHANNEL_EMPTY' | 'CHANNEL_MULTIPLE' | 'CHANNEL_PAGINATED' | 'CHANNEL_RESPONSE_INVALID';
 
 /**
  * GET: Google 이 돌려보내는 주소. 코드 없는 주소로 303, 결과 코드만 넘긴다. 정상이면 CONFIRM_REQUIRED.
@@ -244,10 +245,15 @@ async function complete(req: Request, { store, fetchFn = fetch, now = Date.now }
 
   const channels = await googleJson(fetchFn, CHANNELS_URL, { headers: { authorization: `Bearer ${token.access_token}` } });
   if (!channels) return 'CHANNEL_LOOKUP_FAILED';
-  const items = channels.items as { id?: unknown }[] | undefined;
-  // 다음 페이지가 있으면 채널이 하나라고 확정할 수 없다
-  return !channels.nextPageToken && Array.isArray(items) && items.length === 1 && items[0]?.id === OFFICIAL_CHANNEL_ID
-    ? 'CHANNEL_VERIFIED_NOT_CONNECTED' : 'CHANNEL_NOT_APPROVED';
+  // 확인 실패의 종류만 돌려준다. 다른 채널 ID/원본 응답/토큰을 노출하지 않고 기존 단일 채널 승인 조건을 유지한다.
+  const { items, nextPageToken } = channels;
+  if (!Array.isArray(items)) return 'CHANNEL_RESPONSE_INVALID';
+  if (nextPageToken !== undefined && typeof nextPageToken !== 'string') return 'CHANNEL_RESPONSE_INVALID';
+  if (items.some((item: unknown) => !item || typeof item !== 'object' || typeof (item as { id?: unknown }).id !== 'string' || !(item as { id: string }).id)) return 'CHANNEL_RESPONSE_INVALID';
+  if (nextPageToken) return 'CHANNEL_PAGINATED';
+  if (items.length === 0) return 'CHANNEL_EMPTY';
+  if (items.length !== 1) return 'CHANNEL_MULTIPLE';
+  return items[0].id === OFFICIAL_CHANNEL_ID ? 'CHANNEL_VERIFIED_NOT_CONNECTED' : 'CHANNEL_NOT_APPROVED';
 }
 
 /** 오류 본문·예외에는 코드·토큰이 섞일 수 있어 내용을 버리고 null 만 돌려준다 */

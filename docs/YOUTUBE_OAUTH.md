@@ -1,6 +1,6 @@
 # YouTube 공식 채널 OAuth (읽기 전용) — 연결 코어
 
-**상태: 미연동.** 서버 코어, state 저장소, 화면(운영 설정 → "YouTube 공식 채널 확인")까지 코드가 있고 모의 시험만 했습니다. 실제 Google 호출·동의·채널 확인은 한 번도 하지 않았습니다.
+**상태: 미연동.** 2026-12-29 운영 사이트에서 실제 Google 동의 및 콜백 POST까지 진행했으나 `CHANNEL_NOT_APPROVED`를 반환했습니다. 공식 YouTube Studio 접근과 공식 채널 ID 확인은 별도로 성공했으나 API의 정확한 실패 유형은 미확인입니다(#85). 이 PR에서는 실패 유형을 분리하며 실제 재인증은 배포 이후에만 가능합니다.
 확인에 성공해도 Google 토큰을 저장하지 않으므로 "연동"이 아니라 "공식 채널 계정이 맞는지 확인"입니다. 통계 수집·업로드는 없습니다.
 마이그레이션 `20261224000200_youtube_oauth_state.sql` 은 **운영 미적용**입니다(적용은 관리자 승인 후). 적용 전에는 시작이 `STATE_STORE_UNREACHABLE` 로 거부됩니다.
 
@@ -46,7 +46,8 @@ Google 콘솔의 "웹 애플리케이션" 클라이언트에 이 값 1개만 글
 | `STATE_INVALID` / `STATE_EXPIRED` / `STATE_ALREADY_USED` | 위조·다른 브라우저 / 10분 초과 / 재사용 |
 | `ADMIN_SESSION_INVALID` / `ADMIN_CHECK_UNREACHABLE` | 로그아웃·계정 전환·재로그인·권한 변경 / 확인 불가 |
 | `CONSENT_DENIED` / `CODE_INVALID` / `TOKEN_EXCHANGE_FAILED` / `SCOPE_MISMATCH` | 동의 거부·교환 실패·권한 불일치 |
-| `CHANNEL_LOOKUP_FAILED` / `CHANNEL_NOT_APPROVED` | 조회 실패 / 공식 채널이 아님(0개·2개 이상·다음 페이지 있음 포함) |
+| `CHANNEL_LOOKUP_FAILED` / `CHANNEL_NOT_APPROVED` | 조회 실패 / 단일 채널 ID 불일치 |
+| `CHANNEL_EMPTY` / `CHANNEL_MULTIPLE` / `CHANNEL_PAGINATED` / `CHANNEL_RESPONSE_INVALID` | 조회된 채널 0개 / 복수 / 추가 페이지 / 형식 오류. 전부 409 거부; 채널 ID나 응답 원문은 반환하지 않음 |
 
 주소(`?youtube_oauth=`)의 결과 코드는 누구나 써넣을 수 있으므로 화면은 안내 문구로만 씁니다. 성공 코드는 콜백 POST 응답으로만 인정하고 주소에 있으면 무시합니다.
 
