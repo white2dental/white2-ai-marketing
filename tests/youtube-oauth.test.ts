@@ -75,7 +75,7 @@ async function begin() {
 async function noLeak(res: Response) {
   const text = await res.clone().text();
   const all = JSON.stringify([...res.headers]) + text + Buffer.from(cookieOf(res).slice(COOKIE.length + 1), 'base64url').toString('latin1');
-  for (const s of [CODE, GTOKEN, SECRET, LOGIN]) expect(all).not.toContain(s);
+  for (const s of [CODE, GTOKEN, SECRET, LOGIN, 'UCaaaaaaaaaaaaaaaaaaaaaa']) expect(all).not.toContain(s);
   expect(res.headers.get('cache-control')).toBe('no-store');
 }
 /** 콜백 GET: 항상 303, 결과 코드만. 계속할 때만 새 쿠키, 그 밖에는 삭제 */
@@ -281,12 +281,15 @@ it.each<[string, (w: World) => void, string, number]>([
   ['권한 없음', tok({ scope: undefined }), 'SCOPE_MISMATCH', 1],
   ['더 넓은 권한', tok({ scope: `${SCOPE} https://www.googleapis.com/auth/youtube.upload` }), 'SCOPE_MISMATCH', 1],
   ['채널 조회 거부', (w) => { w.channels = () => j(403, { error: GTOKEN }); }, 'CHANNEL_LOOKUP_FAILED', 2],
-  ['채널 없음', chan({ items: [] }), 'CHANNEL_NOT_APPROVED', 2],
-  ['items 누락', chan({}), 'CHANNEL_NOT_APPROVED', 2],
+  ['채널 없음', chan({ items: [] }), 'CHANNEL_EMPTY', 2],
+  ['items 누락', chan({}), 'CHANNEL_RESPONSE_INVALID', 2],
+  ['잘못된 channel item', chan({ items: [null] }), 'CHANNEL_RESPONSE_INVALID', 2],
+  ['잘못된 page token', chan({ items: [{ id: OFFICIAL_CHANNEL_ID }], nextPageToken: false }), 'CHANNEL_RESPONSE_INVALID', 2],
   ['다른 채널', chan({ items: [{ id: 'UCaaaaaaaaaaaaaaaaaaaaaa' }] }), 'CHANNEL_NOT_APPROVED', 2],
   ['대소문자만 다른 ID', chan({ items: [{ id: OFFICIAL_CHANNEL_ID.toLowerCase() }] }), 'CHANNEL_NOT_APPROVED', 2],
-  ['공식 채널 + 다른 채널', chan({ items: [{ id: OFFICIAL_CHANNEL_ID }, { id: 'UCb' }] }), 'CHANNEL_NOT_APPROVED', 2],
-  ['공식 채널 1건 + 다음 페이지', chan({ items: [{ id: OFFICIAL_CHANNEL_ID }], nextPageToken: 'p2' }), 'CHANNEL_NOT_APPROVED', 2],
+  ['공식 채널 + 다른 채널', chan({ items: [{ id: OFFICIAL_CHANNEL_ID }, { id: 'UCb' }] }), 'CHANNEL_MULTIPLE', 2],
+  ['공식 채널 1건 + 다음 페이지', chan({ items: [{ id: OFFICIAL_CHANNEL_ID }], nextPageToken: 'p2' }), 'CHANNEL_PAGINATED', 2],
+  ['0개 + 다음 페이지', chan({ items: [], nextPageToken: 'p2' }), 'CHANNEL_PAGINATED', 2],
 ])('Google 응답: %s', async (_n, change, expected, calls) => {
   const w = world(), s = await consented();
   change(w);
