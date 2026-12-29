@@ -278,9 +278,9 @@ it('화면 문구는 등록된 결과만 표시하고 서버가 보내는 모든
 it('연결 해제: 먼저 지우고 1회 철회, 빈 응답만 성공. 그 밖은 재시도 없이 미확인', async () => {
   role = 'owner';
   const v = '2026-12-29T01:02:03.123456+00:00';
-  const send = async (connected_at: unknown = v) => {
+  const send = async (connected_at: unknown = v, action = 'disconnect') => {
     calls = [];
-    const res = await handleTikTok(new Request(`${ORIGIN}/api/tiktok-oauth`, { method: 'POST', headers: { authorization: `Bearer ${JWT}` }, body: JSON.stringify({ action: 'disconnect', connected_at }) }), fetchMock);
+    const res = await handleTikTok(new Request(`${ORIGIN}/api/tiktok-oauth`, { method: 'POST', headers: { authorization: `Bearer ${JWT}` }, body: JSON.stringify({ action, connected_at }) }), fetchMock);
     const text = await res.text();
     for (const s of [...SECRETS, OID1, 'v1.']) expect(text + logs.join()).not.toContain(s);
     return [res.status, JSON.parse(text)];
@@ -297,7 +297,7 @@ it('연결 해제: 먼저 지우고 1회 철회, 빈 응답만 성공. 그 밖�
     expect(calls.slice(1).map((c) => c.url.split('/').filter(Boolean).pop())).toEqual(['svc_tiktok_disconnect_begin', 'revoke', 'svc_tiktok_disconnect_finish']);
     expect([bodyOf('disconnect_begin'), revokedToken(), bodyOf('disconnect_finish')]).toEqual([{ p_user: 'u1', p_session: SESSION, p_version: v }, ['at-FAKE'], { p_id: 'i1', p_revoked: true }]);
   }
-  for (const bad of [{ error: 'at-FAKE' }, { error: { code: 'ok' } }, { data: {} }, [], new Response('null'), new Response('<html>'), Response.json({}, { status: 400 }), new Response(null, { status: 204 }), new DOMException('at-FAKE', 'TimeoutError')]) {
+  for (const bad of [{ error: 'at-FAKE' }, { error: { code: 'ok' } }, { data: {} }, [], new Response('null'), new Response(' '), new Response('\r\n\t'), new Response('\uFEFF'), new Response('<html>'), Response.json({}, { status: 400 }), new Response(null, { status: 204 }), new DOMException('at-FAKE', 'TimeoutError')]) {
     replies['/oauth/revoke/'] = bad;
     expect(await send()).toEqual(unconfirmed);
     expect([revokedToken().length, bodyOf('disconnect_finish').p_revoked]).toEqual([1, false]);
@@ -325,6 +325,22 @@ it('연결 해제: 먼저 지우고 1회 철회, 빈 응답만 성공. 그 밖�
     expect([await send(), to('tiktokapis')]).toEqual([want, []]);
   }
   expect([(await send(null))[0], (await send('now'))[0], to('disconnect_begin').length]).toEqual([400, 400, 0]);
-  replies.oauth_begin = { ok: false, error: 'DISCONNECT_IN_PROGRESS' };
-  expect((await api('POST')).status).toBe(409);
+  // 철회 타임아웃 → 재연결 시도: 인증 주소·쿠키 없이 거부 → owner 의 직접 해제 확인
+  replies.disconnect_begin = begun;
+  replies['/oauth/revoke/'] = new DOMException('at-FAKE', 'TimeoutError');
+  expect(await send()).toEqual(unconfirmed);
+  for (const error of ['DISCONNECT_IN_PROGRESS', 'REVOKE_UNCONFIRMED']) {
+    replies.oauth_begin = { ok: false, error, connected_at: v };
+    const res = await api('POST');
+    expect([res.status, await res.json(), res.headers.get('set-cookie')]).toEqual([409, { ok: false, error, connected_at: v }, null]);
+  }
+  for (const [r, want] of [
+    [{ ok: true }, [200, { ok: true }]], [{ ok: false, error: 'FORBIDDEN' }, [403, { ok: false, error: 'OWNER_ONLY' }]], [new Error('v1.'), [502, { ok: false, error: 'STORE_UNAVAILABLE' }]],
+    ...['CONNECTION_CHANGED', 'DISCONNECT_IN_PROGRESS'].map((error) => [{ ok: false, error }, [409, { ok: false, error }]]),
+  ]) {
+    replies.disconnect_manual = r;
+    expect([await send(v, 'confirm_revoked'), to('tiktokapis')]).toEqual([want, []]);
+    expect(bodyOf('disconnect_manual')).toEqual({ p_user: 'u1', p_session: SESSION, p_version: v });
+  }
+  expect([(await send('now', 'confirm_revoked'))[0], to('disconnect_manual').length]).toEqual([400, 0]);
 });
