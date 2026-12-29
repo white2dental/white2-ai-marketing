@@ -83,7 +83,6 @@ export async function handleTikTok(req: Request, fetchFn: typeof fetch = fetch):
 
   const body = (await req.json().catch(() => null)) as { action?: unknown; open_id?: unknown; connected_at?: unknown } | null;
   if (body) {
-    if (body.action === 'confirm_revoked') return confirmRevoked(rpc, user.userId, session, body.connected_at);
     if (body.action === 'disconnect') return disconnect(fetchFn, cfg, rpc, user.userId, session, body.connected_at);
     if (body.action !== 'confirm' || typeof body.open_id !== 'string' || !body.open_id) return json(400, { ok: false, error: 'INVALID_INPUT' });
     try {
@@ -97,10 +96,9 @@ export async function handleTikTok(req: Request, fetchFn: typeof fetch = fetch):
 
   const state = randomBytes(32).toString('base64url'), binder = randomBytes(32).toString('base64url');
   try {
-    const r = await rpc.call<RpcResult & { connected_at?: string }>('svc_tiktok_oauth_begin',
+    const r = await rpc.call<RpcResult>('svc_tiktok_oauth_begin',
       { p_state_hash: sha256(state), p_binder_hash: sha256(binder), p_user: user.userId, p_session: session }, { timeoutMs: TIMEOUT_MS });
-    // connected_at: owner 가 직접 해제를 확인(confirm_revoked)할 때 쓰는 연결 버전
-    if (r?.error === 'DISCONNECT_IN_PROGRESS' || r?.error === 'REVOKE_UNCONFIRMED') return json(409, { ok: false, error: r.error, connected_at: r.connected_at });
+    if (r?.error === 'DISCONNECT_IN_PROGRESS' || r?.error === 'REVOKE_UNCONFIRMED') return json(409, { ok: false, error: r.error });
     if (r?.ok !== true) return json(403, { ok: false, error: 'OWNER_ONLY' });
   } catch {
     return json(502, { ok: false, error: 'STORE_UNAVAILABLE' });
@@ -114,20 +112,9 @@ export async function handleTikTok(req: Request, fetchFn: typeof fetch = fetch):
 
 interface Begun extends RpcResult { revoked?: boolean; id: string; open_id: string; access_enc: string; refresh_enc: string; access_expired: boolean }
 
-const isVersion = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)$/.test(v);
-
-/** 철회 미확인으로 막힌 재연결을 푼다: owner 가 TikTok 앱에서 직접 해제했다는 확인만 기록한다(TikTok 호출 없음) */
-async function confirmRevoked(rpc: Rpc, user: string, session: string, version: unknown): Promise<Response> {
-  if (!isVersion(version)) return json(400, { ok: false, error: 'INVALID_INPUT' });
-  const r = await rpc.call<RpcResult>('svc_tiktok_disconnect_manual', { p_user: user, p_session: session, p_version: version }, { timeoutMs: TIMEOUT_MS }).catch(() => null);
-  if (!r) return json(502, { ok: false, error: 'STORE_UNAVAILABLE' });
-  if (r.ok === true) return json(200, { ok: true });
-  return r.error === 'FORBIDDEN' ? json(403, { ok: false, error: 'OWNER_ONLY' }) : json(409, { ok: false, error: r.error });
-}
-
 /** 연결 해제(owner): 화면에서 본 연결만 DB 에서 먼저 지우고 철회를 1회 시도한다. 철회가 확인된 때만 ok */
 async function disconnect(fetchFn: typeof fetch, cfg: Config, rpc: Rpc, user: string, session: string, version: unknown): Promise<Response> {
-  if (!isVersion(version)) return json(400, { ok: false, error: 'INVALID_INPUT' });
+  if (typeof version !== 'string' || !/^\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)$/.test(version)) return json(400, { ok: false, error: 'INVALID_INPUT' });
   const done = (revoked: boolean) => (revoked ? json(200, { ok: true, local: 'deleted', remote: 'revoked' })
     : json(502, { ok: false, error: 'REVOKE_UNCONFIRMED', local: 'deleted', remote: 'unconfirmed', manual_revoke: true }));
   const r = await rpc.call<Begun>('svc_tiktok_disconnect_begin', { p_user: user, p_session: session, p_version: version }, { timeoutMs: TIMEOUT_MS }).catch(() => null);
