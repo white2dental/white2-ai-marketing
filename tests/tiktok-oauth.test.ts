@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import callback, { config as callbackConfig } from '../netlify/functions/tiktok-oauth-callback';
 import { config as startConfig } from '../netlify/functions/tiktok-oauth';
-import { handleCallback, handleTikTok, ORIGIN, REDIRECT_URI } from '../netlify/lib/tiktok/oauth';
+import { encryptToken, handleCallback, handleTikTok, ORIGIN, REDIRECT_URI } from '../netlify/lib/tiktok/oauth';
 import { tiktokResult } from '../src/modules/settings/tiktokResult';
 
 const OID1 = '-000Sandbox-Fake-Open-Id-0001', OID2 = '-000Sandbox-Fake-Open-Id-0002';
@@ -122,6 +122,7 @@ it('계정 확인: 이름·open_id 만 남기고 토큰은 저장 없이 철회�
 
 it('계정 확인: 용도를 모르면 연결로 처리하지 않는다', async () => {
   replies.oauth_consume = { ok: true };
+  replies['/oauth/revoke/'] = {};
   expect(await back()).toBe('identified');
   expect(to('connection_save')).toHaveLength(0);
 });
@@ -272,4 +273,58 @@ it('화면 문구는 등록된 결과만 표시하고 서버가 보내는 모든
   const src = readFileSync('netlify/lib/tiktok/oauth.ts', 'utf8');
   const codes = [...src.matchAll(/new Fail\('(\w+)'\)/g)].map((x) => x[1]).concat('connected', 'session_ended', 'identified', 'already_confirmed', 'identify_in_progress');
   for (const c of codes) expect(tiktokResult(`?tiktok=${c}`), c).toBeTruthy();
+});
+
+it('연결 해제: 먼저 지우고 1회 철회, 빈 응답만 성공. 그 밖은 재시도 없이 미확인', async () => {
+  role = 'owner';
+  const v = '2026-12-29T01:02:03.123456+00:00';
+  const send = async (connected_at: unknown = v) => {
+    calls = [];
+    const res = await handleTikTok(new Request(`${ORIGIN}/api/tiktok-oauth`, { method: 'POST', headers: { authorization: `Bearer ${JWT}` }, body: JSON.stringify({ action: 'disconnect', connected_at }) }), fetchMock);
+    const text = await res.text();
+    for (const s of [...SECRETS, OID1, 'v1.']) expect(text + logs.join()).not.toContain(s);
+    return [res.status, JSON.parse(text)];
+  };
+  const revoked = [200, { ok: true, local: 'deleted', remote: 'revoked' }];
+  const unconfirmed = [502, { ok: false, error: 'REVOKE_UNCONFIRMED', local: 'deleted', remote: 'unconfirmed', manual_revoke: true }];
+  const enc = (t: string, kind: 'access' | 'refresh', key = KEY) => encryptToken(t, key, kind, OID1);
+  const begun = { ok: true, id: 'i1', open_id: OID1, access_expired: false, access_enc: enc('at-FAKE', 'access'), refresh_enc: enc('rt-FAKE', 'refresh') };
+  const revokedToken = () => to('/oauth/revoke/').map((c) => new URLSearchParams(String(c.init.body)).get('token'));
+  replies.disconnect_begin = begun;
+  for (const ok of [() => new Response(null), () => Response.json({})]) {
+    replies['/oauth/revoke/'] = ok();
+    expect(await send()).toEqual(revoked);
+    expect(calls.slice(1).map((c) => c.url.split('/').filter(Boolean).pop())).toEqual(['svc_tiktok_disconnect_begin', 'revoke', 'svc_tiktok_disconnect_finish']);
+    expect([bodyOf('disconnect_begin'), revokedToken(), bodyOf('disconnect_finish')]).toEqual([{ p_user: 'u1', p_session: SESSION, p_version: v }, ['at-FAKE'], { p_id: 'i1', p_revoked: true }]);
+  }
+  for (const bad of [{ error: 'at-FAKE' }, { error: { code: 'ok' } }, { data: {} }, [], new Response('null'), new Response('<html>'), Response.json({}, { status: 400 }), new Response(null, { status: 204 }), new DOMException('at-FAKE', 'TimeoutError')]) {
+    replies['/oauth/revoke/'] = bad;
+    expect(await send()).toEqual(unconfirmed);
+    expect([revokedToken().length, bodyOf('disconnect_finish').p_revoked]).toEqual([1, false]);
+  }
+  replies['/oauth/revoke/'] = {};
+  replies.disconnect_finish = new Error('down');
+  expect(await send()).toEqual(unconfirmed);
+  replies.disconnect_finish = { ok: true };
+  // 만료: 갱신한 토큰으로 철회. 갱신 실패·다른 계정·복호화 실패면 철회 요청 없음
+  replies.disconnect_begin = { ...begun, access_expired: true };
+  for (const [t, want, used] of [[{ access_token: 'new', open_id: OID1 }, revoked, ['new']], [{ access_token: 'new', open_id: OID2 }, unconfirmed, []], [{ error: 'x' }, unconfirmed, []]]) {
+    replies['/oauth/token/'] = t;
+    expect([await send(), revokedToken(), to('/oauth/token/').length]).toEqual([want, used, 1]);
+  }
+  for (const access_enc of [enc('at-FAKE', 'access', Buffer.alloc(32, 8)), enc('at-FAKE', 'refresh')]) {
+    replies.disconnect_begin = { ...begun, access_enc };
+    expect([await send(), to('tiktokapis')]).toEqual([unconfirmed, []]);
+  }
+  for (const [r, want] of [
+    [{ ok: false, error: 'FORBIDDEN' }, [403, { ok: false, error: 'OWNER_ONLY' }]], [new Error('v1.'), [502, { ok: false, error: 'STORE_UNAVAILABLE' }]],
+    ...['CONNECT_IN_PROGRESS', 'CONNECTION_CHANGED', 'ACCOUNT_MISMATCH', 'DISCONNECT_IN_PROGRESS'].map((error) => [{ ok: false, error }, [409, { ok: false, error }]]),
+    [{ ok: false, error: 'ALREADY_DISCONNECTED', revoked: true }, revoked], [{ ok: false, error: 'ALREADY_DISCONNECTED', revoked: false }, unconfirmed],
+  ]) {
+    replies.disconnect_begin = r;
+    expect([await send(), to('tiktokapis')]).toEqual([want, []]);
+  }
+  expect([(await send(null))[0], (await send('now'))[0], to('disconnect_begin').length]).toEqual([400, 400, 0]);
+  replies.oauth_begin = { ok: false, error: 'DISCONNECT_IN_PROGRESS' };
+  expect((await api('POST')).status).toBe(409);
 });

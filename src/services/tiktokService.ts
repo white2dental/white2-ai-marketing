@@ -25,6 +25,7 @@ const ERRORS: Record<string, string> = {
   OWNER_ONLY: '연결할 계정의 확인·확정은 최고 관리자(owner)만 할 수 있습니다.',
   CANDIDATE_CHANGED: '확인된 계정이 그 사이 바뀌었습니다. 상태 확인을 다시 누르십시오.',
   IDENTIFY_IN_PROGRESS: '다른 창의 계정 확인이 아직 끝나지 않았습니다. 2분 뒤 다시 확정하십시오.',
+  DISCONNECT_IN_PROGRESS: '연결 해제가 처리 중입니다. 2분 뒤 다시 시도하십시오.',
   forbidden: '관리자(admin) 이상만 사용할 수 있습니다.',
 };
 
