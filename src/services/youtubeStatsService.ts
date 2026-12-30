@@ -10,7 +10,7 @@ export interface YouTubeStats {
 export const YOUTUBE_STATS_ERRORS: Record<string, string> = {
   NOT_CONFIGURED: '미연동: YouTube API 키(YOUTUBE_DATA_API_KEY)가 서버에 등록되지 않았습니다.',
   KEY_INVALID: 'API 키가 올바르지 않습니다. Google Cloud 의 키와 서버 설정을 대조하십시오.',
-  KEY_RESTRICTED: 'API 키 제한 설정 때문에 거부되었습니다. YouTube Data API v3 를 허용하고, 웹사이트·IP 제한은 없음으로 두십시오.',
+  KEY_RESTRICTED: 'API 키 제한 설정 때문에 거부되었습니다. YouTube Data API v3 전용 제한과 실제 서버 송신 경로를 확인하십시오. 기존 보안 제한은 임의로 해제하지 마십시오.',
   API_DISABLED: 'Google Cloud 프로젝트에서 YouTube Data API v3 가 꺼져 있습니다.',
   QUOTA_EXCEEDED: 'YouTube 조회 한도를 넘었습니다. 나중에 다시 확인하십시오.',
   API_UNREACHABLE: 'YouTube 가 응답하지 않습니다.',

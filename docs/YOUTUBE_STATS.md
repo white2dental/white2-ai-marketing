@@ -14,8 +14,10 @@
 ## 등록 (관리자)
 
 1. Google Cloud 프로젝트에서 **YouTube Data API v3** 사용 설정
-2. API 키 생성 → API 제한: **YouTube Data API v3 만**. 애플리케이션 제한: **없음**(서버의 IP 가 고정되지 않음)
-3. Netlify 환경변수 `YOUTUBE_DATA_API_KEY`(비밀 값, Functions 범위) 등록 → 배포. 다른 용도의 기존 키는 쓰지 않습니다. `VITE_` 접두사 금지
+2. 승인된 전용 API 키의 API 제한은 **YouTube Data API v3 만** 유지하고, 실제 서버 송신 경로와 애플리케이션 제한이 맞는지 확인합니다. Google 은 두 제한을 모두 권고합니다. Netlify 기본 송신 IP 는 변동할 수 있으므로 임의 IP 등록 또는 기존 제한 해제로 해결하지 않습니다. 고정 IP 를 확인할 수 없으면 연결을 보류하고 예외 필요성을 별도 보안 검토합니다. 신규 키 발급·유료 네트워크 기능은 별도 승인 사항입니다.
+3. 확인 및 승인 후 Netlify 환경변수 `YOUTUBE_DATA_API_KEY`(비밀 값, Functions 범위) 등록 → 승인된 배포. 다른 용도의 기존 키는 쓰지 않습니다. `VITE_` 접두사 금지
+
+근거(2026-12-31 확인): [Google API 키 보안 권고](https://docs.cloud.google.com/docs/authentication/api-keys-best-practices), [API 키 제한](https://docs.cloud.google.com/api-keys/docs/add-restrictions-api-keys), [Netlify 송신 IP 및 Private Connectivity](https://docs.netlify.com/manage/security/private-connectivity/). 현재 실제 키 제한·고정 송신 IP 는 미확인입니다.
 
 ## 동작
 

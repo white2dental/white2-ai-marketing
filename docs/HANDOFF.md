@@ -29,6 +29,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-31 · GPT · PR #84 API 키 제한 안내 보완 · review — Google 공식 키 제한 및 Netlify 송신 IP 문서 대조 후, 기존 정책상 허용되지 않은 무조건적인 제한 해제 안내를 문서·UI에서 제거. KEY_RESTRICTED 화면 회귀 추가. 실제 키·권한·네트워크·DB·배포·API 호출 변경 없음. 새 SHA 정식 CI 및 독립 검수 필요(로컬 전체 check/build 미실행). 기존 작업/검수 이력 보존.
 ### 2026-12-29 · GPT · PR #84 공개 영상 범위 최소 수정 · review — 기존 수동 PR의 보완 지적에 따라 영상 조회에 status를 요청하고 public만 표시, 일부공개·비공개·알 수 없는 상태·누락 제외 회귀 추가. 기존 자동화 작업 보류 상태와 DB는 변경하지 않음. 실제 API 호출·운영 배포 없음. 새 SHA CI 및 독립 Claude 검수 필요(현재 로컬 전체 check/build 미실행).
 ### 2026-12-28 · Claude · YouTube 공식 채널 공개 통계(8bbf2521 후속) · review — 관리자가 착수를 지시함. SNS 발행 관리 화면에 "YouTube 채널 통계" 추가(구독자·전체 조회수·영상 수, 최근 영상 10개의 조회수·좋아요·댓글). `GET /api/youtube-stats`, 서버 설정 `YOUTUBE_DATA_API_KEY` 1개. **방식 변경**: 로그인 토큰 저장 대신 API 키 — 공개 정보라 로그인이 필요 없고, 동의 화면이 시험 상태면 갱신 토큰이 7일마다 만료됨. 토큰 저장은 업로드 단계에서 설계. DB 변경·예약 작업 없음, 숫자는 저장하지 않아 추이 없음. 실제 YouTube 호출 0회(미연동). 다음: GPT 검수 → 병합 → 키 등록·배포 → 1회 확인
 ### 2026-12-26 · Claude · YouTube state 저장소 운영 DB 적용 · done — 관리자 승인으로 #78 병합(57247cc) 후 `youtube_oauth_state` 적용(기록 버전 20261226011053). 함수 2개 본문이 병합본과 일치, service_role 전용, 데이터 0건

@@ -144,4 +144,8 @@ it('화면: 누르기 전에는 호출하지 않고, 성공·실패를 구분해
   const none = await show(Response.json({ ok: false, error: 'NOT_CONFIGURED' }, { status: 503 }));
   expect(none).toContain('미연동');
   expect(none).not.toContain('읽기 확인됨');
+  const restricted = await show(Response.json({ ok: false, error: 'KEY_RESTRICTED' }, { status: 502 }));
+  expect(restricted).toContain('YouTube Data API v3 전용 제한');
+  expect(restricted).toContain('기존 보안 제한은 임의로 해제하지 마십시오');
+  expect(restricted).not.toContain('읽기 확인됨');
 });
