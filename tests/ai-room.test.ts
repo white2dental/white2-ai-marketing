@@ -146,7 +146,8 @@ const MARKED = '채택한 안입니다.\n\n제작요청: {"make":true,"title":"�
 it('결론의 제작 요청 줄: 화면에서는 떼고, 만들라고 한 회의만 제작을 1번 시작한다', async () => {
   expect(splitRequest(MARKED)).toEqual({ body: '채택한 안입니다.', request: { make: true, title: '제목', channel: 'threads', pages: 3 } });
   expect(splitRequest('결론\n```\n제작요청: {"make":true}\n```')).toEqual({ body: '결론', request: { make: true } });
-  for (const x of ['{"make":false}', '{"make":"true"}', '{"make":tr', '', 'null']) expect(splitRequest(`결론\n제작요청: ${x}`)).toEqual({ body: '결론', request: null });
+  expect(splitRequest('결론\n제작요청: {"make":false,"title":"송년 인사","pages":1}')).toEqual({ body: '결론', request: { make: false, title: '송년 인사', pages: 1 } });
+  for (const x of ['{"make":"true"}', '{"make":tr', '', 'null']) expect(splitRequest(`결론\n제작요청: ${x}`)).toEqual({ body: '결론', request: null });
   expect(splitRequest('결론')).toEqual({ body: '결론', request: null });
   const made = (w: ReturnType<typeof world>) => w.calls.filter((c) => c[0] === 'svc_room_produce').map((c) => c[1]);
   const yes = liveWorld({ ...good, text: MARKED } as ProviderResult);
