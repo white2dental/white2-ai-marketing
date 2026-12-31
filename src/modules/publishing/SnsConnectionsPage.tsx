@@ -7,6 +7,7 @@ import { ROLE_RANK } from '../../lib/labels';
 import { DataError, toDataError } from '../../services/errors';
 import { checkSnsChannel, getSnsChannels, type SnsChannel, type SnsChannelConfig, type SnsCheckResult } from '../../services/snsConnectionService';
 import { useAsyncData } from '../collaboration/useAsyncData';
+import { YouTubeStatsPanel } from './YouTubeStatsPanel';
 import { SNS_GUIDE, snsCodeLabel, snsExpiryLabel, adStatusLabel } from './snsLogic';
 
 type Checked = { checked_at: string; result: SnsCheckResult };
@@ -23,7 +24,7 @@ export function SnsConnectionsPage() {
           <p className="muted">공식 API 계정 연결 확인 (읽기 전용). 이 화면의 실제 게시·광고 집행 기능: 미연동</p>
         </div>
       </div>
-      {isAdmin ? <Connections /> : <div className="alert alert-info">연결 확인은 관리자(admin) 이상만 할 수 있습니다.</div>}
+      {isAdmin ? <><Connections /><YouTubeStatsPanel /></> : <div className="alert alert-info">연결 확인은 관리자(admin) 이상만 할 수 있습니다.</div>}
     </div>
   );
 }

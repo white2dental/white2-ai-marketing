@@ -2,7 +2,7 @@
 
 **상태: 미연동.** 2026-12-29 운영 사이트에서 실제 Google 동의 및 콜백 POST까지 진행했으나 `CHANNEL_NOT_APPROVED`를 반환했습니다. 공식 YouTube Studio 접근과 공식 채널 ID 확인은 별도로 성공했으나 API의 정확한 실패 유형은 미확인입니다(#85). 이 PR에서는 실패 유형을 분리하며 실제 재인증은 배포 이후에만 가능합니다.
 확인에 성공해도 Google 토큰을 저장하지 않으므로 "연동"이 아니라 "공식 채널 계정이 맞는지 확인"입니다. 통계 수집·업로드는 없습니다.
-마이그레이션 `20261224000200_youtube_oauth_state.sql` 은 **운영 미적용**입니다(적용은 관리자 승인 후). 적용 전에는 시작이 `STATE_STORE_UNREACHABLE` 로 거부됩니다.
+마이그레이션 `20261224000200_youtube_oauth_state.sql` 은 2026-12-26 운영에 적용했습니다. 공개 통계 조회는 이 로그인과 무관합니다([YOUTUBE_STATS.md](YOUTUBE_STATS.md)).
 
 - 대상: 공식 `@white_e` 채널 `UCb6Q3lR-8TW-d5q9PvKJ8Bw` 1개(코드 상수)
 - 권한: `https://www.googleapis.com/auth/youtube.readonly` 만. 더 넓은 권한이 돌아와도 거부
@@ -60,7 +60,7 @@ Google 콘솔의 "웹 애플리케이션" 클라이언트에 이 값 1개만 글
 
 ## 5. 남은 일 (별도 작업)
 
-1. 관리자 승인 후 운영 DB 적용, Google Cloud 웹 클라이언트 생성(1절 URI 등록, YouTube Data API v3 사용 설정, 동의 화면 시험 사용자 등록), 서버 환경변수 2개, 배포
+1. Google Cloud 웹 클라이언트 생성(1절 URI 등록, YouTube Data API v3 사용 설정, 동의 화면 시험 사용자 등록), 서버 환경변수 2개, 배포
 2. 실제 확인 1회(PKCE·쿠키 왕복 포함)
 3. 실제 연동: 토큰 암호화 저장·갱신·해제. 업로드에는 `youtube.upload` 동의가 새로 필요하므로, 읽기 전용 토큰을 먼저 저장하지 않고 업로드 권한과 함께 설계합니다(관리자가 동의를 두 번 하지 않게)
 
