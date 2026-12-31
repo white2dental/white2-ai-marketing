@@ -14,6 +14,7 @@ const TaskDetailPage = lazy(() => import('./modules/collaboration/TaskDetailPage
 const StudioDetailPage = lazy(() => import('./modules/studio/StudioDetailPage').then((m) => ({ default: m.StudioDetailPage })));
 // /publishing 화면이 발행 준비 목록(#13)으로 바뀌어도 연결 확인은 /publishing/connections 에서 유지된다
 const SnsConnectionsPage = lazy(() => import('./modules/publishing/SnsConnectionsPage').then((m) => ({ default: m.SnsConnectionsPage })));
+const RoomPage = lazy(() => import('./modules/collaboration/RoomPage').then((m) => ({ default: m.RoomPage })));
 const AutomationPage = lazy(() => import('./modules/collaboration/AutomationPage').then((m) => ({ default: m.AutomationPage })));
 
 const IMPLEMENTED: Record<string, ComponentType> = {
@@ -57,6 +58,14 @@ export default function App() {
                 <Route key={m.id} path={m.path.slice(1)} element={element} />
               );
             })}
+            <Route
+              path="collaboration/room"
+              element={
+                <Suspense fallback={<div className="loading">불러오는 중…</div>}>
+                  <RoomPage />
+                </Suspense>
+              }
+            />
             <Route
               path="collaboration/automation"
               element={

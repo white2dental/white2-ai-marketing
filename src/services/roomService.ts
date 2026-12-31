@@ -1,0 +1,61 @@
+import { requireSupabase } from '../lib/supabase';
+import { DataError, toDataError } from './errors';
+
+export type RoomSpeaker = 'owner' | 'gpt' | 'claude' | 'gemini';
+export interface Room {
+  id: string;
+  title: string;
+  status: 'queued' | 'running' | 'idle' | 'stopped' | 'failed';
+  round: number;
+  turn: number;
+  speaking: Exclude<RoomSpeaker, 'owner'> | null;
+  error_code: string | null;
+  updated_at: string;
+}
+export interface RoomMessage {
+  round: number;
+  turn: number;
+  speaker: RoomSpeaker;
+  kind: 'directive' | 'plan' | 'critique' | 'improve' | 'conclusion';
+  body: string;
+  is_mock: boolean;
+  created_at: string;
+}
+
+export async function listRooms(): Promise<Room[]> {
+  const { data, error } = await requireSupabase().from('ai_rooms')
+    .select('id,title,status,round,turn,speaking,error_code,updated_at').order('updated_at', { ascending: false }).limit(50);
+  if (error) throw toDataError(error);
+  return data as Room[];
+}
+
+export async function listRoomMessages(roomId: string): Promise<RoomMessage[]> {
+  const { data, error } = await requireSupabase().from('ai_room_messages')
+    .select('round,turn,speaker,kind,body,is_mock,created_at').eq('room_id', roomId).order('round').order('turn');
+  if (error) throw toDataError(error);
+  return data as RoomMessage[];
+}
+
+/** 관리자 말 저장 → 회의 대기. 진행은 runRoom 이 서버에 맡긴다 */
+export async function sendToRoom(body: string, roomId: string | null): Promise<string> {
+  const { data, error } = await requireSupabase().rpc('room_send', { p_body: body, p_room_id: roomId });
+  if (error?.message.includes('personal data')) throw new DataError('invalid', '전화번호·주민등록번호·비밀키 형태는 보낼 수 없습니다. 환자 정보는 적지 마십시오.');
+  if (error?.message.includes('room is full')) throw new DataError('invalid', '이 방의 회의가 50회를 넘었습니다. 새 방에서 이어가십시오.');
+  if (error) throw toDataError(error);
+  return data as string;
+}
+
+export async function stopRoom(roomId: string): Promise<void> {
+  const { error } = await requireSupabase().rpc('room_stop', { p_room_id: roomId });
+  if (error) throw toDataError(error);
+}
+
+/** 서버에 회의 진행을 요청(즉시 202). 창을 닫아도 서버에서 계속된다. 결과는 방 상태로 확인한다 */
+export async function runRoom(roomId: string): Promise<void> {
+  const token = (await requireSupabase().auth.getSession()).data.session?.access_token;
+  if (!token) throw new Error('로그인이 필요합니다.');
+  const res = await fetch('/api/ai-room-run', {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ room_id: roomId }),
+  });
+  if (res.status !== 202) throw new Error(`회의를 시작하지 못했습니다 (HTTP ${res.status}). 잠시 후 이어하기를 누르십시오.`);
+}

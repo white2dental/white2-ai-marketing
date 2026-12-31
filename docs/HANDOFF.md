@@ -29,6 +29,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-31 · Claude · AI 단톡방 1단계(모의) · review — 관리자가 착수를 지시함. `/collaboration/room` 대화방 화면, 지시 1건 → GPT 기획 → Gemini 비판 → Claude 보완 → GPT 결론(4회로 끝). 새 마이그레이션 `20261231000100_ai_rooms.sql`(표 2개·함수 5개), 백그라운드 함수 `ai-room-run`. **실제 AI 3개 미연동**: 모의 문장만, 비용 0, DB 가 실제 AI 발언 기록을 막음. 운영 DB 미적용. 다음: GPT 검수 → 관리자 승인 후 병합·DB 적용·배포 → 2단계(예산 예약·정산에 연결해 실제 호출). 설계: docs/AI_ROOM.md
 ### 2026-12-31 · Claude · PR #84 최신 main 통합 · review — 관리자가 병합을 승인했으나 #88 이 먼저 병합되어 이 기록 파일이 충돌함. 양쪽 기록을 모두 보존하고 코드는 두 쪽 그대로 합침. 97005e9 는 Claude 검수·CI 통과. 새 SHA 의 CI 통과 후 병합. 실제 YouTube 통계 호출 0회(미연동)
 ### 2026-12-31 · GPT · PR #84 API 키 제한 안내 보완 · review — Google 공식 키 제한 및 Netlify 송신 IP 문서 대조 후, 기존 정책상 허용되지 않은 무조건적인 제한 해제 안내를 문서·UI에서 제거. KEY_RESTRICTED 화면 회귀 추가. 실제 키·권한·네트워크·DB·배포·API 호출 변경 없음. 새 SHA 정식 CI 및 독립 검수 필요(로컬 전체 check/build 미실행). 기존 작업/검수 이력 보존.
 ### 2026-12-29 · GPT · PR #84 공개 영상 범위 최소 수정 · review — 기존 수동 PR의 보완 지적에 따라 영상 조회에 status를 요청하고 public만 표시, 일부공개·비공개·알 수 없는 상태·누락 제외 회귀 추가. 기존 자동화 작업 보류 상태와 DB는 변경하지 않음. 실제 API 호출·운영 배포 없음. 새 SHA CI 및 독립 Claude 검수 필요(현재 로컬 전체 check/build 미실행).
