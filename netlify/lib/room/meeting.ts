@@ -5,7 +5,6 @@
  */
 import { estimateInputTokens, type Rpc } from '../worker/engine.ts';
 import type { Provider } from '../worker/providers.ts';
-import { bearer, verifyAdmin } from '../worker/server.ts';
 
 export type Speaker = 'gpt' | 'claude' | 'gemini';
 export interface Step { speaker: Speaker; kind: 'plan' | 'critique' | 'improve' | 'conclusion' }
@@ -116,18 +115,4 @@ export async function runMeeting(roomId: string, { rpc, speak, provider, pause }
   }
 }
 
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-/** 백그라운드 요청 처리. 응답은 플랫폼이 먼저 202 로 보내므로 결과는 DB 상태로만 알린다 */
-export async function handleRoomRun(req: Request, rpc: Rpc | null, deps: Omit<MeetingDeps, 'rpc'>, fetchFn: typeof fetch = fetch): Promise<string> {
-  if (req.method !== 'POST') return 'method_not_allowed';
-  if (!rpc) return 'NOT_CONFIGURED';
-  const token = bearer(req);
-  if (!token) return 'unauthorized';
-  const roomId = ((await req.json().catch(() => null)) as { room_id?: unknown } | null)?.room_id;
-  if (typeof roomId !== 'string' || !UUID.test(roomId)) return 'invalid_room';
-  const user = await verifyAdmin(token, fetchFn);
-  if (user === 'unreachable') return 'AUTH_UNREACHABLE';
-  if (!user || !['editor', 'admin', 'owner'].includes(user.role)) return 'forbidden';
-  return runMeeting(roomId, { rpc, ...deps });
-}

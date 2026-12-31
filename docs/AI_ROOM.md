@@ -3,7 +3,7 @@
 관리자, GPT, Gemini, Claude 가 한 방에서 회의합니다. **기본은 모의 회의(실제 AI 미연동, 비용 0)** 이고, owner 가 설정을 켜면 실제 회의가 됩니다.
 
 - 화면: 공동 작업실 → "AI 단톡방" (`/collaboration/room`). 보기는 승인된 관리자, 말하기·중지는 editor 이상
-- 코드: `src/modules/collaboration/RoomPage.tsx`, `netlify/lib/room/meeting.ts`, `netlify/functions/ai-room-run.ts`, `netlify/lib/worker/providers.ts`(`GoogleProvider`), `supabase/migrations/20261231000100_ai_rooms.sql`
+- 코드: `src/modules/collaboration/RoomPage.tsx`, `netlify/lib/room/meeting.ts`, `netlify/lib/room/trigger.ts`, `netlify/functions/ai-room-run.ts`, `netlify/functions/ai-room-meeting.ts`, `netlify/lib/worker/providers.ts`(`GoogleProvider`), `supabase/migrations/20261231000100_ai_rooms.sql`
 - 시험: `tests/ai-room.test.ts`, `supabase/tests/ai_rooms_test.sql`, `./scripts/test-worker-e2e.sh tests/e2e/ai-room.e2e.ts`(로컬 DB)
 
 ## 회의 순서 (2026-12-31 관리자 지시)
@@ -18,7 +18,8 @@
 ## 진행 방식
 
 - 홈과 단톡방은 실제·모의·확인 실패를 항상 표시합니다. 화면이 본 모드(`p_live`)를 함께 보내고, `room_send` 가 현재 설정과 다르면 아무것도 만들지 않고 거부합니다. 확인하지 못하면 보낼 수 없습니다.
-- `room_send` 가 지시를 저장하고 화면이 `POST /api/ai-room-run` 을 부릅니다. 백그라운드 함수라 창을 닫아도 계속됩니다.
+- `room_send` 가 지시를 저장하고 화면이 `POST /api/ai-room-run` 을 부릅니다. 이 함수가 로그인을 확인하고, `SCHEDULER_TRIGGER_SECRET` 으로 서명한 요청으로 백그라운드 함수 `ai-room-meeting` 을 시작합니다. 창을 닫아도 계속됩니다.
+- 백그라운드 함수에는 브라우저의 `Authorization` 헤더가 도착하지 않습니다(2026-12-31 운영에서 같은 토큰으로 비교 확인). 로그인 확인을 백그라운드 함수에 두지 마십시오.
 - `svc_room_begin` 의 진행권(2분)으로 동시에 불러도 1개만 진행합니다. 서버가 멈추면 "이어하기"로 끝난 발언 다음부터 계속합니다.
 - 앞 대화는 최근 5회의, 12,000자까지 이어받습니다. 방 1개에 회의 50번까지입니다.
 - 전화번호·주민등록번호·비밀키 형태는 거부합니다.

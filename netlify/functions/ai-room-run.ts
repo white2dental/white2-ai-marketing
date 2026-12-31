@@ -1,23 +1,14 @@
 /**
- * POST /api/ai-room-run — AI 단톡방 회의 1회를 서버에서 진행한다(백그라운드, 브라우저를 닫아도 계속). editor 이상.
- * 운영 설정 automation.ai_room 이 꺼져 있으면 모의 회의(비용 없음), 켜져 있으면 실제 AI 호출(예산 예약·정산). 처리부: netlify/lib/room/meeting.ts
+ * POST /api/ai-room-run — AI 단톡방 회의 시작 요청. editor 이상만. 로그인을 확인하고 서명한 요청으로 백그라운드 함수(ai-room-meeting)를 부른다.
+ * 백그라운드 함수에는 브라우저의 Authorization 헤더가 도착하지 않아(2026-12-31 운영에서 확인) 로그인 확인을 여기서 끝낸다.
  */
-import { handleRoomRun, mockSpeak } from '../lib/room/meeting.ts';
-import { providerFromEnv, serviceRpc } from '../lib/worker/server.ts';
+import { startRoomRun } from '../lib/room/trigger.ts';
+import { TRIGGER_SECRET_ENV } from '../lib/worker/scheduler.ts';
 
-export default async (req: Request): Promise<void> => {
-  try {
-    const pause = () => new Promise<void>((r) => setTimeout(r, 1500));
-    console.warn(`[ai-room-run] ${await handleRoomRun(req, serviceRpc(), { speak: mockSpeak, provider: providerFromEnv, pause })}`);
-  } catch (e) {
-    // 예외를 밖으로 던지면 플랫폼이 자동으로 다시 실행한다
-    console.error(`[ai-room-run] 처리 실패: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown'}`);
-  }
-};
+export default (req: Request): Promise<Response> => startRoomRun(req, { secret: process.env[TRIGGER_SECRET_ENV] ?? null, fetchFn: fetch, now: Date.now });
 
 export const config = {
   path: '/api/ai-room-run',
-  background: true,
   method: 'POST',
   rateLimit: { windowLimit: 20, windowSize: 60, aggregateBy: ['ip', 'domain'], action: 'rate_limit' },
 };
