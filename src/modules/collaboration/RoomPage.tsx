@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { hasMinRole, useAuth } from '../../auth/AuthContext';
 import { AiLogo } from '../../components/ui/AiLogo';
 import { Badge } from '../../components/ui/Badge';
@@ -52,6 +52,8 @@ export function RoomPage() {
   const [tick, setTick] = useState(0);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  // 첫 화면에서 보낸 지시가 시작되지 않은 이유. 회의가 아직 대기 중일 때만 보여준다
+  const startError = (useLocation().state as { startError?: string | null } | null)?.startError;
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -131,6 +133,7 @@ export function RoomPage() {
         <Link className="btn" to="/collaboration">작업 기록</Link>
       </div>
       <RoomModeNote mode={mode} onRecheck={recheck} />
+      {!error && startError && room?.status === 'queued' && <div className="alert alert-error" role="alert">{startError}</div>}
       {(loadError || error) && <div className="alert alert-error" role="alert">{loadError ?? error}</div>}
 
       <div className="room">

@@ -46,7 +46,7 @@ it('첫 화면: 승인 대기부터 보여주고, 시험 작업은 부르지 않
   const none = await (async () => { tasks = []; return text(await open('editor')); })();
   expect(none).toContain('지금 확인할 일이 없습니다');
 });
-it('첫 화면: 지시 1건이 단톡방 회의 1건이 된다. 시작 요청이 실패해도 방으로 간다', async () => {
+it('첫 화면: 지시 1건이 단톡방 회의 1건이 된다. 시작 요청이 실패해도 이유를 들고 방으로 간다', async () => {
   const fetchFn = vi.fn(async () => new Response(null, { status: 503 }));
   vi.stubGlobal('fetch', fetchFn);
   const t = await open('editor');
@@ -54,7 +54,7 @@ it('첫 화면: 지시 1건이 단톡방 회의 1건이 된다. 시작 요청이
   await act(async () => t.root.findByType('form').props.onSubmit({ preventDefault() {} }));
   expect(m.rpc.mock.calls.filter((c) => c[0] === 'room_send')).toEqual([['room_send', { p_body: '새 지시', p_live: false, p_room_id: null }]]);
   expect(fetchFn).toHaveBeenCalledTimes(1);
-  expect(m.go).toHaveBeenCalledExactlyOnceWith('/collaboration/room?id=ROOM');
+  expect(m.go).toHaveBeenCalledExactlyOnceWith('/collaboration/room?id=ROOM', { state: { startError: expect.stringContaining('HTTP 503') } });
 });
 it('첫 화면: 단톡방 DB 가 없으면 이유를 알리고 적은 말을 남긴다. 조회자는 지시할 수 없다', async () => {
   sent = { data: null, error: { code: 'PGRST202', message: 'x' } };
