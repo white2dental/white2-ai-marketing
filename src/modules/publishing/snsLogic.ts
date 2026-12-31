@@ -6,7 +6,10 @@ export const SNS_GUIDE: Record<SnsChannel, { name: string; account: string; step
   instagram: { name: 'Instagram', account: '국내 공식 계정 · Unified Login 읽기 전용', steps: [{ text: '기존 Meta 통합 로그인 연결을 확인하십시오', href: APPS }] },
   facebook: { name: 'Facebook Pages', account: '국내 공식 페이지 전용 토큰 · 기존 게시물 재조회', steps: [{ text: '기존 페이지 콘텐츠 권한과 전용 토큰을 확인하십시오', href: APPS }] },
   threads: { name: 'Threads', account: '공식 계정 · 기존 게시물 재조회', steps: [{ text: '기존 Threads 앱 권한을 확인하십시오', href: APPS }] },
-  ads: { name: 'Meta 광고 계정', account: '기존 국내 광고 계정 상태만 조회(광고 집행 없음)', steps: [{ text: '기존 Meta 통합 로그인에서 광고 읽기 권한을 확인하십시오', href: APPS }] },
+  ads: { name: 'Meta 광고 계정', account: '기존 국내 광고 계정 상태만 조회(광고 집행 없음)', steps: [
+    { text: '광고 읽기(ads_read) 권한과 국내 광고 계정이 할당된 광고 전용 토큰을 준비하십시오', href: 'https://developers.facebook.com/docs/business-management-apis/system-users/' },
+    { text: '광고 전용 토큰은 광고 확인에만 쓰입니다. 등록하지 않으면 기존 통합 토큰을 사용하며, Instagram에 쓰는 통합 토큰은 바꾸지 마십시오' },
+  ] },
 };
 const CODE_LABELS: Record<string, string> = {
   READ_VERIFIED: '계정 읽기 확인 성공(게시 권한·토큰 만료 별도 확인)',
