@@ -1,0 +1,140 @@
+-- AI 이미지 제작 1건의 실행 기록: 예산 예약·작업 번호 등록(20261217000100, 20261221000100)에 시작 요청과 결과 파일을 잇는다.
+-- 원칙: 공급사에 새 이미지를 요청하는 것은 실행 1건에 한 번뿐이다. 끊기거나 결과를 모르면 등록된 작업 번호로만 이어서 확인한다.
+-- 결과(원본 PNG 해시 → 게시용 JPEG 해시 → 발행 꾸러미 파일)는 출처 기록이다. 환자 정보가 없다는 증거가 아니므로 꾸러미는 편집 중으로 만들고 확정하지 않는다.
+create table public.image_runs (
+  id uuid primary key default gen_random_uuid(),
+  content_id uuid not null references public.contents (id),
+  prompt text not null check (char_length(prompt) between 1 and 1000),
+  ratio text not null check (ratio in ('1536:1920', '1088:1920')),
+  requested_by uuid not null references public.admin_users (user_id),
+  status text not null default 'queued' check (status in ('queued', 'running', 'done', 'failed')),
+  note text,                                        -- 멈춘 이유 또는 마지막 확인 결과(코드)
+  -- 결과 자리는 처음에 정해 두어, 다시 이어 받아도 같은 자리에 저장된다
+  post_id uuid not null unique default gen_random_uuid(),
+  file_id uuid not null unique default gen_random_uuid(),
+  source_sha256 text check (source_sha256 ~ '^[0-9a-f]{64}$'),
+  source_size bigint,
+  media_sha256 text check (media_sha256 ~ '^[0-9a-f]{64}$'),
+  media_id uuid,
+  created_at timestamptz not null default clock_timestamp(),
+  updated_at timestamptz not null default now(),
+  check ((status = 'done') = (source_sha256 is not null and media_sha256 is not null and media_id is not null))
+);
+create unique index image_runs_live_uq on public.image_runs (content_id) where status in ('queued', 'running');
+create index image_runs_content_idx on public.image_runs (content_id, created_at desc);
+alter table public.image_runs enable row level security;
+revoke all on public.image_runs from public, anon, authenticated, service_role;
+grant select on public.image_runs to authenticated;
+create policy image_runs_select on public.image_runs for select to authenticated using ((select private.is_admin()));
+
+-- 원본 보관함. 화면에서 쓰거나 지우는 길은 없고 서버만 넣는다
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('generated-media', 'generated-media', false, 15728640, array['image/png']) on conflict (id) do nothing;
+create policy generated_objects_select on storage.objects for select to authenticated using (bucket_id = 'generated-media' and (select private.is_admin()));
+
+-- 시작 요청(관리자). 유료 호출이라 제작 스위치가 켜져 있어야 한다. 글로만 그리며 참조 사진은 받지 않는다
+create function public.svc_imgrun_begin(p_content uuid, p_user uuid, p_prompt text, p_ratio text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare v_id uuid; v_prompt text := btrim(coalesce(p_prompt, '')); v_stage text; v_title text;
+begin
+  perform private.publish_require_user(p_user, 'admin');
+  if (select value -> 'content_generation' from public.system_settings where key = 'automation.switches') is distinct from 'true'::jsonb then
+    return jsonb_build_object('error', 'SWITCH_OFF');
+  end if;
+  if char_length(v_prompt) not between 1 and 1000 or p_ratio is null or p_ratio not in ('1536:1920', '1088:1920') then return jsonb_build_object('error', 'INVALID_INPUT'); end if;
+  select b.stage, c.title into v_stage, v_title from public.studio_briefs b join public.contents c on c.id = b.content_id where b.content_id = p_content for update of b;
+  if v_stage is null then return jsonb_build_object('error', 'BRIEF_NOT_FOUND'); end if;
+  if v_stage in ('approved', 'rejected', 'cancelled', 'withdrawn') then return jsonb_build_object('error', 'BRIEF_CLOSED'); end if;
+  -- 외부로 나가는 글과 꾸러미 제목. 환자를 가리키는 말이 있으면 사람이 다시 쓴다(놓칠 수 있으므로 환자 정보 확인을 대신하지 않는다)
+  if private.devloop_sensitive(v_prompt || ' ' || v_title) is not null
+     or v_prompt ~* '환자|치료 ?전|치료 ?후|전후 ?사진|차트|엑스레이|파노라마|x-?ray|patient|before ?(and|&|/) ?after' then
+    return jsonb_build_object('error', 'PATIENT_RISK');
+  end if;
+  insert into public.image_runs (content_id, prompt, ratio, requested_by) values (p_content, v_prompt, p_ratio, p_user)
+  on conflict (content_id) where status in ('queued', 'running') do nothing returning id into v_id;
+  if v_id is null then return jsonb_build_object('error', 'IN_PROGRESS'); end if;
+  insert into public.audit_logs (actor_type, actor_user_id, action, entity_table, entity_id, details)
+  values ('user', p_user, 'image_run.begin', 'image_runs', v_id::text, jsonb_build_object('content_id', p_content, 'ratio', p_ratio, 'prompt_sha256', encode(sha256(convert_to(v_prompt, 'UTF8')), 'hex')));
+  return jsonb_build_object('id', v_id);
+end;
+$$;
+
+-- 제출 권한은 한 번만 준다. null 이면 이미 시작된 실행이므로 이어서 확인만 한다
+create function public.svc_imgrun_take(p_id uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare r public.image_runs;
+begin
+  update public.image_runs set status = 'running', updated_at = now() where id = p_id and status = 'queued' returning * into r;
+  if not found then return null; end if;
+  if (select value -> 'content_generation' from public.system_settings where key = 'automation.switches') is distinct from 'true'::jsonb then
+    update public.image_runs set status = 'failed', note = 'SWITCH_OFF' where id = p_id;
+    return null;
+  end if;
+  return jsonb_build_object('content_id', r.content_id, 'request_key', 'imgrun:' || r.id, 'prompt', r.prompt, 'ratio', r.ratio);
+end;
+$$;
+
+-- 이어서 확인할 작업. 등록된 작업 번호가 없으면 새로 요청하지 않는다: 11분(제출 제한 10분) 안이면 WAIT, 지나면 끝낸다
+create function public.svc_imgrun_job(p_id uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare r public.image_runs; c public.image_cost_reservations; j private.image_generation_jobs; v_code text;
+begin
+  select * into r from public.image_runs where id = p_id for update;
+  if not found then return null; end if;
+  if r.status in ('done', 'failed') then return jsonb_build_object('status', r.status, 'note', r.note); end if;
+  select * into c from public.image_cost_reservations where request_key = 'imgrun:' || r.id;
+  select * into j from private.image_generation_jobs where reservation_id = c.id;
+  if j.reservation_id is not null then
+    return jsonb_build_object('status', 'running', 'ratio', r.ratio, 'content_id', r.content_id, 'post_id', r.post_id, 'file_id', r.file_id,
+      'reservation_id', c.id, 'request_key', c.request_key, 'task_id', j.provider_task_id, 'max_krw', c.max_krw);
+  end if;
+  if r.updated_at > now() - interval '11 minutes' then return jsonb_build_object('status', 'wait'); end if;
+  v_code := case when c.dispatched_at is not null then 'SUBMIT_UNKNOWN' else 'NOT_SENT' end;
+  update public.image_runs set status = 'failed', note = v_code, updated_at = now() where id = r.id;
+  return jsonb_build_object('status', 'failed', 'note', v_code);
+end;
+$$;
+
+-- 진행 기록. 끝낸 실행은 바꾸지 않는다
+create function public.svc_imgrun_note(p_id uuid, p_code text, p_failed boolean) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  update public.image_runs set note = left(p_code, 60), status = case when p_failed then 'failed' else status end, updated_at = case when p_failed then now() else updated_at end
+   where id = p_id and status in ('queued', 'running');
+  if found and p_failed then
+    insert into public.audit_logs (actor_type, action, entity_table, entity_id, details) values ('system', 'image_run.failed', 'image_runs', p_id::text, jsonb_build_object('code', left(p_code, 60)));
+  end if;
+end;
+$$;
+
+-- 결과 연결. 비용이 확정되고 두 파일이 저장소에 실제로 있을 때만, 편집 중인 꾸러미 1개를 만든다. 다시 불러도 같은 꾸러미다
+create function public.svc_imgrun_done(p_id uuid, p_source jsonb, p_media jsonb) returns uuid
+language plpgsql security definer set search_path = '' as $$
+declare r public.image_runs; s record; m record; v_media uuid; v_path text;
+begin
+  select * into r from public.image_runs where id = p_id for update;
+  if r.status = 'done' and r.source_sha256 = p_source ->> 'sha256' and r.media_sha256 = p_media ->> 'sha256' then return r.post_id; end if;
+  if not found or r.status <> 'running' then raise exception 'run is not running' using errcode = '55000'; end if;
+  if not exists (select 1 from public.image_cost_reservations c join private.image_generation_jobs j on j.reservation_id = c.id
+                  where c.request_key = 'imgrun:' || r.id and c.status = 'committed') then raise exception 'not settled' using errcode = '55000'; end if;
+  if (p_media ->> 'width') || ':' || (p_media ->> 'height') is distinct from r.ratio then raise exception 'size mismatch' using errcode = '22023'; end if;
+  v_path := r.post_id || '/' || r.file_id || '.jpg';
+  select id, metadata ->> 'eTag' etag, (metadata ->> 'size')::bigint size, metadata ->> 'mimetype' mime into s from storage.objects where bucket_id = 'generated-media' and name = r.id || '.png';
+  select id, metadata ->> 'eTag' etag, (metadata ->> 'size')::bigint size, metadata ->> 'mimetype' mime into m from storage.objects where bucket_id = 'publish-media' and name = v_path;
+  if s.id is null or m.id is null or m.etag is null or s.mime is distinct from 'image/png' or m.mime is distinct from 'image/jpeg'
+     or s.size is distinct from (p_source ->> 'size')::bigint or m.size is distinct from (p_media ->> 'size')::bigint then raise exception 'stored file mismatch' using errcode = '22023'; end if;
+  insert into public.publish_posts (id, kind, title, created_by)
+  select r.post_id, 'image', left(btrim(c.title), 100), r.requested_by from public.contents c where c.id = r.content_id;
+  insert into public.publish_media (post_id, position, storage_path, storage_object_id, storage_etag, mime_type, file_size, check_status, sha256, width, height)
+  values (r.post_id, 1, v_path, m.id, m.etag, m.mime, m.size, 'verified', p_media ->> 'sha256', (p_media ->> 'width')::int, (p_media ->> 'height')::int) returning id into v_media;
+  update public.image_runs set status = 'done', note = null, source_sha256 = p_source ->> 'sha256', source_size = s.size, media_sha256 = p_media ->> 'sha256', media_id = v_media, updated_at = now() where id = r.id;
+  insert into public.audit_logs (actor_type, action, entity_table, entity_id, details)
+  values ('system', 'image_run.done', 'image_runs', r.id::text, jsonb_build_object('post_id', r.post_id, 'media_id', v_media, 'source_sha256', p_source ->> 'sha256', 'media_sha256', p_media ->> 'sha256'));
+  return r.post_id;
+end;
+$$;
+
+revoke all on function public.svc_imgrun_begin(uuid, uuid, text, text), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
+  public.svc_imgrun_note(uuid, text, boolean), public.svc_imgrun_done(uuid, jsonb, jsonb) from public, anon, authenticated, service_role;
+grant execute on function public.svc_imgrun_begin(uuid, uuid, text, text), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
+  public.svc_imgrun_note(uuid, text, boolean), public.svc_imgrun_done(uuid, jsonb, jsonb) to service_role;
