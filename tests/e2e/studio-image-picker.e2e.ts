@@ -26,6 +26,7 @@ it.skipIf(!e2eEnabled)('업로드 → 선택 → 미리보기 → 저장', async
     let offline = false, corrupt = false;
     await cx.route(`${SB}/**`, async (r: any) => {
       const rq = r.request(), pn = new URL(rq.url()).pathname, path = pn.split('/content-studio/')[1];
+      if (pn === '/auth/v1/user') return r.fulfill({ json: { id: E } });
       if (pn.startsWith('/rest/v1/rpc/')) {
         const a = Object.entries(rq.postDataJSON() ?? {}).map(([k, v]) => `${k} => ${lit(v)}`).join(', ');
         return r.fulfill({ body: q(`select coalesce(to_jsonb(public.${pn.slice(13)}(${a})), 'null')::text;`) });

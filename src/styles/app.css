@@ -414,6 +414,8 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
 .mine .bubble-time { text-align: right; }
 .bubble-final { width: fit-content; padding: 16px; border-radius: 6px 24px 24px 24px; background: url(../assets/hero.webp) 80% center / cover; }
 .bubble-final .bubble { border-radius: 14px; background: #fffffff2; }
+.room-made { margin-top: 8px; padding: 12px 14px; border: 1px solid #edf0ee; border-radius: 14px; }
+.room-made .row-gap { align-items: center; }
 .room-form { display: flex; gap: 8px; align-items: center; margin: 0 28px 22px; padding: 8px 8px 8px 18px; border: 1.5px solid #dfe4e1; border-radius: 20px; }
 .room-form:focus-within { border-color: #0c6b56; }
 .room-form textarea { flex: 1; min-width: 0; resize: none; font: inherit; font-size: 15px; padding: 4px 0; border: 0; outline: 0; background: none; }

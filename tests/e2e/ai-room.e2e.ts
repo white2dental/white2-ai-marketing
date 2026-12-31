@@ -1,7 +1,9 @@
 /** AI 단톡방: 실제 DB 함수 + 실제 회의 진행 코드(모의 응답). 로컬 PostgreSQL 전용 */
 import { expect, it } from 'vitest';
 import { mockSpeak, runMeeting } from '../../netlify/lib/room/meeting';
+import { runTick } from '../../netlify/lib/worker/engine';
 import type { Provider } from '../../netlify/lib/worker/providers';
+import { REVIEW_CRITERIA } from '../../src/lib/studio/types';
 import { e2eEnabled, pgRpc, sql } from './pgRpc';
 
 const U = '00000000-0000-0000-0000-0000000000e7';
@@ -62,3 +64,44 @@ it.skipIf(!e2eEnabled)('실제 회의(가짜 AI): 4번 호출·정산되고, 회
     .toBe('2owner,2gpt,3owner,3gpt,3gemini,3claude,3gpt');
   expect(sql(`select count(*) from public.budget_reservations where result_ref like 'room:${id}:%' and status <> 'committed';`)).toBe('0');
 });
+
+it.skipIf(!e2eEnabled)('말 한 번 → 실제 회의 → 자동 제작 → 서로 검수 → 게시 준비에서 멈춘다(가짜 AI)', async () => {
+  const cfg = (k: string, v: object) => sql(`update public.system_settings set value = value || '${JSON.stringify(v)}' where key = '${k}';`);
+  sql(`update public.admin_users set role = 'owner' where user_id = '${U}';`);
+  as("select public.collab_set_agent_enabled('gpt-main', true), public.collab_set_agent_enabled('claude-main', true);");
+  cfg('automation.room_production', { enabled: true });
+  cfg('automation.agent_api', { rate_limit_per_minute: 600 });
+  cfg('automation.worker', { mode: 'live', enabled: true, emergency_stop: false, auto_review: true, max_tasks_per_tick: 1, max_reviews_per_tick: 1, max_output_tokens: 2000, call_timeout_seconds: 25, max_review_calls: 2 });
+  let price = '19,000원';
+  const text = (system: string, prompt: string) => {
+    if (prompt.includes('결론을 내십시오')) return '3장으로 만들고 19,000원 이벤트를 알립니다.\n제작요청: {"make":true,"title":"시린 이 안내","channel":"threads","pages":3}';
+    if (system.includes('치과 마케팅 회의')) return '의견입니다';
+    if (system.includes('검수하는')) return '{"score": 93, "passed": true, "comment": "좋습니다"}';
+    if (prompt.includes('최종 점검입니다')) return JSON.stringify({ scores: Object.fromEntries(REVIEW_CRITERIA.map((k) => [k, 95])), passed: true, issues: [], owner_concern: '', comment: '좋습니다' });
+    if (prompt.includes('카드뉴스에 들어갈 글자')) {
+      const p = price;
+      price = '';
+      return JSON.stringify({ pages: [{ headline: '찬물에 이가 시리신가요?' }, { headline: '이럴 때 확인하세요', body: `양치할 때 찌릿한지 살펴보세요 ${p}`.trim() }, { headline: '원인부터 확인하세요', cta: '예약 문의' }] });
+    }
+    return JSON.stringify({ caption: '찬바람이 불면 이가 시린 분들이 많습니다. 검진으로 원인을 먼저 확인해 보세요.', hashtags: ['시린이'], cta: '예약 문의' });
+  };
+  const provider = (name: string): Provider => ({
+    name: name as Provider['name'],
+    complete: async (r) => ({ ok: true, text: text(r.system, r.prompt), usage: { inputTokens: 500, outputTokens: 300 }, requestId: null, incomplete: false, stopReason: null }),
+  });
+  const id = as("select public.room_send('시린 이 검진을 권하는 카드뉴스를 만들어줘', true);");
+  expect(await runMeeting(id, { rpc: pgRpc, speak: mockSpeak, provider })).toBe('done');
+  expect(as(`select body from public.ai_room_messages where room_id = '${id}' and kind = 'conclusion';`)).toBe('3장으로 만들고 19,000원 이벤트를 알립니다.');
+  const agents = ['claude-main', 'gpt-main'].map((code) => ({ code, token: as(`select public.auto_issue_agent_token('${code}', 'room', 7) ->> 'token';`) }));
+  const state = () => sql(`select c.status || c.round from public.ai_room_productions p join public.studio_campaigns c on c.id = p.campaign_id where p.room_id = '${id}';`);
+  expect(state()).toBe('producing1');
+  let ticks = 0;
+  for (; ticks < 12 && !/^(ready|blocked)/.test(state()); ticks++) {
+    const r = await runTick({ rpc: pgRpc, agents, providerFor: (p) => provider(p), executorRef: 'room' }, { trigger: 'test' });
+    expect(r.started).toBe(true);
+  }
+  // 회의에서 AI 가 지어낸 가격은 1회차에서 막히고, 스스로 고친 2회차가 통과한다
+  expect(state()).toBe('ready2');
+  console.warn(`워커 실행 ${ticks}회`);
+  expect(sql(`select pp.status || pp.channel from public.studio_publish_plans pp join public.studio_campaigns c on c.publish_plan_id = pp.id join public.ai_room_productions p on p.campaign_id = c.id where p.room_id = '${id}';`)).toBe('draftthreads');
+}, 120_000);
