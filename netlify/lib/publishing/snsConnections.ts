@@ -4,18 +4,22 @@
  */
 export const SNS_CHANNELS = ['instagram', 'facebook', 'threads', 'ads'] as const;
 export type SnsChannel = (typeof SNS_CHANNELS)[number];
+/** 채널별로 화면에 등록을 안내하는 서버 환경변수. ads 는 아래 ADS_FALLBACK_ENV 도 사용한다. */
 export const SNS_ENV: Record<SnsChannel, readonly string[]> = {
   instagram: ['META_UNIFIED_ACCESS_TOKEN'],
   facebook: ['FACEBOOK_PAGE_ACCESS_TOKEN'],
   threads: ['THREADS_ACCESS_TOKEN'],
-  ads: ['META_UNIFIED_ACCESS_TOKEN'],
+  ads: ['META_ADS_READ_ACCESS_TOKEN'],
 };
+/** 광고 전용 토큰이 없을 때만 쓰는 기존 통합 토큰. 전용 토큰이 거부돼도 이 토큰으로 재시도하지 않는다. */
+const ADS_FALLBACK_ENV = 'META_UNIFIED_ACCESS_TOKEN';
 const TARGET = { instagram: '17841400249890063', facebook: '1421533938069657', threads: 'white2dental', ads: '1148308119117100' } as const;
 const PREVIOUS = { facebook: '1421533938069657_1203601132019282', threads: '18157188082532037' } as const;
 const FB = 'https://graph.facebook.com/v27.0', TH = 'https://graph.threads.net/v1.0';
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
-const env = (c: SnsChannel) => (process.env[SNS_ENV[c][0]] ?? '').trim();
+const readEnv = (name: string) => (process.env[name] ?? '').trim();
+const env = (c: SnsChannel) => readEnv(SNS_ENV[c][0]) || (c === 'ads' ? readEnv(ADS_FALLBACK_ENV) : '');
 export const snsConfigured = (c: SnsChannel) => env(c) !== '';
 // 기존 UI 계약 유지: 토큰을 URL에 넣는 확인 경로 자체가 없다.
 export const snsCheckBlocked = (c: SnsChannel) => !SNS_CHANNELS.includes(c);
