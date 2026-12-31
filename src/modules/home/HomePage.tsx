@@ -41,9 +41,9 @@ export function HomePage() {
     setSendError(null);
     try {
       const id = await sendToRoom(draft.trim(), mode === 'live', null);
-      // 시작 요청이 실패해도 방은 이미 있으므로 방으로 이동한다(방에서 이어하기 가능)
-      await runRoom(id).catch(() => undefined);
-      navigate(`/collaboration/room?id=${id}`);
+      // 시작 요청이 실패해도 방은 이미 있으므로 이유를 들고 방으로 이동한다(방에서 이어하기 가능)
+      const startError = await runRoom(id).then(() => null, roomErrorText);
+      navigate(`/collaboration/room?id=${id}`, { state: { startError } });
     } catch (err) {
       setSendError(roomErrorText(err));
       if (err instanceof RoomModeChanged) recheck();

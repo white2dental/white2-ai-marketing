@@ -231,10 +231,10 @@ it('회의 함수는 서명이 없거나 다르거나 오래된 요청을 거부
 
 interface Node { type: string; props: Record<string, (e?: unknown) => void> & { children?: unknown } }
 interface Tree { root: { findAllByType: (t: string) => Node[] }; toJSON: () => unknown; unmount: () => void }
-async function open(role: 'viewer' | 'editor', path = `/collaboration/room?id=${ID}`): Promise<Tree> {
+async function open(role: 'viewer' | 'editor', path: string | object = `/collaboration/room?id=${ID}`): Promise<Tree> {
   const value = { profile: { role, role_rank: ROLE_RANK[role], is_active: true } } as unknown as AuthState;
   const box: { t?: Tree } = {};
-  await act(async () => { box.t = create(h(AuthContext.Provider, { value }, h(MemoryRouter, { initialEntries: [path] }, h(RoomPage)))); });
+  await act(async () => { box.t = create(h(AuthContext.Provider, { value }, h(MemoryRouter, { initialEntries: [path as string] }, h(RoomPage)))); });
   return box.t!;
 }
 const text = (t: Tree) => JSON.stringify(t.toJSON());
@@ -253,6 +253,14 @@ it('화면: 미연동·모의를 밝히고, 진행 중에는 말할 차례와 �
   expect(button(t, '이어하기')).toBeUndefined();
   expect(t.root.findAllByType('textarea')[0].props.disabled).toBeFalsy();
   t.unmount();
+});
+it('화면: 첫 화면에서 넘어온 시작 실패 이유는 회의가 대기 중일 때만 보인다', async () => {
+  for (const [status, shown] of [['queued', true], ['idle', false]] as const) {
+    db.rooms = [room({ status })];
+    const t = await open('editor', { pathname: '/collaboration/room', search: `?id=${ID}`, state: { startError: '시작 실패 HTTP 503' } });
+    expect(text(t).includes('시작 실패 HTTP 503')).toBe(shown);
+    t.unmount();
+  }
 });
 it('화면: 실제 회의가 켜지면 비용을 알리고, 멈춘 이유를 알기 쉽게 보여준다', async () => {
   db.live = true;
