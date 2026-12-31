@@ -60,7 +60,7 @@ it.skipIf(!e2eEnabled)('화면에서 지시 1개 → AI 동시 제작·교차 �
       JSON.stringify({ access_token: `e.${Buffer.from(JSON.stringify({ sub: O })).toString('base64url')}.s`, refresh_token: 'r', expires_at: 2e9, user: { id: O } }));
     await cx.route(`${SB}/**`, async (r: any) => {
       const pn = new URL(r.request().url()).pathname;
-      if (pn === '/auth/v1/user') return r.fulfill({ body: JSON.stringify({ id: O }) });
+      if (pn === '/auth/v1/user') return r.fulfill({ json: { id: O } });
       if (!pn.startsWith('/rest/v1/rpc/')) return r.fulfill({ body: '[]' });
       const a = Object.entries(r.request().postDataJSON() ?? {}).map(([k, v]) => `${k} => ${lit(v)}`).join(', ');
       return r.fulfill({ body: q(`select coalesce(to_jsonb(public.${pn.slice(13)}(${a})), 'null')::text;`) });

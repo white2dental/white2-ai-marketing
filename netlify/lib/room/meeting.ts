@@ -37,7 +37,14 @@ const TASK: Record<Step['kind'], string> = {
   plan: '원장의 말을 바탕으로 ①기획(누구에게, 무엇을, 어떤 형식으로) ②추가 제안 ③지난 안이나 흔한 방식보다 나아진 개선안을 내십시오.',
   critique: '앞의 안에서 실제로 문제가 되는 약점을 근거와 함께 비판하고, 새 제안과 바로 쓸 수 있는 수정안을 내십시오. 문제가 없는 부분을 억지로 비판하지 마십시오.',
   improve: '앞의 안과 비판을 검토해 빠진 점을 보완하고 추가 제안을 하십시오. 의료광고에서 문제가 될 표현(효과 보장, 단정, 비교, 과장)을 찾아 고친 문장을 내십시오.',
-  conclusion: '회의를 끝내는 결론을 내십시오. 채택한 안, 받아들이지 않은 의견과 이유, 다음에 할 일을 정리하십시오. 원장이 정해야 할 것이 있으면 하나만 물으십시오.',
+  conclusion: '회의를 끝내는 결론을 내십시오. 채택한 안, 받아들이지 않은 의견과 이유, 다음에 할 일을 정리하십시오. 원장만 정할 수 있는 것이 있을 때만 하나 물으십시오.\n' +
+    '마지막 줄에는 아래 형식의 한 줄을 반드시 붙이십시오(원장에게는 보이지 않습니다).\n' +
+    '제작요청: {"make":true,"title":"짧은 제목","channel":"instagram_feed","pages":5}\n' +
+    '- make 는 원장이 이 대화에서 게시물을 만들라고 했을 때만 true 입니다. 인사, 의견 묻기, 주제만 정하기, 제작하지 말라는 말, 원장의 답이 먼저 필요한 경우는 false 입니다. false 여도 title, channel, pages 는 이 결론대로 만들 때의 값을 적으십시오.\n' +
+    '- title 과 pages 는 원장이 이번에 말한 주제만 따릅니다. 앞서 다른 주제로 만든 것은 섞지 마십시오. 한 장짜리면 pages 는 1 입니다.\n' +
+    '- 만들 수 있는 것은 사진 없는 문자 카드뉴스(1~8장)와 게시글뿐입니다. 원장이 영상처럼 다른 것을 원하면 아직 만들 수 없다고 결론에 밝히고 false 로 하십시오.\n' +
+    '- 자료 분석, 전략, 블로그 같은 긴 글, 글 수정은 원장이 결론을 본 뒤 따로 맡깁니다. 만들 수 없다고 하지 말고 방향만 정리하고 false 로 하십시오.\n' +
+    '- channel 은 instagram_feed, instagram_story, facebook_page, threads 중 하나입니다.',
 };
 const CALL_TIMEOUT_MS = 90_000;
 const MAX_TALK_CHARS = 12_000;
@@ -52,6 +59,20 @@ export function buildRoomPrompt(step: Step, messages: RoomMessage[]): { system: 
     // 오래된 말부터 잘라낸다. 원장의 이번 말은 항상 남긴다
     prompt: `# 회의 내용\n${talk.slice(-MAX_TALK_CHARS)}\n\n# 원장이 이번에 한 말\n${directive}\n\n# 이번 차례에 할 일\n${TASK[step.kind]}`,
   };
+}
+
+const MARK = '제작요청:';
+/** 결론에서 마지막 "제작요청" 줄을 떼어낸다. 형식이 틀리거나 잘렸으면 요청이 없는 것으로 본다(잘못 만들지 않는 쪽) */
+export function splitRequest(text: string): { body: string; request: Record<string, unknown> | null } {
+  const at = text.lastIndexOf(MARK);
+  if (at < 0) return { body: text, request: null };
+  const body = text.slice(0, at).replace(/[\s`*]+$/, '') || '회의를 마쳤습니다.';
+  try {
+    const r = JSON.parse(/\{[^{}]*\}/.exec(text.slice(at))?.[0] ?? '') as Record<string, unknown>;
+    return { body, request: typeof r.make === 'boolean' ? r : null };
+  } catch {
+    return { body, request: null };
+  }
 }
 
 /** 화면에 남길 정해진 코드 */
@@ -96,23 +117,33 @@ export async function runMeeting(roomId: string, { rpc, speak, provider, pause }
   if (!begun) return 'not_started';
   const { lease, live, messages } = begun;
   const round = messages[messages.length - 1].round;
+  let request: Record<string, unknown> | null = null;
   try {
     for (let i = begun.turn; i < PLAN.length; i++) {
       if (!live) await pause?.();
-      const body = live ? await liveSpeak(PLAN[i], messages, { roomId, lease, turn: i + 1 }, rpc, provider) : await speak(PLAN[i], messages);
+      let body = live ? await liveSpeak(PLAN[i], messages, { roomId, lease, turn: i + 1 }, rpc, provider) : await speak(PLAN[i], messages);
+      if (live && PLAN[i].kind === 'conclusion') ({ body, request } = splitRequest(body));
       const kept = await rpc.call<boolean>('svc_room_say', {
         p_room_id: roomId, p_lease: lease, p_turn: i + 1, p_speaker: PLAN[i].speaker, p_kind: PLAN[i].kind, p_body: body, p_next: PLAN[i + 1]?.speaker ?? null,
       });
       if (!kept) return 'stopped';
       messages.push({ round, ...PLAN[i], body });
     }
-    return 'done';
   } catch (e) {
     // 화면에는 정해진 코드만 남긴다. 이 기록도 실패하면 진행권이 2분 뒤 만료되어 이어하기가 가능하다
     await rpc.call('svc_room_fail', { p_room_id: roomId, p_lease: lease, p_code: e instanceof TurnError ? e.code : 'TURN_FAILED' }).catch(() => undefined);
     console.error(`[ai-room] 회의 중단: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown'}`);
     return 'failed';
   }
+  // 회의는 이미 끝났다. 제작을 시작하지 못해도 회의 결과는 그대로이고, 화면의 버튼으로 시작할 수 있다
+  if (request) {
+    try {
+      console.warn(`[ai-room] 제작 연결: ${await rpc.call<string>('svc_room_produce', { p_room_id: roomId, p_round: round, p_request: request })}`);
+    } catch (e) {
+      console.error(`[ai-room] 제작 연결 실패: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown'}`);
+    }
+  }
+  return 'done';
 }
 
 

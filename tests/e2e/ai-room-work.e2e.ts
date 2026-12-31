@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /**
- * 단톡방 제작 실행 E2E: 실제 화면 + 실제 회의 진행 코드 + 실제 워커 엔진(live 경로, 예산 예약·정산 포함) + 로컬 DB.
- * AI 응답만 가짜(네트워크·비용 없음). 회의 → 작업 2건 → Gemini·Claude 작성 → 다른 AI 검수 → 재작업 → 승인 대기
+ * 단톡방 결론 → 글 제작 E2E: 실제 화면 + 실제 회의 진행 코드 + 실제 워커 엔진(live 경로, 예산 예약·정산 포함) + 로컬 DB.
+ * AI 응답만 가짜(네트워크·비용 없음). 회의 → 결론에서 골라 OK → 작업 2건 → Gemini·Claude 작성 → 다른 AI 검수 → 재작업 → 승인 대기
  */
 import { createRequire } from 'node:module';
 import { createServer } from 'vite';
@@ -17,12 +17,13 @@ const q = (s: string) => sql(`set role authenticated; select set_config('request
 const pw: any = e2eEnabled ? createRequire(import.meta.url)('playwright') : null;
 const cfg = (k: string, v: object) => sql(`update public.system_settings set value = value || '${JSON.stringify(v)}' where key = '${k}';`);
 
-it.skipIf(!e2eEnabled)('화면에서 제작 실행 → 회의 → 글 2건 작성·교차 검수·재작업 → 승인 대기', async () => {
+it.skipIf(!e2eEnabled)('회의 → 결론에서 골라 OK → 글 2건 작성·교차 검수·재작업 → 승인 대기', async () => {
   sql(`insert into auth.users (id) values ('${O}') on conflict do nothing;
     insert into public.admin_users (user_id, email, role, is_active) values ('${O}', 'w', 'owner', true) on conflict do nothing;`);
   const before = sql(`select coalesce(jsonb_agg(jsonb_build_object('id', id, 'm', default_model_id, 'on', is_enabled)), '[]')::text from public.ai_agents;`);
   const codes = ['gpt-main', 'claude-main', 'gemini-main'];
   q(codes.map((c) => `select public.collab_set_agent_enabled('${c}', true); select public.auto_set_agent_model('${c}', 'work-e2e', 'W', 1.5, 7.5);`).join(''));
+  sql(`update public.agent_credentials set revoked_at = now() where revoked_at is null;`); // 앞 시험이 남긴 토큰(에이전트당 2개 한도)
   const agents = codes.map((code) => ({ code, token: q(`select public.auto_issue_agent_token('${code}', 'work', 7) ->> 'token';`) }));
   // 운영과 같은 한도(호출당 220원·작업당 500원, 한 번에 작업 1개·검수 1개)
   const saved = sql(`select jsonb_object_agg(key, value)::text from public.system_settings where key like 'automation.%' or key like 'budget.%';`);
@@ -37,7 +38,7 @@ it.skipIf(!e2eEnabled)('화면에서 제작 실행 → 회의 → 글 2건 작�
   const provider = (name: string) => ({
     name,
     complete: async (r: { system: string; prompt: string }) => {
-      const kind = /\[(전략 기획|장문 글)\]/.exec(r.prompt)?.[1];
+      const kind = /\[(전략 기획|긴 글)\]/.exec(r.prompt)?.[1];
       let text = `${name} 의견`;
       if (r.system.includes('검수하는')) {
         const again = r.prompt.includes('다시 쓴 글') || kind === '전략 기획';
@@ -63,7 +64,7 @@ it.skipIf(!e2eEnabled)('화면에서 제작 실행 → 회의 → 글 2건 작�
       JSON.stringify({ access_token: `e.${Buffer.from(JSON.stringify({ sub: O })).toString('base64url')}.s`, refresh_token: 'r', expires_at: 2e9, user: { id: O } }));
     await cx.route(`${SB}/**`, async (r: any) => {
       const u = new URL(r.request().url()), pn = u.pathname;
-      const table = /^\/rest\/v1\/(ai_rooms|ai_room_messages|system_settings)$/.exec(pn)?.[1];
+      const table = /^\/rest\/v1\/(ai_rooms|ai_room_messages|ai_room_productions|system_settings)$/.exec(pn)?.[1];
       if (table) {
         const where = ['key', 'room_id'].filter((k) => u.searchParams.has(k)).map((k) => `where ${k} = '${u.searchParams.get(k)!.slice(3)}'`).join('');
         const order = table === 'ai_room_messages' ? 'order by round, turn' : '';
@@ -74,7 +75,7 @@ it.skipIf(!e2eEnabled)('화면에서 제작 실행 → 회의 → 글 2건 작�
       const a = Object.entries(r.request().postDataJSON() ?? {}).map(([k, v]) => `${k} => ${lit(v)}`).join(', ');
       return r.fulfill({ body: q(`select coalesce(to_jsonb(public.${pn.slice(13)}(${a})), 'null')::text;`) });
     });
-    await cx.route('**/api/ai-room-run', (r: any) => r.fulfill({ status: 202, body: '' }));
+    await cx.route(/\/api\/(ai-room-run|studio-kick)$/, (r: any) => r.fulfill({ status: 202, body: '' }));
     const p = await cx.newPage();
     p.setDefaultTimeout(15_000);
     const shot = async (n: number) => {
@@ -82,19 +83,19 @@ it.skipIf(!e2eEnabled)('화면에서 제작 실행 → 회의 → 글 2건 작�
       expect(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     };
     await p.goto(`${vite.resolvedUrls!.local[0]}collaboration/room`);
-    p.on('pageerror', (e: Error) => console.log('pageerror', e.message));
-    await p.getByRole('radio', { name: '제작 실행' }).click().catch(async (e: Error) => { await shot(0); throw e; });
-    await p.getByRole('checkbox', { name: '전략 기획' }).click();
-    await p.getByRole('checkbox', { name: '장문 글' }).click();
     await p.getByLabel('할 말').fill('1월 임플란트 상담 안내를 준비해줘');
-    await shot(1);
     await p.getByRole('button', { name: '회의 시작' }).click();
-    await p.getByText('회의가 끝나면 등록').first().waitFor();
+    await p.getByText('회의 여는 중').first().waitFor();
     const room = sql(`select id from public.ai_rooms order by created_at desc limit 1;`);
     const count = () => sql(`select count(*) from public.work_tasks where input ->> 'room_id' = '${room}';`);
-    expect(count()).toBe('0');
     expect(await meet(room)).toBe('done');
-    expect(await meet(room)).toBe('not_started');
+    expect(count()).toBe('0'); // 회의만으로는 등록되지 않는다
+    await p.getByRole('button', { name: '분석·전략·긴 글 맡기기' }).click();
+    await p.getByRole('checkbox', { name: '전략 기획' }).click();
+    await p.getByRole('checkbox', { name: '긴 글' }).click();
+    await shot(1);
+    await p.getByRole('button', { name: 'OK, 글 쓰기' }).click();
+    await p.getByText('작업 보기').first().waitFor();
     expect(count()).toBe('2');
 
     const DONE = 'long_form:awaiting_approval,strategy:awaiting_approval';
@@ -104,9 +105,9 @@ it.skipIf(!e2eEnabled)('화면에서 제작 실행 → 회의 → 글 2건 작�
       expect([r.started, r.events.filter((e) => e.kind === 'error' || e.kind === 'failed')]).toEqual([true, []]);
     }
     expect(states()).toBe(DONE);
-    expect(wrote.sort()).toEqual(['장문 글:anthropic', '장문 글:anthropic', '전략 기획:google']);
+    expect(wrote.sort()).toEqual(['긴 글:anthropic', '긴 글:anthropic', '전략 기획:google']);
     expect(reviewed).toHaveLength(3);
-    for (const x of reviewed) expect(x).not.toMatch(/장문 글:anthropic|전략 기획:google/); // 자기 검수 없음
+    for (const x of reviewed) expect(x).not.toMatch(/긴 글:anthropic|전략 기획:google/); // 자기 검수 없음
     expect(sql(`select count(*) from public.budget_reservations b join public.work_tasks t on t.id = b.task_id where t.input ->> 'room_id' = '${room}' and (b.status <> 'committed' or b.acked_at is null);`)).toBe('0');
 
     await p.reload();
@@ -120,7 +121,8 @@ it.skipIf(!e2eEnabled)('화면에서 제작 실행 → 회의 → 글 2건 작�
   } finally {
     await br.close();
     await vite.close();
-    sql(`update public.system_settings s set value = k.value from jsonb_each('${saved.replace(/'/g, "''")}') k where k.key = s.key;
+    sql(`update public.agent_credentials set revoked_at = now() where label = 'work' and revoked_at is null;
+      update public.system_settings s set value = k.value from jsonb_each('${saved.replace(/'/g, "''")}') k where k.key = s.key;
       update public.ai_agents a set is_enabled = (k ->> 'on')::boolean, default_model_id = (k ->> 'm')::uuid from jsonb_array_elements('${before}') k where (k ->> 'id')::uuid = a.id;`);
   }
 }, 120_000);

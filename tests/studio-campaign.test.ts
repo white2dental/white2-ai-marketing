@@ -19,11 +19,30 @@ describe('지시 1개 자동 제작', () => {
       { template, texts: { ...base, body: t(lim.body), footnote: t(lim.footnote) } },
       { template, texts: { ...base, body: short, ...price } },
     ]),
+    { template: 'postcard', texts: { ...base, body: t(lim.body), footnote: t(lim.footnote) } },
     { template: 'list', texts: { ...base, body: short }, items: Array.from({ length: lim.items }, () => t(lim.item)) },
   ];
   it.each(['4:5', '9:16'] as const)('한도까지 쓴 카드가 %s 에서 잘리지 않는다', (ratio) => {
     const doc: LayoutDoc = { schema: 'w2.layout.v1', format: RATIO_PRESETS[ratio], brand: { primary: '#0B3B60', accent: '#2BB3A3', name: '화이트이치과' }, pages };
     expect(pages.map((p, i) => [i, p.template, renderPage(doc, i).overflow])).toEqual(pages.map((p, i) => [i, p.template, []]));
+  });
+
+  it('엽서형은 모든 글을 가운데에 그리고, 가격이 있으면 숨기지 않고 기본형으로 그린다', () => {
+    const doc = (texts: LayoutPage['texts']): LayoutDoc => ({ schema: 'w2.layout.v1', format: RATIO_PRESETS['4:5'], brand: { primary: '#6B4E1E', accent: '#8F6A24', name: '화이트이치과' }, pages: [{ template: 'postcard', texts }] });
+    const card = renderPage(doc({ headline: '감사합니다', body: '새해에도 부지런히 진료하겠습니다' }), 0).svg;
+    expect(card).toContain('화이트이치과');
+    expect(card).not.toContain('text-anchor="start"');
+    expect(renderPage(doc({ headline: '감사합니다', price: '19,000원' }), 0).svg).toContain('19,000원');
+  });
+  it('AI 가 고를 수 있는 색은 작은 글씨도 읽힌다(대비 4.5 이상)', () => {
+    const m = readFileSync(new URL('../supabase/migrations/20261231150000_room_draft_review.sql', import.meta.url), 'utf8');
+    const lum = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const all = [...m.matchAll(/when '(\w+)' then '(\{"primary".*?\})'/g)];
+    expect(all.map((x) => x[1])).toEqual(['ivory_gold', 'warm_coral', 'fresh_green']);
+    for (const [, , json] of all) {
+      const p = JSON.parse(json) as Record<string, string>;
+      for (const k of ['primary', 'accent', 'ink']) expect((lum(p.paper) + 0.05) / (lum(p[k]) + 0.05)).toBeGreaterThan(4.5);
+    }
   });
 
   it('상태 표시: 문제일 때만 답변을 받고, 직접 승인한 건은 승인됨', () => {

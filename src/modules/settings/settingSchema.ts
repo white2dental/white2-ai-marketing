@@ -37,6 +37,7 @@ export const TYPED_SETTING_KEYS = [
   'automation.agent_api',
   'automation.ai_room',
   'automation.ai_room_work',
+  'automation.room_production',
   'budget.limits',
 ] as const;
 
@@ -51,9 +52,9 @@ export const STAGE_LABELS: Record<string, string> = {
   voice: '음성',
 };
 
-/** 단톡방 제작 실행의 업무 유형 (DB private.room_work_types 의 글 유형과 같은 목록) */
+/** 단톡방 결론으로 맡기는 글 (DB private.room_work_types 와 같은 목록). 카드뉴스·게시글은 콘텐츠 제작이 맡는다 */
 export const ROOM_WORK_TYPE_LABELS: Record<string, string> = {
-  sns_copy: 'SNS 문구', card_copy: '카드뉴스 문구', analysis: '자료 분석', strategy: '전략 기획', long_form: '장문 글', revise: '글 수정',
+  analysis: '자료 분석', strategy: '전략 기획', long_form: '긴 글', revise: '글 수정',
 };
 export const ROOM_WORK_AGENTS: Record<string, string> = { 'gpt-main': 'GPT', 'gemini-main': 'Gemini', 'claude-main': 'Claude' };
 export const ROOM_WORK_ASSIGNMENTS: Record<string, string> = { fixed: '아래 담당 그대로', performance: '검수 성적이 확실히 나은 AI로 바꾸기' };
@@ -239,6 +240,8 @@ export function validateSettingValue(key: string, value: Json): string | null {
       const agents = isObject(value.agents) ? value.agents : {};
       return Object.keys(ROOM_WORK_TYPE_LABELS).every((k) => typeof agents[k] === 'string' && (agents[k] as string) in ROOM_WORK_AGENTS) ? null : '업무마다 담당 AI를 고르십시오.';
     }
+    case 'automation.room_production':
+      return typeof value.enabled === 'boolean' ? null : '자동 제작은 켜기/끄기 값이어야 합니다.';
     case 'budget.limits': {
       for (const k of ['daily_krw', 'per_task_krw', 'per_call_max_krw', 'usd_krw_rate'])
         if (num(value[k]) == null) return `${k}: 숫자를 입력하십시오 (0 = 미설정).`;

@@ -29,7 +29,7 @@ it.skipIf(!e2eEnabled)('업로드→서버 검증→편집→승인→ZIP, 변�
       JSON.stringify({ access_token: `e.${Buffer.from(JSON.stringify({ sub: u })).toString('base64url')}.s`, refresh_token: 'r', expires_at: 2e9, user: { id: u } }));
     await cx.route(`${SB}/**`, async (r: any) => {
       const rq = r.request(), url = new URL(rq.url()), pn = url.pathname, path = pn.split('/content-studio/')[1];
-      if (pn === '/auth/v1/user') return r.fulfill({ body: JSON.stringify({ id: u }) });
+      if (pn === '/auth/v1/user') return r.fulfill({ json: { id: u } });
       if (pn.startsWith('/rest/v1/rpc/')) {
         const a = Object.entries(rq.postDataJSON() ?? {}).map(([k, v]) => `${k} => ${lit(v)}`).join(', ');
         return r.fulfill({ body: q(u, `select coalesce(to_jsonb(public.${pn.slice(13)}(${a})), 'null')::text;`) });

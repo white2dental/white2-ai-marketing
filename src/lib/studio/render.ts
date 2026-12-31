@@ -140,6 +140,51 @@ export interface RenderResult {
   overflow: string[];
 }
 
+/** 엽서형: 테두리 안에 모든 글을 가운데로 모은다(1장짜리 인사·공지) */
+function postcard(doc: LayoutDoc, page: LayoutPage, parts: string[], c: { m: number; accent: string; ink: string; sub: string }): RenderResult {
+  const { width: W, height: H } = doc.format;
+  const base = Math.min(W, H);
+  const t = page.texts;
+  const overflow: string[] = [];
+  const pad = Math.round(c.m * 0.65);
+  const gap = Math.round(base * 0.01);
+  const frame = (d: number, w: number, o: number) => `<rect x="${d}" y="${d}" width="${W - 2 * d}" height="${H - 2 * d}" fill="none" stroke="${c.accent}" stroke-width="${w}" stroke-opacity="${o}"/>`;
+  // 위아래 여백에만 뿌리는 점. 자리는 고정이라 언제 그려도 같은 그림이다
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 90; i++) {
+    const depth = rnd() ** 1.6 * H * 0.15;
+    parts.push(`<circle cx="${(rnd() * W).toFixed(0)}" cy="${(i % 2 ? depth : H - depth).toFixed(0)}" r="${(base * (0.0012 + rnd() * 0.0034)).toFixed(1)}" fill="${c.accent}" fill-opacity="${(0.15 + rnd() * 0.45).toFixed(2)}"/>`);
+  }
+  parts.push(frame(pad, Math.max(2, Math.round(base * 0.002)), 0.9), frame(pad + gap, 1, 0.5));
+
+  const w = W - 2 * (pad + gap) - c.m * 1.2;
+  const x = (W - w) / 2;
+  const body: string[] = [];
+  let y = 0;
+  const block = (name: string, text: string | undefined, o: Omit<TextBlockOpts, 'x' | 'y' | 'w'>, space: number) => {
+    const r = textBlock(text, { x, y, w, anchor: 'middle', ...o });
+    if (!r.svg) return;
+    if (r.overflow) overflow.push(name);
+    body.push(r.svg);
+    y = r.bottom + base * space;
+  };
+  const line = () => {
+    body.push(`<rect x="${(W - base * 0.085) / 2}" y="${y.toFixed(1)}" width="${base * 0.085}" height="2" fill="${c.accent}"/>`);
+    y += base * 0.035;
+  };
+  block('eyebrow', t.eyebrow, { maxSize: Math.round(base * 0.032), minSize: Math.round(base * 0.024), maxLines: 1, weight: 600, fill: c.accent, letterSpacing: Math.round(base * 0.004) }, 0.025);
+  line();
+  block('headline', t.headline, { maxSize: Math.round(base * 0.085), minSize: Math.round(base * 0.05), maxLines: 3, weight: 700, fill: c.ink, lineHeight: 1.32, letterSpacing: -1 }, 0.025);
+  line();
+  block('body', t.body, { maxSize: Math.round(base * 0.039), minSize: Math.round(base * 0.028), maxLines: 4, weight: 500, fill: c.sub, lineHeight: 1.6 }, 0.012);
+  block('cta', t.cta, { maxSize: Math.round(base * 0.039), minSize: Math.round(base * 0.028), maxLines: 1, weight: 600, fill: c.ink }, 0.05);
+  block('footnote', t.footnote || doc.brand.name, { maxSize: Math.round(base * 0.033), minSize: Math.round(base * 0.022), maxLines: 2, weight: 700, fill: c.accent }, 0);
+  if (y > H - 2 * (pad + gap) - base * 0.06) overflow.push('layout');
+  parts.push(`<g transform="translate(0 ${((H - y) / 2).toFixed(1)})">${body.join('')}</g>`);
+  return { svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${escapeXml(t.headline ?? '')}">${parts.join('')}</svg>`, overflow };
+}
+
 export function renderPage(doc: LayoutDoc, index: number, assets: RenderAssets = NO_ASSETS): RenderResult {
   const page: LayoutPage = doc.pages[index];
   const { width: W, height: H } = doc.format;
@@ -182,6 +227,8 @@ export function renderPage(doc: LayoutDoc, index: number, assets: RenderAssets =
       ty = ph + m * 0.6;
     }
   }
+
+  if (page.template === 'postcard' && !page.photo?.asset_id && !page.texts.price && !page.texts.conditions) return postcard(doc, page, parts, { m, accent, ink: fg, sub });
 
   // 상단 강조 막대 + 눈썹 문구
   parts.push(`<rect x="${tx}" y="${ty}" width="${Math.round(base * 0.06)}" height="${Math.max(4, Math.round(base * 0.008))}" fill="${accent}"/>`);
