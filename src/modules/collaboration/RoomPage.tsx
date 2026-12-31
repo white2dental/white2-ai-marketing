@@ -1,0 +1,212 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { hasMinRole, useAuth } from '../../auth/AuthContext';
+import { AiLogo } from '../../components/ui/AiLogo';
+import { Badge } from '../../components/ui/Badge';
+import { fmtDateTime } from '../../lib/format';
+import { ROLE_RANK } from '../../lib/labels';
+import { DataError } from '../../services/errors';
+import { listRoomMessages, listRooms, RoomModeChanged, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
+import { RoomModeNote } from './RoomModeNote';
+import { useRoomMode } from './useRoomMode';
+
+const WHO: Record<RoomSpeaker, { name: string; role: string }> = {
+  owner: { name: '관리자', role: '의견' },
+  gpt: { name: 'GPT', role: '기획 · 제안 · 개선안' },
+  gemini: { name: 'Gemini', role: '비판 · 제안 · 수정안' },
+  claude: { name: 'Claude', role: '보완 · 제안' },
+};
+const AIS = ['gpt', 'gemini', 'claude'] as const;
+/** 실제 회의가 멈춘 이유 (서버가 남기는 정해진 코드) */
+const STOPPED: Record<string, string> = {
+  KEY_MISSING: '서버에 이 AI의 키가 등록되지 않았습니다.',
+  ROOM_DISABLED: '운영 설정에서 실제 회의가 꺼져 있습니다.',
+  EMERGENCY_STOP: '비상 정지가 켜져 있습니다.',
+  MODEL_NOT_CONFIGURED: '이 AI의 모델이나 가격이 등록되지 않았습니다.',
+  BUDGET_NOT_CONFIGURED: '예산 한도가 정해지지 않았습니다. 운영 설정에서 이 AI의 월 한도까지 확인해 주세요.',
+  MEETING_LIMIT: '회의 1번 한도에 도달했습니다.',
+  ROOM_MONTHLY_LIMIT: '단톡방 월 한도에 도달했습니다.',
+  PER_CALL_LIMIT: '1회 호출 한도를 넘습니다.',
+  DAILY_LIMIT: '하루 예산 한도에 도달했습니다.',
+  MONTHLY_LIMIT: '월 예산 한도에 도달했습니다.',
+  PLATFORM_MONTHLY_LIMIT: '이 AI의 월 예산 한도에 도달했습니다.',
+};
+const STATUS: Record<Room['status'], string> = { queued: '회의 여는 중', running: '회의 중', idle: '회의 끝', stopped: '중지됨', failed: '중단됨' };
+const POLL_MS = 1500;
+/** 대기 10초·진행 2분을 넘기면 서버가 멈춘 것으로 보고 이어하기를 보여준다(진행권 만료와 같은 시간) */
+const isStuck = (r: Room, now: number) => {
+  const age = now - Date.parse(r.updated_at);
+  return r.status === 'failed' || (r.status === 'queued' && age > 10_000) || (r.status === 'running' && age > 120_000);
+};
+
+export function RoomPage() {
+  const { profile } = useAuth();
+  const canTalk = hasMinRole(profile, ROLE_RANK.editor);
+  const [params, setParams] = useSearchParams();
+  const roomId = params.get('id');
+  const { mode, recheck } = useRoomMode();
+  const modeKnown = mode === 'live' || mode === 'mock';
+  const [rooms, setRooms] = useState<Room[] | null>(null);
+  const [loaded, setLoaded] = useState<{ id: string; list: RoomMessage[] } | null>(null);
+  const [checkedAt, setCheckedAt] = useState(0);
+  const [tick, setTick] = useState(0);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+
+  const room = rooms?.find((r) => r.id === roomId) ?? null;
+  const live = room?.status === 'queued' || room?.status === 'running';
+  const messages = loaded && loaded.id === roomId ? loaded.list : [];
+
+  // 회의 중에는 1.5초마다, 아니면 필요할 때만 다시 읽는다
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      let again = false;
+      try {
+        const [rs, ms] = await Promise.all([listRooms(), roomId ? listRoomMessages(roomId) : Promise.resolve([])]);
+        if (!alive) return;
+        setRooms(rs);
+        setLoaded(roomId ? { id: roomId, list: ms } : null);
+        setCheckedAt(Date.now());
+        setLoadError(null);
+        const s = rs.find((r) => r.id === roomId)?.status;
+        again = s === 'queued' || s === 'running';
+      } catch (e) {
+        if (!alive) return;
+        setLoadError(roomErrorText(e));
+        again = !(e instanceof DataError && (e.kind === 'schema_missing' || e.kind === 'forbidden'));
+      }
+      if (again) timer = setTimeout(() => void load(), POLL_MS);
+    };
+    void load();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [roomId, tick]);
+
+  // 페이지는 두고 대화 칸만 맨 아래로 내린다
+  useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [roomId, messages.length, room?.speaking]);
+
+  async function act(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(roomErrorText(e));
+      if (e instanceof RoomModeChanged) recheck();
+    } finally {
+      setBusy(false);
+      setTick((t) => t + 1);
+    }
+  }
+
+  const send = () => {
+    const body = draft.trim();
+    if (!body || busy || !modeKnown) return;
+    void act(async () => {
+      const id = await sendToRoom(body, mode === 'live', roomId);
+      setDraft('');
+      setParams({ id });
+      await runRoom(id);
+    });
+  };
+  // 한글 조합 중 Enter 는 글자 확정이므로 보내지 않는다
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  };
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>AI 단톡방</h1>
+          <p className="muted">한 번 말하면 GPT, Gemini, Claude가 차례로 의견을 내고 GPT가 결론을 정리합니다. 회의 중에도 끼어들 수 있습니다.</p>
+        </div>
+        <Link className="btn" to="/collaboration">작업 기록</Link>
+      </div>
+      <RoomModeNote mode={mode} onRecheck={recheck} />
+      {(loadError || error) && <div className="alert alert-error" role="alert">{loadError ?? error}</div>}
+
+      <div className="room">
+        <section className="room-chat" aria-label="대화">
+          <header className="room-head">
+            <div>
+              <b>{room?.title ?? '새 대화방'}</b>
+              <div className="muted small" role="status">
+                {room ? (live && room.speaking ? `${WHO[room.speaking].name}가 정리 중…` : STATUS[room.status]) : 'GPT · Gemini · Claude'}
+              </div>
+            </div>
+            <div className="row-gap room-actions">
+              {room && canTalk && isStuck(room, checkedAt) && <button className="btn" disabled={busy} onClick={() => void act(() => runRoom(room.id))}>이어하기</button>}
+              {room && canTalk && live && <button className="btn" disabled={busy} onClick={() => void act(() => stopRoom(room.id))}>회의 중지</button>}
+            </div>
+          </header>
+
+          {room?.is_live && canTalk && isStuck(room, checkedAt) && (
+            <p className="room-note small room-resume" role="note"><b>실제 AI 회의</b>입니다. 이어하기를 누르면 대화가 외부 AI로 전송되고 남은 발언마다 비용이 발생합니다.</p>
+          )}
+
+          <div className="room-log" ref={logRef}>
+            {!roomId && <p className="muted">무엇을 할지 한 줄로 적어 주세요. 예: 1월 임플란트 상담 안내 카드뉴스 방향을 정해줘</p>}
+            {roomId && rooms && !room && <p className="muted">대화방을 찾을 수 없습니다.</p>}
+            {messages.map((m) => (
+              <div key={`${m.round}-${m.turn}`} className={`bubble-row ${m.speaker === 'owner' ? 'mine' : ''}`}>
+                {m.speaker !== 'owner' && <AiLogo ai={m.speaker} />}
+                <div>
+                  {m.speaker !== 'owner' && (
+                    <div className="bubble-head">
+                      <b>{WHO[m.speaker].name}</b> <span className="muted small">{m.kind === 'conclusion' ? '결론' : WHO[m.speaker].role}</span>
+                      {m.is_mock && <Badge tone="offline">모의</Badge>}
+                    </div>
+                  )}
+                  <div className={m.kind === 'conclusion' ? 'bubble-final' : undefined}><div className="bubble pre-wrap">{m.body}</div></div>
+                  <div className="muted small bubble-time">{fmtDateTime(m.created_at)}</div>
+                </div>
+              </div>
+            ))}
+            {live && room?.speaking && (
+              <div className="bubble-row"><AiLogo ai={room.speaking} /><div className="bubble" aria-hidden="true">···</div></div>
+            )}
+            {room?.status === 'failed' && (
+              <p className="small error-cell">
+                {room.speaking && `${WHO[room.speaking].name} 차례에서 `}회의가 멈췄습니다. {STOPPED[room.error_code ?? ''] ?? `AI가 답하지 못했습니다(${room.error_code}).`} 이어하기를 누르면 이 차례부터 계속합니다.
+              </p>
+            )}
+          </div>
+
+          {canTalk ? (
+            <form className="room-form" onSubmit={(e) => { e.preventDefault(); send(); }}>
+              <textarea aria-label="할 말" rows={2} maxLength={2000} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
+                placeholder={live ? '끼어들어 의견을 보태면 그 의견을 넣어 다시 회의합니다' : roomId ? '의견을 보태거나 새로 지시하세요. 환자 정보는 적지 마십시오.' : '안건을 적어 주세요. 환자 정보는 적지 마십시오.'} />
+              <button className="btn btn-primary" disabled={busy || !modeKnown || !draft.trim()}>{roomId ? '보내기' : '회의 시작'}</button>
+            </form>
+          ) : <p className="muted small room-form">편집자 이상만 말할 수 있습니다.</p>}
+        </section>
+
+        <aside className="room-side">
+          <h2>참여자</h2>
+          <ul className="room-people">
+            {AIS.map((s) => <li key={s}><AiLogo ai={s} /><div><b>{WHO[s].name}</b><div className="muted small">{WHO[s].role}</div></div></li>)}
+          </ul>
+          <h2>지난 회의</h2>
+          <button className="btn" disabled={!roomId} onClick={() => { setError(null); setParams({}); }}>+ 새 대화방</button>
+          <div className="room-list">
+            {rooms?.length === 0 && <p className="muted small">아직 대화방이 없습니다.</p>}
+            {rooms?.map((r) => (
+              <button key={r.id} className="room-item" aria-current={r.id === roomId} onClick={() => { setError(null); setParams({ id: r.id }); }}>
+                <b>{r.title}</b>
+                <span className="muted small">{STATUS[r.status]} · {fmtDateTime(r.updated_at)}</span>
+              </button>
+            ))}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

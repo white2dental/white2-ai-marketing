@@ -50,8 +50,8 @@ end $$;
 -- 4) viewer: 조회 가능, 쓰기/설정 변경 불가, 감사로그 조회 불가
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000002', false);
 do $$ begin
-  -- 설정 14개 (Phase 2-C: automation.schedule, 개발 자동화: automation.devloop 추가)
-  if (select count(*) from public.system_settings) <> 15 then raise exception 'FAIL viewer settings count'; end if;
+  -- 설정 14개 (Phase 2-C: automation.schedule, 개발 자동화: automation.devloop, 단톡방: automation.ai_room 추가)
+  if (select count(*) from public.system_settings) <> 16 then raise exception 'FAIL viewer settings count'; end if;
   perform public.get_dashboard_overview(now() - interval '30 days', now(), 'week');
   if (select count(*) from public.audit_logs) <> 0 then raise exception 'FAIL viewer sees audit'; end if;
   if (select count(*) from public.admin_users) <> 1 then raise exception 'FAIL viewer sees other admins'; end if;
@@ -113,8 +113,8 @@ begin
   j := public.get_dashboard_overview('2026-11-01T00:00:00+09', '2026-12-08T00:00:00+09', 'week');
   if jsonb_array_length(j -> 'content_trend') < 5 then raise exception 'FAIL trend buckets'; end if;
   if (j -> 'content_totals' ->> 'total')::int < 0 then raise exception 'FAIL totals'; end if;
-  if jsonb_array_length(j -> 'usage_by_platform') <> 2 then raise exception 'FAIL platforms'; end if;
-  if jsonb_array_length(j -> 'agents') <> 2 then raise exception 'FAIL agents'; end if;
+  if jsonb_array_length(j -> 'usage_by_platform') <> 3 then raise exception 'FAIL platforms'; end if;
+  if jsonb_array_length(j -> 'agents') <> 3 then raise exception 'FAIL agents'; end if;
   j := public.get_dashboard_overview('2026-01-01T00:00:00+09', '2026-12-08T00:00:00+09', 'month');
   if jsonb_array_length(j -> 'content_trend') <> 12 then raise exception 'FAIL month buckets %', jsonb_array_length(j -> 'content_trend'); end if;
   begin perform public.get_dashboard_overview(now(), now() - interval '1 day', 'day'); raise exception 'FAIL period';

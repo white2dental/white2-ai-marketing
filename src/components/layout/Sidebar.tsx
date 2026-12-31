@@ -1,39 +1,23 @@
 import { NavLink } from 'react-router-dom';
-import { GROUP_LABELS, MODULES, type ModuleGroup } from '../../modules/registry';
+import { MODULES } from '../../modules/registry';
+import { Icon } from './icons';
+import { MAIN_NAV } from './nav';
 
-const GROUP_ORDER: ModuleGroup[] = ['operations', 'production', 'insight', 'admin'];
+const item = ({ isActive }: { isActive: boolean }) => `nav-item ${isActive ? 'active' : ''}`;
 
 export function Sidebar({ open, onNavigate }: { open: boolean; onNavigate: () => void }) {
   return (
     <aside className={`sidebar ${open ? 'is-open' : ''}`} aria-label="주 메뉴">
-      <div className="sidebar-brand">
-        <span className="brand-mark">W</span>
-        <div>
-          <div className="brand-title">WHITE E</div>
-          <div className="brand-sub">AI Marketing Center</div>
-        </div>
-      </div>
-      <nav>
-        {GROUP_ORDER.map((g) => (
-          <div key={g} className="nav-group">
-            <div className="nav-group-label">{GROUP_LABELS[g]}</div>
-            {MODULES.filter((m) => m.group === g)
-              .sort((a, b) => a.no - b.no)
-              .map((m) => (
-                <NavLink
-                  key={m.id}
-                  to={m.path}
-                  end={m.path === '/'}
-                  onClick={onNavigate}
-                  className={({ isActive }) => `nav-item ${isActive ? 'active' : ''} ${m.status === 'planned' ? 'planned' : ''}`}
-                >
-                  <span className="nav-no">{String(m.no).padStart(2, '0')}</span>
-                  <span className="nav-text">{m.nameKo}</span>
-                  {m.status === 'planned' && <span className="nav-tag">P{m.phase}</span>}
-                </NavLink>
-              ))}
-          </div>
-        ))}
+      <div className="sidebar-brand">AI 마케팅 운영센터</div>
+      <nav onClick={(e) => { if ((e.target as HTMLElement).closest('a')) onNavigate(); }}>
+        {MAIN_NAV.map((n) => <NavLink key={n.to} to={n.to} end={n.to === '/'} className={item}><Icon name={n.icon} />{n.label}</NavLink>)}
+        <div className="nav-space" />
+        <NavLink to="/collaboration" end className={item}><Icon name="list" />작업 기록</NavLink>
+        <details className="nav-more">
+          <summary className="nav-item"><Icon name="more" />준비 중인 기능</summary>
+          {MODULES.filter((m) => m.status === 'planned').map((m) => <NavLink key={m.id} to={m.path} className={item}>{m.nameKo}</NavLink>)}
+        </details>
+        <NavLink to="/settings" className={item}><Icon name="gear" />설정</NavLink>
       </nav>
     </aside>
   );

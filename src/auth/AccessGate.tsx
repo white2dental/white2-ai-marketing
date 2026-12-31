@@ -35,7 +35,7 @@ export function AccessGate({ children }: { children: ReactNode }) {
   return (
     <div className="auth-screen">
       <div className="auth-card" role="alert">
-        <div className="auth-brand">WHITE E AI MARKETING CENTER</div>
+        <div className="auth-brand">AI 마케팅 운영센터</div>
         <h1>{title}</h1>
         <p>{body}</p>
         <div className="row-gap">

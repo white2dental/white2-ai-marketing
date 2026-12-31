@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { Outlet } from 'react-router-dom';
+import { NavLink, Outlet } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
+import { Icon } from './icons';
+import { MAIN_NAV } from './nav';
 import { Sidebar } from './Sidebar';
 
 export function AppLayout() {
@@ -16,7 +18,7 @@ export function AppLayout() {
           <button className="btn btn-ghost menu-btn" onClick={() => setMenuOpen((v) => !v)} aria-label="메뉴 열기">
             ☰
           </button>
-          <div className="topbar-title">화이트이치과 AI 마케팅 운영센터</div>
+          <div className="topbar-title">AI 마케팅 운영센터</div>
           <div className="topbar-user">
             <span className="role-chip">{profile?.role_name_ko}</span>
             <span className="user-email">{profile?.display_name || profile?.email}</span>
@@ -28,6 +30,9 @@ export function AppLayout() {
         <main className="content">
           <Outlet />
         </main>
+        <nav className="tabbar" aria-label="아래 메뉴">
+          {MAIN_NAV.map((n) => <NavLink key={n.to} to={n.to} end={n.to === '/'}><Icon name={n.icon} />{n.short}</NavLink>)}
+        </nav>
       </div>
     </div>
   );

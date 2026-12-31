@@ -36,7 +36,7 @@ export function OverviewPage() {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>종합 운영 현황</h1>
+          <h1>성과</h1>
           <p className="muted">콘텐츠 생산·비용·품질·에이전트·시장 모니터링 현황 (Asia/Seoul 기준)</p>
         </div>
         <button className="btn" onClick={() => setReloadKey((k) => k + 1)} disabled={loading}>
