@@ -13,6 +13,7 @@ export function YouTubePanel({ onFinished }: { onFinished?: () => void }) {
 
 /** 공식 채널 확인(읽기 전용, 저장 없음). Google 동의 뒤의 마무리는 업로드 권한 동의도 여기서 한다(돌아오는 주소가 같다). */
 function YouTubeAuth({ onFinished }: { onFinished?: () => void }) {
+  const { refreshProfile } = useAuth();
   const [code, setCode] = useState(() => youtubeReturnCode(window.location.search));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(code === CONFIRM);
@@ -27,7 +28,10 @@ function YouTubeAuth({ onFinished }: { onFinished?: () => void }) {
     window.history.replaceState(window.history.state, '', url);
     if (code !== CONFIRM) return;
     finishYouTubeAuth()
-      .then(setCode, (e: unknown) => {
+      .then((result) => {
+        setCode(result);
+        if (result === 'ADMIN_SESSION_INVALID') void refreshProfile(); // 서버에서 끝난 로그인이면 다시 로그인하게 한다
+      }, (e: unknown) => {
         setCode(null);
         setError(e instanceof Error ? e.message : String(e));
       })
@@ -35,7 +39,7 @@ function YouTubeAuth({ onFinished }: { onFinished?: () => void }) {
         setBusy(false);
         onFinished?.();
       });
-  }, [code, onFinished]);
+  }, [code, onFinished, refreshProfile]);
 
   async function start() {
     setBusy(true);
@@ -46,6 +50,7 @@ function YouTubeAuth({ onFinished }: { onFinished?: () => void }) {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
+      void refreshProfile();
     }
   }
 

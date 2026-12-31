@@ -12,15 +12,16 @@ const login = vi.hoisted(() => ({ token: 'now' as string | null }));
 vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => ({ auth: { getSession: async () => ({ data: { session: login.token && { access_token: login.token } } }) } }) }));
 const VERIFIED = 'CHANNEL_VERIFIED_NOT_CONNECTED';
 const GOOGLE = 'https://accounts.google.com/o/oauth2/v2/auth?x=1';
+const refreshProfile = vi.fn(async () => {});
 const assign = vi.fn(), replaceState = vi.fn();
 beforeEach(() => { login.token = 'now'; vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.spyOn(console, 'error').mockImplementation(() => {}); });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); assign.mockReset(); replaceState.mockReset(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); assign.mockReset(); refreshProfile.mockClear(); replaceState.mockReset(); });
 
 async function show(search: string, reply: () => Response = () => Response.json({}), role: 'editor' | 'admin' = 'admin') {
   const fetchFn = vi.fn(async () => reply());
   vi.stubGlobal('fetch', fetchFn);
   vi.stubGlobal('window', { location: { search, href: `https://x.example/settings${search}`, assign }, history: { state: null, replaceState } });
-  const value = { profile: { role, role_rank: ROLE_RANK[role], is_active: true } } as unknown as AuthState;
+  const value = { profile: { role, role_rank: ROLE_RANK[role], is_active: true }, refreshProfile } as unknown as AuthState;
   const box: { r?: { root: { findAllByType: (t: string) => { props: { onClick: () => void } }[] }; toJSON: () => unknown } } = {};
   await act(async () => { box.r = create(h(StrictMode, null, h(AuthContext.Provider, { value }, h(YouTubePanel)))); });
   return { fetchFn, text: () => JSON.stringify(box.r!.toJSON()), click: () => act(async () => { box.r!.root.findAllByType('button')[0].props.onClick(); }) };
@@ -37,6 +38,12 @@ it('동의 후 돌아오면 현재 로그인 토큰으로 정확히 한 번 마�
   expect(p.fetchFn.mock.calls as unknown).toEqual([['/api/youtube-oauth/callback', { method: 'POST', headers: { Authorization: 'Bearer now' } }]]);
   expect(String(replaceState.mock.calls[0][2])).toBe('https://x.example/settings?a=1');
   for (const s of ['이번 확인: 공식 채널', '미연동', '채널 확인 시작']) expect(p.text()).toContain(s);
+});
+
+it('서버가 로그인 세션을 거부하면 로그인 상태를 다시 확인한다', async () => {
+  const p = await show('?youtube_oauth=CONFIRM_REQUIRED', () => Response.json({ ok: false, result: 'ADMIN_SESSION_INVALID' }, { status: 409 }));
+  expect(refreshProfile).toHaveBeenCalledOnce();
+  expect(p.text()).toContain('지금 로그인이 다릅니다');
 });
 
 it('주소의 성공 값·등록되지 않은 값은 무시하고, 실패 값은 안내만 한다', async () => {

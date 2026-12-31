@@ -3,7 +3,7 @@ import { Navigate } from 'react-router-dom';
 import { useAuth } from './AuthContext';
 
 export function LoginPage() {
-  const { status, signIn } = useAuth();
+  const { status, error, signIn } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -41,6 +41,7 @@ export function LoginPage() {
             required
           />
         </label>
+        {!message && status === 'signed_out' && error && <div className="alert alert-warning" role="status">{error}</div>}
         {message && (
           <div className="alert alert-error" role="alert">
             {message}
