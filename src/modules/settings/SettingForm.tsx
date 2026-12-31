@@ -16,6 +16,9 @@ import {
   FREQUENCY_OPTIONS,
   GENERATION_FIELDS,
   QUALITY_WEIGHT_LABELS,
+  ROOM_WORK_AGENTS,
+  ROOM_WORK_ASSIGNMENTS,
+  ROOM_WORK_TYPE_LABELS,
   SEVERITY_OPTIONS,
   SOURCE_TYPE_OPTIONS,
   STAGE_LABELS,
@@ -257,6 +260,21 @@ export function SettingForm({ settingKey, value, onChange, refs }: Props) {
           <MoneyField label="회의 1번 한도" value={obj.per_meeting_krw} onChange={(n) => set(['per_meeting_krw'], n)} />
           <NumberField label="발언 1번 최대 길이" unit="토큰" min={500} max={8000} value={obj.max_output_tokens} onChange={(n) => set(['max_output_tokens'], n)} />
           <p className="muted small span-2">끄면 모의 회의입니다. "월 예산"의 Gemini 한도와 공통 예산 한도도 0보다 커야 합니다.</p>
+        </div>
+      );
+
+    case 'automation.ai_room_work':
+      return (
+        <div className="form-grid">
+          <Toggle label="제작 실행 (회의 뒤 글쓰기·검수 비용 발생)" checked={obj.enabled === true} onChange={(b) => set(['enabled'], b)} />
+          <NumberField label="작성 횟수 한도 (다시 쓰기 포함)" unit="회" min={1} max={3} value={obj.max_attempts} onChange={(n) => set(['max_attempts'], n)} />
+          <SelectField label="담당 정하는 방식" options={ROOM_WORK_ASSIGNMENTS} value={obj.assignment} onChange={(v) => set(['assignment'], v)} />
+          {Object.entries(ROOM_WORK_TYPE_LABELS).map(([k, l]) => (
+            <SelectField key={k} label={`${l} 담당`} options={ROOM_WORK_AGENTS} value={getPath(obj, ['agents', k])} onChange={(v) => set(['agents', k], v)} />
+          ))}
+          <p className="muted small span-2">
+            성적 기준은 최근 90일 검수가 양쪽 모두 5건 이상이고 평균이 5점 이상 높을 때만 바뀝니다. 단톡방에서 담당을 직접 고르면 그 선택이 우선합니다. Gemini에게 맡기려면 공동 작업실에서 참여를 켜고 워커 토큰을 등록해야 합니다.
+          </p>
         </div>
       );
 

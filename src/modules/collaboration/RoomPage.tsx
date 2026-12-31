@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { hasMinRole, useAuth } from '../../auth/AuthContext';
 import { AiLogo } from '../../components/ui/AiLogo';
@@ -6,9 +6,11 @@ import { Badge } from '../../components/ui/Badge';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
-import { listRoomMessages, listRooms, RoomModeChanged, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
+import { listRoomMessages, listRooms, listRoomWorks, retryRoomWork, RoomModeChanged, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker, type RoomWork } from '../../services/roomService';
 import { RoomModeNote } from './RoomModeNote';
+import { RoomWorkCard, RoomWorkPicker } from './RoomWork';
 import { useRoomMode } from './useRoomMode';
+import { useWorkPicker } from './useWorkPicker';
 
 const WHO: Record<RoomSpeaker, { name: string; role: string }> = {
   owner: { name: '관리자', role: '의견' },
@@ -34,6 +36,9 @@ const STOPPED: Record<string, string> = {
 };
 const STATUS: Record<Room['status'], string> = { queued: '회의 여는 중', running: '회의 중', idle: '회의 끝', stopped: '중지됨', failed: '중단됨' };
 const POLL_MS = 1500;
+/** 등록된 작업이 진행 중일 때(워커는 분 단위로 움직인다) */
+const WORK_POLL_MS = 20_000;
+const WORKING = ['queued', 'assigned', 'in_progress', 'review'];
 /** 대기 10초·진행 2분을 넘기면 서버가 멈춘 것으로 보고 이어하기를 보여준다(진행권 만료와 같은 시간) */
 const isStuck = (r: Room, now: number) => {
   const age = now - Date.parse(r.updated_at);
@@ -47,8 +52,9 @@ export function RoomPage() {
   const roomId = params.get('id');
   const { mode, recheck } = useRoomMode();
   const modeKnown = mode === 'live' || mode === 'mock';
+  const picker = useWorkPicker(mode);
   const [rooms, setRooms] = useState<Room[] | null>(null);
-  const [loaded, setLoaded] = useState<{ id: string; list: RoomMessage[] } | null>(null);
+  const [loaded, setLoaded] = useState<{ id: string; list: RoomMessage[]; works: RoomWork[] } | null>(null);
   const [checkedAt, setCheckedAt] = useState(0);
   const [tick, setTick] = useState(0);
   const [draft, setDraft] = useState('');
@@ -62,28 +68,29 @@ export function RoomPage() {
   const room = rooms?.find((r) => r.id === roomId) ?? null;
   const live = room?.status === 'queued' || room?.status === 'running';
   const messages = loaded && loaded.id === roomId ? loaded.list : [];
+  const works = loaded && loaded.id === roomId ? loaded.works : [];
 
-  // 회의 중에는 1.5초마다, 아니면 필요할 때만 다시 읽는다
+  // 회의 중에는 1.5초마다, 맡긴 작업이 진행 중이면 20초마다, 아니면 필요할 때만 다시 읽는다
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
-      let again = false;
+      let again = 0;
       try {
-        const [rs, ms] = await Promise.all([listRooms(), roomId ? listRoomMessages(roomId) : Promise.resolve([])]);
+        const [rs, ms, ws] = await Promise.all([listRooms(), roomId ? listRoomMessages(roomId) : [], roomId ? listRoomWorks(roomId) : []]);
         if (!alive) return;
         setRooms(rs);
-        setLoaded(roomId ? { id: roomId, list: ms } : null);
+        setLoaded(roomId ? { id: roomId, list: ms, works: ws } : null);
         setCheckedAt(Date.now());
         setLoadError(null);
         const s = rs.find((r) => r.id === roomId)?.status;
-        again = s === 'queued' || s === 'running';
+        again = s === 'queued' || s === 'running' ? POLL_MS : ws.some((w) => WORKING.includes(w.task_status ?? '')) ? WORK_POLL_MS : 0;
       } catch (e) {
         if (!alive) return;
         setLoadError(roomErrorText(e));
-        again = !(e instanceof DataError && (e.kind === 'schema_missing' || e.kind === 'forbidden'));
+        again = e instanceof DataError && (e.kind === 'schema_missing' || e.kind === 'forbidden') ? 0 : POLL_MS;
       }
-      if (again) timer = setTimeout(() => void load(), POLL_MS);
+      if (again) timer = setTimeout(() => void load(), again);
     };
     void load();
     return () => { alive = false; clearTimeout(timer); };
@@ -108,9 +115,9 @@ export function RoomPage() {
 
   const send = () => {
     const body = draft.trim();
-    if (!body || busy || !modeKnown) return;
+    if (!body || busy || !modeKnown || !picker.ready) return;
     void act(async () => {
-      const id = await sendToRoom(body, mode === 'live', roomId);
+      const id = await sendToRoom(body, mode === 'live', roomId, picker.works);
       setDraft('');
       setParams({ id });
       await runRoom(id);
@@ -159,8 +166,9 @@ export function RoomPage() {
           <div className="room-log" ref={logRef}>
             {!roomId && <p className="muted">무엇을 할지 한 줄로 적어 주세요. 예: 1월 임플란트 상담 안내 카드뉴스 방향을 정해줘</p>}
             {roomId && rooms && !room && <p className="muted">대화방을 찾을 수 없습니다.</p>}
-            {messages.map((m) => (
-              <div key={`${m.round}-${m.turn}`} className={`bubble-row ${m.speaker === 'owner' ? 'mine' : ''}`}>
+            {messages.map((m, i) => (
+              <Fragment key={`${m.round}-${m.turn}`}>
+              <div className={`bubble-row ${m.speaker === 'owner' ? 'mine' : ''}`}>
                 {m.speaker !== 'owner' && <AiLogo ai={m.speaker} />}
                 <div>
                   {m.speaker !== 'owner' && (
@@ -173,6 +181,12 @@ export function RoomPage() {
                   <div className="muted small bubble-time">{fmtDateTime(m.created_at)}</div>
                 </div>
               </div>
+              {messages[i + 1]?.round !== m.round && works.filter((w) => w.round === m.round).map((w) => (
+                <RoomWorkCard key={w.type} work={w} canRetry={canTalk && !busy} onRetry={(x, agent) => void act(async () => {
+                  if (!(await retryRoomWork(room!.id, x, agent))) throw new Error('아직 등록할 수 없습니다. 작업 카드의 이유를 확인해 주세요.');
+                })} />
+              ))}
+              </Fragment>
             ))}
             {live && room?.speaking && (
               <div className="bubble-row"><AiLogo ai={room.speaking} /><div className="bubble" aria-hidden="true">···</div></div>
@@ -184,11 +198,12 @@ export function RoomPage() {
             )}
           </div>
 
+          {canTalk && <RoomWorkPicker mode={mode} picker={picker} />}
           {canTalk ? (
             <form className="room-form" onSubmit={(e) => { e.preventDefault(); send(); }}>
               <textarea aria-label="할 말" rows={2} maxLength={2000} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
                 placeholder={live ? '끼어들어 의견을 보태면 그 의견을 넣어 다시 회의합니다' : roomId ? '의견을 보태거나 새로 지시하세요. 환자 정보는 적지 마십시오.' : '안건을 적어 주세요. 환자 정보는 적지 마십시오.'} />
-              <button className="btn btn-primary" disabled={busy || !modeKnown || !draft.trim()}>{roomId ? '보내기' : '회의 시작'}</button>
+              <button className="btn btn-primary" disabled={busy || !modeKnown || !picker.ready || !draft.trim()}>{roomId ? '보내기' : '회의 시작'}</button>
             </form>
           ) : <p className="muted small room-form">편집자 이상만 말할 수 있습니다.</p>}
         </section>

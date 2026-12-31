@@ -268,6 +268,7 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
 .msg { border: 1px solid var(--grid); border-left: 3px solid #b0b0b0; border-radius: var(--radius); padding: 8px 10px; background: var(--surface); }
 .msg-gpt { border-left-color: #00b894; }
 .msg-claude { border-left-color: #f47230; }
+.msg-gemini { border-left-color: #4a7df0; }
 .msg-user { border-left-color: var(--brand); background: #f7f9fc; }
 .msg-system { border-left-color: #d0d0d0; background: #fafbfc; }
 .msg-type-system .msg-body { color: var(--text-2); font-size: 12px; }
@@ -419,10 +420,30 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
 .room-form textarea { flex: 1; min-width: 0; resize: none; font: inherit; font-size: 15px; padding: 4px 0; border: 0; outline: 0; background: none; }
 @media (max-width: 860px) {
   .room { grid-template-columns: minmax(0, 1fr); height: auto; border-radius: 20px; }
-  .room-chat { height: max(400px, calc(100dvh - 330px)); }
+  .room-log { flex: none; height: max(220px, calc(100dvh - 530px)); }
   .room-head, .room-log { padding: 16px; }
   .room-form { margin: 0 12px 14px; }
   .room-form textarea { font-size: 16px; }
   .room-side { border-left: 0; border-top: 1px solid #edf0ee; }
   .room-list { max-height: 240px; }
+}
+
+/* 단톡방 제작 실행 */
+.work-pick { display: flex; flex-direction: column; gap: 8px; padding: 10px 28px 12px; }
+.work-pick p { margin: 0; }
+.hero-ask .work-pick { padding: 10px 0 0; text-align: left; }
+.work-modes, .work-types, .work-types li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.work-types { margin: 0; padding: 0; list-style: none; }
+.work-pick button { padding: 7px 14px; font: inherit; font-size: 14px; color: #17201d; background: #f1f4f2; border: 1.5px solid transparent; border-radius: 999px; cursor: pointer; }
+.work-pick button[aria-checked="true"] { border-color: #0c6b56; background: #e6f2ee; color: #0c6b56; font-weight: 600; }
+.work-pick button:disabled { opacity: .5; cursor: not-allowed; }
+.work-pick button:focus-visible { outline: 2px solid #0c6b56; outline-offset: 2px; }
+.work-pick select, .work-card select { padding: 6px 8px; font: inherit; font-size: 14px; border: 1px solid #dfe4e1; border-radius: 10px; background: #fff; }
+.work-card { display: flex; flex-direction: column; gap: 8px; max-width: 720px; padding: 14px 16px; border: 1px solid #dfe4e1; border-radius: 16px; overflow-wrap: anywhere; }
+.work-card p { margin: 0; }
+.work-card summary { cursor: pointer; font-weight: 600; }
+.work-card details > div { margin-top: 8px; line-height: 1.6; }
+@media (max-width: 860px) {
+  .work-pick { padding: 10px 12px; }
+  .work-pick select { font-size: 16px; }
 }

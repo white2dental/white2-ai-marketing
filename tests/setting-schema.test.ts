@@ -17,6 +17,7 @@ const DEFAULTS: Record<string, unknown> = {
   'collab.policy': { lease_minutes: 60, default_max_attempts: 3, default_requires_approval: true, allow_agent_task_creation: true },
   'automation.worker': { enabled: false, mode: 'mock', emergency_stop: false, max_tasks_per_tick: 1, max_reviews_per_tick: 1, auto_review: true, tick_interval_minutes: 15, call_timeout_seconds: 25, max_output_tokens: 2000, max_review_calls: 2 },
   'automation.agent_api': { require_verified_identity: false, rate_limit_per_minute: 60, max_token_days: 90 },
+  'automation.ai_room_work': { enabled: false, assignment: 'fixed', max_attempts: 3, agents: { sns_copy: 'gpt-main', card_copy: 'gpt-main', analysis: 'gemini-main', strategy: 'gemini-main', long_form: 'claude-main', revise: 'claude-main' } },
   'budget.limits': { daily_krw: 0, per_task_krw: 0, per_call_max_krw: 0, usd_krw_rate: 0 },
 };
 
