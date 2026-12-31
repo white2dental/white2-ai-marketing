@@ -40,7 +40,8 @@ const TASK: Record<Step['kind'], string> = {
   conclusion: '회의를 끝내는 결론을 내십시오. 채택한 안, 받아들이지 않은 의견과 이유, 다음에 할 일을 정리하십시오. 원장만 정할 수 있는 것이 있을 때만 하나 물으십시오.\n' +
     '마지막 줄에는 아래 형식의 한 줄을 반드시 붙이십시오(원장에게는 보이지 않습니다).\n' +
     '제작요청: {"make":true,"title":"짧은 제목","channel":"instagram_feed","pages":5}\n' +
-    '- make 는 원장이 이 대화에서 게시물을 만들라고 했을 때만 true 입니다. 인사, 의견 묻기, 주제만 정하기, 제작하지 말라는 말, 원장의 답이 먼저 필요한 경우는 false 입니다.\n' +
+    '- make 는 원장이 이 대화에서 게시물을 만들라고 했을 때만 true 입니다. 인사, 의견 묻기, 주제만 정하기, 제작하지 말라는 말, 원장의 답이 먼저 필요한 경우는 false 입니다. false 여도 title, channel, pages 는 이 결론대로 만들 때의 값을 적으십시오.\n' +
+    '- title 과 pages 는 원장이 이번에 말한 주제만 따릅니다. 앞서 다른 주제로 만든 것은 섞지 마십시오. 한 장짜리면 pages 는 1 입니다.\n' +
     '- 만들 수 있는 것은 사진 없는 문자 카드뉴스(1~8장)와 게시글뿐입니다. 원장이 영상처럼 다른 것을 원하면 아직 만들 수 없다고 결론에 밝히고 false 로 하십시오.\n' +
     '- channel 은 instagram_feed, instagram_story, facebook_page, threads 중 하나입니다.',
 };
@@ -67,7 +68,7 @@ export function splitRequest(text: string): { body: string; request: Record<stri
   const body = text.slice(0, at).replace(/[\s`*]+$/, '') || '회의를 마쳤습니다.';
   try {
     const r = JSON.parse(/\{[^{}]*\}/.exec(text.slice(at))?.[0] ?? '') as Record<string, unknown>;
-    return { body, request: r.make === true ? r : null };
+    return { body, request: typeof r.make === 'boolean' ? r : null };
   } catch {
     return { body, request: null };
   }

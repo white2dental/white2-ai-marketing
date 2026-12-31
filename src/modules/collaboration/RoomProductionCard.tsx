@@ -25,7 +25,7 @@ export function RoomProductionCard({ made, latest, canStart, busy, onStart }: { 
       </div>
     );
   }
-  if (!canStart || (!made && !latest)) return null;
+  if (!canStart || (!latest && made?.status !== 'failed')) return null;
   return (
     <div className="room-made" data-testid="room-production">
       {made?.status === 'failed' && <p className="small error-cell">제작을 시작하지 못했습니다. {made.error}</p>}

@@ -71,7 +71,14 @@ begin
   -- 이어진 회의: 앞의 말까지 지시에 담고 새 건으로 시작한다. 지난 회의·모의 회의·진행 중 회의는 시작하지 않는다
   perform pg_temp.meet(e, '두 번째로 치실 안내도 만들어', '치실 안내', v);
   if public.svc_room_produce(v, 1, '{}') <> 'skipped' or public.svc_room_produce(v, 2, '{}') <> 'started' then raise exception 'FAIL round'; end if;
-  if (pg_temp.camp(v, 2)).directive <> E'카드 만들어\n두 번째로 치실 안내도 만들어' then raise exception 'FAIL history %', (pg_temp.camp(v, 2)).directive; end if;
+  if (pg_temp.camp(v, 2)).directive <> '두 번째로 치실 안내도 만들어' then raise exception 'FAIL old topic mixed %', (pg_temp.camp(v, 2)).directive; end if;
+  -- 만들라고 하지 않은 회의는 자동으로 시작하지 않고, OK 하면 그 사이의 말과 회의가 정한 장수를 쓴다
+  perform pg_temp.meet(e, '송년 인사는 어떤 기획이 좋을지', '한 장이 좋습니다', v);
+  perform pg_temp.meet(e, '이미지는 어떤 방식이 좋을지', '글자 중심 한 장', v);
+  if public.svc_room_produce(v, 4, '{"make":false,"title":"송년 인사","pages":1}') <> 'ready' then raise exception 'FAIL make false'; end if;
+  perform pg_temp.sub(e); perform public.room_produce(v, 4); perform pg_temp.sub('');
+  c := pg_temp.camp(v, 4);
+  if c.directive <> E'송년 인사는 어떤 기획이 좋을지\n이미지는 어떤 방식이 좋을지' or (select page_count from public.studio_briefs where content_id = c.content_id) <> 1 or (select title from public.contents where id = c.content_id) <> '송년 인사' then raise exception 'FAIL okay after question %', to_jsonb(c); end if;
   v := pg_temp.meet(o, '모의 회의 안건입니다', '모의 결론', null, true);
   if public.svc_room_produce(v, 1, '{}') <> 'skipped' then raise exception 'FAIL mock'; end if;
   perform pg_temp.sub(o);
