@@ -12,6 +12,7 @@ import type { Json, SettingHistoryEntry, SystemSetting } from '../../types/setti
 import { MODULES, STATUS_LABELS } from '../registry';
 import { TikTokPanel } from './TikTokPanel';
 import { YouTubePanel } from './YouTubePanel';
+import { YouTubeUploadPanel } from './YouTubeUploadPanel';
 import { SettingForm, type FormRefs } from './SettingForm';
 import { parseSettingInput } from './settingInput';
 import { diffPaths, hasTypedEditor, validateSettingValue } from './settingSchema';
@@ -19,6 +20,8 @@ import { diffPaths, hasTypedEditor, validateSettingValue } from './settingSchema
 export function SettingsPage() {
   const [settings, setSettings] = useState<SystemSetting[] | null>(null);
   const [error, setError] = useState<DataError | null>(null);
+  const [youtubeAuthRuns, setYoutubeAuthRuns] = useState(0);
+  const onYoutubeAuth = useCallback(() => setYoutubeAuthRuns((n) => n + 1), []);
   const [refs, setRefs] = useState<FormRefs>({ platforms: [], models: [] });
 
   const load = useCallback(async () => {
@@ -64,7 +67,8 @@ export function SettingsPage() {
       {settings && settings.map((s) => <SettingCard key={s.key} setting={s} onSaved={onSaved} refs={refs} />)}
 
       <TikTokPanel />
-      <YouTubePanel />
+      <YouTubePanel onFinished={onYoutubeAuth} />
+      <YouTubeUploadPanel refresh={youtubeAuthRuns} />
       <ServerStatusPanel />
       <ModuleStatusPanel />
     </div>
