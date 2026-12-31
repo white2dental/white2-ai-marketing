@@ -21,7 +21,6 @@ const AIS = ['gpt', 'gemini', 'claude'] as const;
 const STOPPED: Record<string, string> = {
   KEY_MISSING: '서버에 이 AI의 키가 등록되지 않았습니다.',
   PROVIDER_AUTH: '서버에 등록된 이 AI의 키가 올바르지 않거나 권한이 없습니다. 키를 다시 등록하고 게시해 주세요.',
-  PROVIDER_REJECTED: 'AI 회사 서버가 요청을 거절했습니다(PROVIDER_REJECTED). 키와 계정 상태를 확인해 주세요.',
   ROOM_DISABLED: '운영 설정에서 실제 회의가 꺼져 있습니다.',
   EMERGENCY_STOP: '비상 정지가 켜져 있습니다.',
   MODEL_NOT_CONFIGURED: '이 AI의 모델이나 가격이 등록되지 않았습니다.',
@@ -180,7 +179,7 @@ export function RoomPage() {
             )}
             {room?.status === 'failed' && (
               <p className="small error-cell">
-                {room.speaking && `${WHO[room.speaking].name} 차례에서 `}회의가 멈췄습니다. {STOPPED[room.error_code ?? ''] ?? `AI가 답하지 못했습니다(${room.error_code}).`} 이어하기를 누르면 이 차례부터 계속합니다.
+                {room.speaking && `${WHO[room.speaking].name} 차례에서 `}회의가 멈췄습니다. {STOPPED[room.error_code ?? ''] ?? (room.error_code?.startsWith('PROVIDER_REJECTED') ? `AI 회사 서버가 요청을 거절했습니다(${room.error_code}).` : `AI가 답하지 못했습니다(${room.error_code}).`)} 이어하기를 누르면 이 차례부터 계속합니다.
               </p>
             )}
           </div>

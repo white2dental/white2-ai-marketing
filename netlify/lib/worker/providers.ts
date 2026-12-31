@@ -99,8 +99,11 @@ export function classifyHttpError(status: number, body: unknown): { billing: Bil
     ? String(((body as { error?: { type?: unknown; code?: unknown } }).error?.type ?? (body as { error?: { code?: unknown } }).error?.code) ?? '')
     : '';
   // 구글은 잘못된 키를 401 이 아니라 400 + reason 으로 알린다
-  const details = (body as { error?: { details?: unknown } } | null)?.error?.details;
-  const badGoogleKey = Array.isArray(details) && details.some((d) => /^API_KEY_/.test(String((d as { reason?: unknown } | null)?.reason)));
+  const g = (body as { error?: { status?: unknown; details?: unknown } } | null)?.error;
+  const reasons = (Array.isArray(g?.details) ? g.details : []).map((d) => (d as { reason?: unknown } | null)?.reason);
+  const badGoogleKey = reasons.some((r) => typeof r === 'string' && r.startsWith('API_KEY_'));
+  // 구글의 정해진 사유 이름(대문자)만 코드에 붙인다. 원문 메시지는 남기지 않는다
+  const why = [...reasons, g?.status].find((r) => typeof r === 'string' && /^[A-Z][A-Z_]{2,38}$/.test(r));
   // 모든 HTTP 오류는 과금 불확실로 처리한다(공식 근거 없이 무과금 단정 금지). 코드만 원인 표시용으로 구분
   const code = status === 429
     ? (/spend|quota|billing|insufficient/i.test(errType) ? 'PROVIDER_SPEND_LIMIT' : 'RATE_LIMITED')
@@ -108,7 +111,7 @@ export function classifyHttpError(status: number, body: unknown): { billing: Bil
     : status === 401 || status === 403 || badGoogleKey ? 'PROVIDER_AUTH'
     : status === 402 ? 'PROVIDER_BILLING'
     : status === 404 ? 'MODEL_NOT_FOUND'
-    : status >= 400 && status < 500 ? 'PROVIDER_REJECTED'
+    : status >= 400 && status < 500 ? `PROVIDER_REJECTED${why ? `:${why}` : ''}`
     : 'PROVIDER_SERVER_ERROR';
   return { billing: 'uncertain', code };
 }
