@@ -1,5 +1,7 @@
 /**
- * YouTube 공식 채널 OAuth(읽기 전용) 시작/콜백 코어 — 서버 전용. 계약·환경변수·남은 일: docs/YOUTUBE_OAUTH.md
+ * YouTube 공식 채널 OAuth 시작/콜백 코어 — 서버 전용. 계약·환경변수·남은 일: docs/YOUTUBE_OAUTH.md
+ *
+ * 용도 2가지: 채널 확인(기본, 읽기 전용, 토큰을 버림) / 비공개 업로드 동의(purpose=upload, 토큰을 암호화해 저장, docs/YOUTUBE_UPLOAD.md).
  *
  * 시작(POST, 관리자 토큰) → Google 동의 → 콜백 GET(코드를 암호화 쿠키로 보관, Google 호출 없음)
  *   → 콜백 POST(브라우저의 현재 로그인 토큰) → 코드 교환 → channels.list(mine=true) → 공식 채널 ID 정확 비교.
@@ -9,15 +11,19 @@
  */
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { bearer, json, supabaseUrl, verifyAdmin } from '../worker/server.ts';
+import { sealSecret } from './secret-box.ts';
 import type { StateStore } from './state-store.ts';
+import type { UploadStore } from './upload-store.ts';
 
 export const OFFICIAL_CHANNEL_ID = 'UCb6Q3lR-8TW-d5q9PvKJ8Bw';
 export const START_PATH = '/api/youtube-oauth/start';
 export const CALLBACK_PATH = '/api/youtube-oauth/callback';
-const SITE_ORIGIN = 'https://white2-ai-marketing.netlify.app';
+export const SITE_ORIGIN = 'https://white2-ai-marketing.netlify.app';
 /** Google 콘솔에 등록할 값과 글자 단위로 같아야 한다 */
 export const REDIRECT_URI = `${SITE_ORIGIN}${CALLBACK_PATH}`;
 export const SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+/** 업로드 동의: 채널 확인용 읽기 + 업로드. 이 둘 말고는 요청하지도 받지도 않는다 */
+export const UPLOAD_SCOPES = [SCOPE, 'https://www.googleapis.com/auth/youtube.upload'];
 export const COOKIE = '__Secure-w2_yt_oauth';
 export const STATE_TTL_MS = 10 * 60 * 1000;
 
@@ -36,16 +42,24 @@ const RECEIVED = 'code-received';
 export interface OAuthDeps {
   /** null 이면 미설정 → 거부 */
   store: StateStore | null;
+  /** 업로드 동의에서만 쓴다. 없으면 업로드 동의를 거부 */
+  uploads?: UploadStore | null;
   fetchFn?: typeof fetch;
   now?: () => number;
 }
-interface Pending { userId: string; sessionId: string; verifier: string; expiresAt: number }
+type Purpose = 'verify' | 'upload';
+interface Pending { userId: string; sessionId: string; verifier: string; expiresAt: number; purpose?: Purpose }
 interface Received extends Pending { stateHash: string; code: string }
 
 const sha256 = (v: string, enc: 'hex' | 'base64url') => createHash('sha256').update(v).digest(enc);
 const isAdmin = (role: string) => role === 'admin' || role === 'owner';
 
-function client(): { id: string; secret: string } | null {
+/** 업로드 잠금: 관리자가 서버 환경변수를 정확히 'true' 로 둔 동안에만 동의·업로드를 시작할 수 있다. 기본은 잠김 */
+export const uploadEnabled = () => process.env.YOUTUBE_PRIVATE_UPLOAD_ENABLED === 'true';
+/** 저장 토큰을 채널에 묶는 값 */
+export const TOKEN_AAD = `upload-token:${OFFICIAL_CHANNEL_ID}`;
+
+export function client(): { id: string; secret: string } | null {
   const id = process.env.YOUTUBE_OAUTH_CLIENT_ID?.trim() ?? '';
   const secret = process.env.YOUTUBE_OAUTH_CLIENT_SECRET?.trim() ?? '';
   return id.endsWith('.apps.googleusercontent.com') && secret ? { id, secret } : null;
@@ -112,7 +126,7 @@ function claims(token: string): { sub?: unknown; session_id?: unknown } | null {
 }
 
 /** 살아 있는 세션 + 활성 admin 이상 */
-async function adminSession(token: string, fetchFn: typeof fetch): Promise<{ userId: string; sessionId: string } | 'unreachable' | null> {
+export async function adminSession(token: string, fetchFn: typeof fetch): Promise<{ userId: string; sessionId: string } | 'unreachable' | null> {
   const session = await liveSession(token, fetchFn);
   if (!session || session === 'unreachable') return session;
   const user = await verifyAdmin(token, fetchFn);
@@ -120,9 +134,15 @@ async function adminSession(token: string, fetchFn: typeof fetch): Promise<{ use
   return user.userId === session.userId && isAdmin(user.role) ? session : null;
 }
 
-/** POST /api/youtube-oauth/start (Authorization: Bearer <관리자 토큰>) → { ok, authorize_url } + 쿠키 */
+/** 본문이 없으면 채널 확인(기존 동작). 그 밖의 값은 거부 */
+async function readPurpose(req: Request): Promise<Purpose | null> {
+  const raw = await req.text().catch(() => null);
+  return raw === '' ? 'verify' : raw === '{"purpose":"upload"}' ? 'upload' : null;
+}
+
+/** POST /api/youtube-oauth/start (Authorization: Bearer <관리자 토큰>, 본문 없음 또는 {"purpose":"upload"}) → { ok, authorize_url } + 쿠키 */
 export async function handleStart(req: Request, deps: OAuthDeps): Promise<Response> {
-  const { store, fetchFn = fetch, now = Date.now } = deps;
+  const { store, uploads, fetchFn = fetch, now = Date.now } = deps;
   if (req.method !== 'POST') return json(405, { ok: false, error: 'method_not_allowed' });
   const adminToken = bearer(req);
   if (!adminToken) return json(401, { ok: false, error: 'unauthorized' });
@@ -136,6 +156,18 @@ export async function handleStart(req: Request, deps: OAuthDeps): Promise<Respon
   // 쿠키는 콜백과 같은 호스트에서만 돌아온다(미리보기 배포 등에서는 시작하지 않는다)
   if (new URL(req.url).origin !== SITE_ORIGIN) return json(409, { ok: false, error: 'WRONG_HOST' });
 
+  const purpose = await readPurpose(req);
+  if (!purpose) return json(400, { ok: false, error: 'INVALID_INPUT' });
+  if (purpose === 'upload') {
+    if (!uploadEnabled()) return json(503, { ok: false, error: 'UPLOAD_LOCKED' });
+    // 저장할 곳이 없으면 동의를 받기 전에 멈춘다(동의를 두 번 하지 않게)
+    try {
+      if (!uploads || !(await uploads.status())) throw new Error();
+    } catch {
+      return json(503, { ok: false, error: 'UPLOAD_STORE_UNREACHABLE' });
+    }
+  }
+
   const state = randomBytes(32).toString('base64url');
   const verifier = randomBytes(32).toString('base64url');
   try {
@@ -143,11 +175,11 @@ export async function handleStart(req: Request, deps: OAuthDeps): Promise<Respon
   } catch {
     return json(503, { ok: false, error: 'STATE_STORE_UNREACHABLE' });
   }
-  const sealed = seal({ ...session, verifier, expiresAt: now() + STATE_TTL_MS }, state, google.secret);
+  const sealed = seal({ ...session, verifier, purpose, expiresAt: now() + STATE_TTL_MS }, state, google.secret);
 
   const url = new URL(AUTH_URL);
   url.search = new URLSearchParams({
-    client_id: google.id, redirect_uri: REDIRECT_URI, response_type: 'code', scope: SCOPE, state,
+    client_id: google.id, redirect_uri: REDIRECT_URI, response_type: 'code', scope: purpose === 'upload' ? UPLOAD_SCOPES.join(' ') : SCOPE, state,
     code_challenge: sha256(verifier, 'base64url'), code_challenge_method: 'S256',
     access_type: 'online', prompt: 'select_account consent',
   }).toString();
@@ -159,6 +191,7 @@ export type CallbackResult =
   | 'CHANNEL_VERIFIED_NOT_CONNECTED' | 'NOT_CONFIGURED' | 'STATE_STORE_NOT_CONFIGURED' | 'STATE_STORE_UNREACHABLE'
   | 'STATE_INVALID' | 'STATE_EXPIRED' | 'STATE_ALREADY_USED' | 'ADMIN_SESSION_INVALID' | 'ADMIN_CHECK_UNREACHABLE'
   | 'CONFIRM_REQUIRED' | 'CONSENT_DENIED' | 'CODE_INVALID' | 'TOKEN_EXCHANGE_FAILED' | 'SCOPE_MISMATCH' | 'CHANNEL_LOOKUP_FAILED' | 'CHANNEL_NOT_APPROVED'
+  | 'UPLOAD_GRANT_SAVED' | 'UPLOAD_GRANT_NOT_SAVED' | 'UPLOAD_LOCKED'
   | 'CHANNEL_EMPTY' | 'CHANNEL_MULTIPLE' | 'CHANNEL_PAGINATED' | 'CHANNEL_RESPONSE_INVALID';
 
 /**
@@ -168,7 +201,7 @@ export type CallbackResult =
 export async function handleCallback(req: Request, deps: OAuthDeps): Promise<Response> {
   if (req.method === 'POST') {
     const result = await complete(req, deps);
-    const ok = result === 'CHANNEL_VERIFIED_NOT_CONNECTED';
+    const ok = result === 'CHANNEL_VERIFIED_NOT_CONNECTED' || result === 'UPLOAD_GRANT_SAVED';
     return json(ok ? 200 : 409, { ok, result }, { 'set-cookie': CLEAR_COOKIE });
   }
   if (req.method !== 'GET') return json(405, { ok: false, error: 'method_not_allowed' });
@@ -214,7 +247,7 @@ async function receive(req: Request, { store, now = Date.now }: OAuthDeps): Prom
 }
 
 /** 콜백 POST: state 1회 소모 → 현재 세션이 시작 세션인지 확인 → 교환·채널 확인 */
-async function complete(req: Request, { store, fetchFn = fetch, now = Date.now }: OAuthDeps): Promise<CallbackResult> {
+async function complete(req: Request, { store, uploads, fetchFn = fetch, now = Date.now }: OAuthDeps): Promise<CallbackResult> {
   const google = client();
   if (!google) return 'NOT_CONFIGURED';
   if (!store) return 'STATE_STORE_NOT_CONFIGURED';
@@ -232,6 +265,10 @@ async function complete(req: Request, { store, fetchFn = fetch, now = Date.now }
   if (session === 'unreachable') return 'ADMIN_CHECK_UNREACHABLE';
   if (!session || session.userId !== pending.userId || session.sessionId !== pending.sessionId) return 'ADMIN_SESSION_INVALID';
 
+  const upload = pending.purpose === 'upload';
+  if (upload && !uploadEnabled()) return 'UPLOAD_LOCKED';
+  if (upload && !uploads) return 'UPLOAD_GRANT_NOT_SAVED';
+
   const token = await googleJson(fetchFn, TOKEN_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -241,11 +278,26 @@ async function complete(req: Request, { store, fetchFn = fetch, now = Date.now }
     }).toString(),
   });
   if (typeof token?.access_token !== 'string' || !token.access_token) return 'TOKEN_EXCHANGE_FAILED';
-  if (token.scope !== SCOPE) return 'SCOPE_MISMATCH'; // 더 넓은 권한도 거부
+  // 더 넓거나 좁은 권한은 모두 거부. 여러 권한일 때 Google 이 돌려주는 순서는 정해져 있지 않다
+  if (typeof token.scope !== 'string' || token.scope.split(' ').sort().join(' ') !== (upload ? [...UPLOAD_SCOPES] : [SCOPE]).sort().join(' ')) return 'SCOPE_MISMATCH';
 
-  const channels = await googleJson(fetchFn, CHANNELS_URL, { headers: { authorization: `Bearer ${token.access_token}` } });
+  const channel = await checkChannel(token.access_token, fetchFn);
+  if (channel || !upload) return channel ?? 'CHANNEL_VERIFIED_NOT_CONNECTED';
+
+  // 갱신 토큰은 요청하지 않으므로 이 토큰은 최대 1시간만 쓸 수 있다
+  const sealed = sealSecret(JSON.stringify({ accessToken: token.access_token, scope: token.scope }), TOKEN_AAD, google.secret);
+  const expiresIn = typeof token.expires_in === 'number' && Number.isInteger(token.expires_in) ? token.expires_in : 0;
+  try {
+    return (await uploads!.saveGrant(session, OFFICIAL_CHANNEL_ID, sealed, expiresIn)).ok === true ? 'UPLOAD_GRANT_SAVED' : 'UPLOAD_GRANT_NOT_SAVED';
+  } catch {
+    return 'UPLOAD_GRANT_NOT_SAVED';
+  }
+}
+
+/** 이 토큰의 채널이 공식 채널 하나뿐이면 null, 아니면 거부 사유. 다른 채널 ID·원본 응답·토큰은 노출하지 않는다 */
+export async function checkChannel(accessToken: string, fetchFn: typeof fetch): Promise<CallbackResult | null> {
+  const channels = await googleJson(fetchFn, CHANNELS_URL, { headers: { authorization: `Bearer ${accessToken}` } });
   if (!channels) return 'CHANNEL_LOOKUP_FAILED';
-  // 확인 실패의 종류만 돌려준다. 다른 채널 ID/원본 응답/토큰을 노출하지 않고 기존 단일 채널 승인 조건을 유지한다.
   const { items, nextPageToken } = channels;
   if (!Array.isArray(items)) return 'CHANNEL_RESPONSE_INVALID';
   if (nextPageToken !== undefined && typeof nextPageToken !== 'string') return 'CHANNEL_RESPONSE_INVALID';
@@ -253,7 +305,7 @@ async function complete(req: Request, { store, fetchFn = fetch, now = Date.now }
   if (nextPageToken) return 'CHANNEL_PAGINATED';
   if (items.length === 0) return 'CHANNEL_EMPTY';
   if (items.length !== 1) return 'CHANNEL_MULTIPLE';
-  return items[0].id === OFFICIAL_CHANNEL_ID ? 'CHANNEL_VERIFIED_NOT_CONNECTED' : 'CHANNEL_NOT_APPROVED';
+  return items[0].id === OFFICIAL_CHANNEL_ID ? null : 'CHANNEL_NOT_APPROVED';
 }
 
 /** 오류 본문·예외에는 코드·토큰이 섞일 수 있어 내용을 버리고 null 만 돌려준다 */

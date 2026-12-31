@@ -4,15 +4,15 @@ import { Badge, NotConnectedBadge } from '../../components/ui/Badge';
 import { Panel } from '../../components/ui/Panel';
 import { ROLE_RANK } from '../../lib/labels';
 import { finishYouTubeAuth, startYouTubeAuth } from '../../services/youtubeService';
-import { CONFIRM, VERIFIED, youtubeMessage, youtubeReturnCode } from './youtubeResult';
+import { CONFIRM, UPLOAD_SAVED, VERIFIED, youtubeMessage, youtubeReturnCode } from './youtubeResult';
 
-export function YouTubePanel() {
+export function YouTubePanel({ onFinished }: { onFinished?: () => void }) {
   const { profile } = useAuth();
-  return hasMinRole(profile, ROLE_RANK.admin) ? <YouTubeAuth /> : null;
+  return hasMinRole(profile, ROLE_RANK.admin) ? <YouTubeAuth onFinished={onFinished} /> : null;
 }
 
-/** 공식 채널 확인(읽기 전용). 권한 정보를 저장하지 않으므로 확인에 성공해도 항상 "미연동"이다. */
-function YouTubeAuth() {
+/** 공식 채널 확인(읽기 전용, 저장 없음). Google 동의 뒤의 마무리는 업로드 권한 동의도 여기서 한다(돌아오는 주소가 같다). */
+function YouTubeAuth({ onFinished }: { onFinished?: () => void }) {
   const [code, setCode] = useState(() => youtubeReturnCode(window.location.search));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(code === CONFIRM);
@@ -31,8 +31,11 @@ function YouTubeAuth() {
         setCode(null);
         setError(e instanceof Error ? e.message : String(e));
       })
-      .finally(() => setBusy(false));
-  }, [code]);
+      .finally(() => {
+        setBusy(false);
+        onFinished?.();
+      });
+  }, [code, onFinished]);
 
   async function start() {
     setBusy(true);
@@ -50,10 +53,10 @@ function YouTubeAuth() {
   return (
     <Panel
       title="YouTube 공식 채널 확인"
-      subtitle="공식 채널(@white_e)의 계정인지 읽기 권한으로 확인만 합니다. 통계 수집·영상 업로드는 미연동입니다."
+      subtitle="공식 채널(@white_e)의 계정인지 읽기 권한으로 확인만 합니다. 영상 업로드 권한은 아래에서 따로 받습니다."
       actions={<button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void start()}>{busy ? '확인 중…' : '채널 확인 시작'}</button>}
     >
-      {message && <div className={`alert ${code === VERIFIED ? 'alert-info' : 'alert-warning'}`} role="status">{message}</div>}
+      {message && <div className={`alert ${code === VERIFIED || code === UPLOAD_SAVED ? 'alert-info' : 'alert-warning'}`} role="status">{message}</div>}
       {error && <div className="alert alert-error" role="alert">{error}</div>}
       <p>
         <NotConnectedBadge /> {code === VERIFIED && <Badge tone="good">이번 확인: 공식 채널</Badge>} 확인 결과는 저장하지 않으며 화면을 벗어나면 사라집니다.
