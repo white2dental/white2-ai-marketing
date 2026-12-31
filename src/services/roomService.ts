@@ -1,6 +1,7 @@
 import { requireSupabase } from '../lib/supabase';
 import { DataError, toDataError } from './errors';
-import { kickProduction } from './studioService';
+import type { LayoutDoc } from '../lib/studio/types';
+import { getStudio, kickProduction } from './studioService';
 
 export type RoomSpeaker = 'owner' | 'gpt' | 'claude' | 'gemini';
 export interface Room {
@@ -45,11 +46,14 @@ export interface RoomProduction {
   status: 'ready' | 'started' | 'failed';
   campaign_id: string | null;
   error: string | null;
+  /** 초안을 보고 요청한 수정 */
+  edits: { text: string; at: string }[];
+  confirmed_at: string | null;
 }
 
 /** null = 아직 DB 에 적용되지 않은 기능(화면에서 숨긴다) */
 export async function listRoomProductions(roomId: string): Promise<RoomProduction[] | null> {
-  const { data, error } = await requireSupabase().from('ai_room_productions').select('round,status,campaign_id,error').eq('room_id', roomId);
+  const { data, error } = await requireSupabase().from('ai_room_productions').select('round,status,campaign_id,error,edits,confirmed_at').eq('room_id', roomId);
   if (!error) return data as RoomProduction[];
   const e = toDataError(error);
   if (e.kind === 'schema_missing') return null;
@@ -62,6 +66,33 @@ export async function produceFromRoom(roomId: string, round: number): Promise<vo
   if (error) throw toDataError(error);
   await kickProduction();
 }
+
+export interface RoomDraftData { body: LayoutDoc | null; post: { caption?: string; hashtags?: string[]; cta?: string } | null }
+/** 지금 초안의 카드와 게시글 */
+export async function loadDraft(campaignId: string, contentId: string): Promise<RoomDraftData> {
+  const [d, p] = await Promise.all([getStudio(contentId), requireSupabase().from('studio_campaigns').select('post').eq('id', campaignId).limit(1)]);
+  if (p.error) throw toDataError(p.error);
+  return { body: d.versions.find((v) => v.id === d.content.current_version_id)?.body ?? null, post: (p.data as { post: RoomDraftData['post'] }[])[0]?.post ?? null };
+}
+
+/** 초안에서 고칠 점을 말하면 그 부분만 다시 만든다 */
+export async function reviseDraft(roomId: string, round: number, note: string): Promise<void> {
+  const { error } = await requireSupabase().rpc('room_revise', { p_room_id: roomId, p_round: round, p_note: note });
+  if (error?.message.includes('personal data')) throw new DataError('invalid', '전화번호·주민등록번호 형태는 보낼 수 없습니다. 환자 정보는 적지 마십시오.');
+  if (error?.message.includes('note 2..500')) throw new DataError('invalid', '고칠 점은 2자 이상 500자 이하로 적어 주세요.');
+  if (error?.message.includes('being made')) throw new DataError('invalid', '지금 만드는 중입니다. 초안이 올라온 뒤 다시 말씀해 주세요.');
+  if (error) throw toDataError(error);
+  await kickProduction();
+}
+
+export async function confirmDraft(roomId: string, round: number): Promise<void> {
+  const { error } = await requireSupabase().rpc('room_confirm', { p_room_id: roomId, p_round: round });
+  if (error?.message.includes('not ready')) throw new DataError('invalid', '초안이 바뀌었습니다. 새로고침한 뒤 확인해 주세요.');
+  if (error) throw toDataError(error);
+}
+
+/** 초안을 그대로 쓰겠다는 짧은 말 */
+export const isConfirm = (s: string) => isOkay(s) || /^((이대로\s*)?확정(해줘|해주세요|할게요?)?|이대로\s*(해줘|해주세요|가자|좋아요?)|좋아요?)[\s.!~]*$/.test(s.trim());
 
 /** 결론에 대한 짧은 승낙만. 다른 말이 섞이면 의견으로 보고 다시 회의한다 */
 export const isOkay = (s: string) => /^(오케이|오케|오키|ㅇㅋ|ok|okay|승인|(바로\s*)?(제작|진행)\s*(해|해줘|해주세요|하자)|만들어\s*(줘|주세요)?)[\s.!~]*$/i.test(s.trim());

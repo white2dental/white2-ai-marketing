@@ -105,6 +105,48 @@ begin
   perform pg_temp.sub('');
   if c.brief is not null or strpos((select input ->> 'instruction' from public.work_tasks where id = c.cards_task_id), '회의에서 정한') > 0 then raise exception 'FAIL direct start'; end if;
 end $$;
+-- 초안 확인: 고치기·확정의 권한과 상태. 제작부터 확정까지의 전체 흐름은 tests/e2e/ai-room.e2e.ts
+do $$
+declare
+  o constant text := '00000000-0000-0000-0000-000000000001'; e constant text := '00000000-0000-0000-0000-000000000004';
+  v uuid; c public.studio_campaigns; b public.studio_briefs; x jsonb; t text; f text;
+begin
+  foreach f in array array['public.room_revise(uuid,int,text)', 'public.room_confirm(uuid,int)', 'private.room_revise(uuid,int,text)', 'private.room_confirm(uuid,int)'] loop
+    if has_function_privilege('anon', f, 'execute') or has_function_privilege('service_role', f, 'execute') then raise exception 'FAIL draft privileges %', f; end if;
+  end loop;
+  v := pg_temp.meet(o, '송년 인사 한 장을 만들어줘', '엽서로 만듭니다');
+  if public.svc_room_produce(v, 1, '{"make":true,"title":"송년 인사","pages":1}') <> 'started' then raise exception 'FAIL draft start'; end if;
+  c := pg_temp.camp(v);
+  select * into b from public.studio_briefs where content_id = c.content_id;
+  t := (select input ->> 'instruction' from public.work_tasks where id = c.cards_task_id);
+  if strpos(t, 'ivory_gold') = 0 or strpos(t, '"layout":"basic"') = 0 or strpos(t, '[관리자가 본 초안]') > 0 then raise exception 'FAIL design prompt %', t; end if;
+  -- 엽서형은 가격이 없는 1장만, 모르는 색은 기본값
+  x := private.campaign_body(b, '{"design":"ivory_gold","layout":"postcard","pages":[{"headline":"감사합니다"}]}');
+  if x #>> '{pages,0,template}' <> 'postcard' or x #>> '{brand,paper}' <> '#FBF6EA' or x #>> '{brand,name}' <> b.brand then raise exception 'FAIL postcard %', x; end if;
+  if private.campaign_body(b, '{"layout":"postcard","pages":[{"headline":"a","price":"1원"}]}') #>> '{pages,0,template}' <> 'offer'
+     or private.campaign_body(b, '{"layout":"postcard","pages":[{"headline":"a"},{"headline":"b"}]}') #>> '{pages,0,template}' <> 'cover' then raise exception 'FAIL postcard limits'; end if;
+  x := private.campaign_body(b, '{"design":"<x>","pages":[{"headline":"a"}]}');
+  if x -> 'style' <> '{"design":"clinic","layout":"basic"}' or x #>> '{brand,accent}' <> '#2BB3A3' then raise exception 'FAIL unknown design %', x; end if;
+
+  perform pg_temp.sub(o);
+  begin perform public.room_revise(v, 1, '금빛으로'); raise exception 'FAIL revise while making'; exception when object_not_in_prerequisite_state then null; end;
+  begin perform public.room_confirm(v, 1); raise exception 'FAIL confirm while making'; exception when object_not_in_prerequisite_state then null; end;
+  begin perform public.room_revise(v, 9, '금빛으로'); raise exception 'FAIL no draft'; exception when no_data_found then null; end;
+  update public.studio_campaigns set status = 'blocked', blocked_reason = '확인할 점' where id = c.id;
+  foreach t in array array['', ' ', '010-1234-5678 로 문의', repeat('가', 501)] loop
+    begin perform public.room_revise(v, 1, t); raise exception 'FAIL note %', t; exception when invalid_parameter_value then null; end;
+  end loop;
+  perform pg_temp.sub('00000000-0000-0000-0000-000000000002');
+  begin perform public.room_revise(v, 1, '금빛으로'); raise exception 'FAIL viewer revise'; exception when insufficient_privilege then null; end;
+  -- 편집자가 고치면 AI 승인 위임이 풀리고, 확정은 못 한다
+  perform pg_temp.sub(e);
+  perform public.room_revise(v, 1, '금빛으로 바꿔줘');
+  c := pg_temp.camp(v);
+  if c.status <> 'producing' or c.round <> 2 or c.auto_approve or c.directive not like E'%\n[관리자 수정 요청] 금빛으로 바꿔줘' or c.base_draft is not null
+     or strpos((select input ->> 'instruction' from public.work_tasks where id = c.cards_task_id), '확인할 점') = 0 then raise exception 'FAIL revise %', to_jsonb(c); end if;
+  begin perform public.room_confirm(v, 1); raise exception 'FAIL editor confirm'; exception when insufficient_privilege then null; end;
+  perform pg_temp.sub('');
+end $$;
 -- 즉시 실행: 할 일이 있을 때만, 정기 실행과 같은 차단 규칙으로 1건씩. 정기 차례는 쓰지 않는다
 create temp table keep_s as select key, value from public.system_settings where key in ('automation.schedule', 'automation.worker');
 do $$
