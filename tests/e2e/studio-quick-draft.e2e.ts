@@ -21,6 +21,7 @@ it.skipIf(!e2eEnabled)('의뢰 → 카피 → 다시 열기', async () => {
     let offline = false, hold: Promise<void> | null = null;
     await cx.route(`${SB}/**`, async (r: any) => {
       const pn = new URL(r.request().url()).pathname;
+      if (pn === '/auth/v1/user') return r.fulfill({ json: { id: E } });
       if (!pn.startsWith('/rest/v1/rpc/')) return r.fulfill({ body: '[]' });
       if (offline && pn.endsWith('studio_update_plan')) return r.abort();
       if (hold && pn.endsWith('studio_create')) await hold;

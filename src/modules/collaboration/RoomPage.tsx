@@ -6,8 +6,10 @@ import { Badge } from '../../components/ui/Badge';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
-import { listRoomMessages, listRooms, RoomModeChanged, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
+import { listRoomMessages, listRoomProductions, listRooms, produceFromRoom, RoomModeChanged, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
+import { listCampaigns } from '../../services/studioService';
 import { RoomModeNote } from './RoomModeNote';
+import { RoomProductionCard, type Production } from './RoomProductionCard';
 import { useRoomMode } from './useRoomMode';
 
 const WHO: Record<RoomSpeaker, { name: string; role: string }> = {
@@ -34,6 +36,18 @@ const STOPPED: Record<string, string> = {
 };
 const STATUS: Record<Room['status'], string> = { queued: '회의 여는 중', running: '회의 중', idle: '회의 끝', stopped: '중지됨', failed: '중단됨' };
 const POLL_MS = 1500;
+/** 제작은 15분 간격으로 진행되므로 천천히 확인한다 */
+const PRODUCING_POLL_MS = 20_000;
+/** 제작 상태. 이 조회가 실패해도 대화는 보여준다 */
+async function loadProductions(roomId: string): Promise<Production[] | null> {
+  try {
+    const list = await listRoomProductions(roomId);
+    const camps = list?.some((p) => p.campaign_id) ? await listCampaigns() : [];
+    return list?.map((p) => ({ ...p, campaign: camps.find((c) => c.id === p.campaign_id) ?? null })) ?? null;
+  } catch {
+    return null;
+  }
+}
 /** 대기 10초·진행 2분을 넘기면 서버가 멈춘 것으로 보고 이어하기를 보여준다(진행권 만료와 같은 시간) */
 const isStuck = (r: Room, now: number) => {
   const age = now - Date.parse(r.updated_at);
@@ -48,7 +62,7 @@ export function RoomPage() {
   const { mode, recheck } = useRoomMode();
   const modeKnown = mode === 'live' || mode === 'mock';
   const [rooms, setRooms] = useState<Room[] | null>(null);
-  const [loaded, setLoaded] = useState<{ id: string; list: RoomMessage[] } | null>(null);
+  const [loaded, setLoaded] = useState<{ id: string; list: RoomMessage[]; made: Production[] | null } | null>(null);
   const [checkedAt, setCheckedAt] = useState(0);
   const [tick, setTick] = useState(0);
   const [draft, setDraft] = useState('');
@@ -62,28 +76,31 @@ export function RoomPage() {
   const room = rooms?.find((r) => r.id === roomId) ?? null;
   const live = room?.status === 'queued' || room?.status === 'running';
   const messages = loaded && loaded.id === roomId ? loaded.list : [];
+  const made = loaded && loaded.id === roomId ? loaded.made : null;
 
   // 회의 중에는 1.5초마다, 아니면 필요할 때만 다시 읽는다
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
-      let again = false;
+      let again = 0;
       try {
-        const [rs, ms] = await Promise.all([listRooms(), roomId ? listRoomMessages(roomId) : Promise.resolve([])]);
+        const [rs, ms, made] = await Promise.all([listRooms(), roomId ? listRoomMessages(roomId) : [], roomId ? loadProductions(roomId) : null]);
         if (!alive) return;
         setRooms(rs);
-        setLoaded(roomId ? { id: roomId, list: ms } : null);
+        setLoaded(roomId ? { id: roomId, list: ms, made } : null);
         setCheckedAt(Date.now());
         setLoadError(null);
-        const s = rs.find((r) => r.id === roomId)?.status;
-        again = s === 'queued' || s === 'running';
+        const r = rs.find((x) => x.id === roomId);
+        const justEnded = r?.status === 'idle' && r.is_live && made && !made.some((p) => p.round === r.round) && Date.now() - Date.parse(r.updated_at) < 15_000;
+        if (r?.status === 'queued' || r?.status === 'running' || justEnded) again = POLL_MS;
+        else if (made?.some((p) => p.campaign && ['producing', 'checking'].includes(p.campaign.status))) again = PRODUCING_POLL_MS;
       } catch (e) {
         if (!alive) return;
         setLoadError(roomErrorText(e));
-        again = !(e instanceof DataError && (e.kind === 'schema_missing' || e.kind === 'forbidden'));
+        again = e instanceof DataError && (e.kind === 'schema_missing' || e.kind === 'forbidden') ? 0 : POLL_MS;
       }
-      if (again) timer = setTimeout(() => void load(), POLL_MS);
+      if (again) timer = setTimeout(() => void load(), again);
     };
     void load();
     return () => { alive = false; clearTimeout(timer); };
@@ -170,6 +187,10 @@ export function RoomPage() {
                     </div>
                   )}
                   <div className={m.kind === 'conclusion' ? 'bubble-final' : undefined}><div className="bubble pre-wrap">{m.body}</div></div>
+                  {made && room && m.kind === 'conclusion' && !m.is_mock && (
+                    <RoomProductionCard made={made.find((p) => p.round === m.round) ?? null} latest={m.round === room.round} canStart={canTalk} busy={busy}
+                      onStart={() => void act(() => produceFromRoom(room.id, m.round))} />
+                  )}
                   <div className="muted small bubble-time">{fmtDateTime(m.created_at)}</div>
                 </div>
               </div>

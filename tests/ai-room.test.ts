@@ -8,19 +8,19 @@ import { ROLE_RANK } from '../src/lib/labels';
 import { RoomPage } from '../src/modules/collaboration/RoomPage';
 import { config as meetingConfig } from '../netlify/functions/ai-room-meeting';
 import { config } from '../netlify/functions/ai-room-run';
-import { buildRoomPrompt, mockSpeak, PLAN, runMeeting, type RoomMessage } from '../netlify/lib/room/meeting';
+import { buildRoomPrompt, mockSpeak, PLAN, runMeeting, splitRequest, type RoomMessage } from '../netlify/lib/room/meeting';
 import { handleRoomMeeting, startRoomRun } from '../netlify/lib/room/trigger';
 import type { Rpc } from '../netlify/lib/worker/engine';
 import { signTrigger } from '../netlify/lib/worker/scheduler';
 import { GoogleProvider, parseGoogle, type Provider, type ProviderResult } from '../netlify/lib/worker/providers';
 
-const db = vi.hoisted(() => ({ rooms: [] as object[], messages: [] as object[], live: false, error: null as object | null, modeError: null as object | null, rpc: vi.fn() }));
+const db = vi.hoisted(() => ({ rooms: [] as object[], messages: [] as object[], made: [] as object[], camps: [] as object[], live: false, error: null as object | null, modeError: null as object | null, rpc: vi.fn() }));
 vi.mock('../src/lib/supabase', () => ({
   requireSupabase: () => ({
     auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) },
     rpc: db.rpc,
     from: (t: string) => {
-      const r = Promise.resolve({ data: t === 'ai_rooms' ? db.rooms : t === 'system_settings' ? [{ value: { enabled: db.live } }] : db.messages, error: (t === 'system_settings' && db.modeError) || db.error });
+      const r = Promise.resolve({ data: t === 'ai_rooms' ? db.rooms : t === 'ai_room_productions' ? db.made : t === 'system_settings' ? [{ value: { enabled: db.live } }] : db.messages, error: (t === 'system_settings' && db.modeError) || db.error });
       const q = Object.assign(r, { select: () => q, eq: () => q, order: () => q, limit: () => q });
       return q;
     },
@@ -47,7 +47,7 @@ beforeEach(() => {
   vi.stubEnv('SUPABASE_URL', 'https://fake.supabase.test');
   vi.stubEnv('SUPABASE_ANON_KEY', 'anon');
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  Object.assign(db, { rooms: [], messages: [], live: false, error: null, modeError: null });
+  Object.assign(db, { rooms: [], messages: [], made: [], camps: [], live: false, error: null, modeError: null });
   db.rpc.mockReset();
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -141,6 +141,33 @@ it('실제 회의: 실패한 호출은 다시 부르지 않고, 사용량을 모
   const refused = liveWorld({ ok: false, billing: 'billed', retryable: false, code: 'REFUSAL', message: 'x', httpStatus: 200, requestId: null, usage: { inputTokens: 3, outputTokens: 0 } });
   expect(await refused.go()).toBe('failed');
   expect(refused.w.calls[2][1]).toMatchObject({ p_outcome: 'committed', p_input_tokens: 3 });
+});
+const MARKED = '채택한 안입니다.\n\n제작요청: {"make":true,"title":"제목","channel":"threads","pages":3}';
+it('결론의 제작 요청 줄: 화면에서는 떼고, 만들라고 한 회의만 제작을 1번 시작한다', async () => {
+  expect(splitRequest(MARKED)).toEqual({ body: '채택한 안입니다.', request: { make: true, title: '제목', channel: 'threads', pages: 3 } });
+  expect(splitRequest('결론\n```\n제작요청: {"make":true}\n```')).toEqual({ body: '결론', request: { make: true } });
+  for (const x of ['{"make":false}', '{"make":"true"}', '{"make":tr', '', 'null']) expect(splitRequest(`결론\n제작요청: ${x}`)).toEqual({ body: '결론', request: null });
+  expect(splitRequest('결론')).toEqual({ body: '결론', request: null });
+  const made = (w: ReturnType<typeof world>) => w.calls.filter((c) => c[0] === 'svc_room_produce').map((c) => c[1]);
+  const yes = liveWorld({ ...good, text: MARKED } as ProviderResult);
+  expect(await yes.go()).toBe('done');
+  expect(made(yes.w)).toEqual([{ p_room_id: ID, p_round: 1, p_request: { make: true, title: '제목', channel: 'threads', pages: 3 } }]);
+  expect(names(yes.w).at(-1)).toBe('produce');
+  expect(says(yes.w)[3].p_body).toBe('채택한 안입니다.');
+  const no = liveWorld(good);
+  await no.go();
+  expect(made(no.w)).toEqual([]);
+  // 마지막 순간에 관리자가 끼어들면 제작하지 않는다
+  const cut = liveWorld({ ...good, text: MARKED } as ProviderResult);
+  cut.w.say = (n) => n < 4;
+  expect(await cut.go()).toBe('stopped');
+  expect(made(cut.w)).toEqual([]);
+  // 제작 연결이 실패해도 회의는 끝난 것이고 실패로 바꾸지 않는다
+  const broken = liveWorld({ ...good, text: MARKED } as ProviderResult);
+  const call = broken.w.rpc.call;
+  broken.w.rpc.call = async (fn, args) => { if (fn === 'svc_room_produce') throw new Error('x'); return call(fn, args); };
+  expect(await broken.go()).toBe('done');
+  expect(names(broken.w)).not.toContain('fail');
 });
 it('실제 회의: 중지된 뒤에는 다음 AI 를 부르지 않는다', async () => {
   const s = liveWorld(good);
@@ -344,4 +371,36 @@ it('화면: 모의로 본 뒤 실제로 바뀌었으면 시작하지 않고, 비
   expect(db.rpc.mock.calls.map((c) => c[1].p_live)).toEqual([false, true]);
   expect(fetchFn).toHaveBeenCalledTimes(1);
   t.unmount();
+});
+it('화면: 결론 아래에 제작 시작 버튼과 이어진 제작의 상태가 보인다', async () => {
+  const last = said(4, 'gpt', 'conclusion', false);
+  const camp = { id: 'C', content_id: 'K', title: '시린 이 안내', channel: 'threads', stage: 'brief', status: 'producing', round: 1, auto_approve: true, blocked_reason: null, created_at: '', updated_at: '', tasks: { cards: { id: 'x', status: 'in_progress' } } };
+  db.rpc.mockImplementation(async (fn: string) => ({ data: fn === 'studio_campaign_list' ? db.camps : null, error: null }));
+  const see = async (role: string, made: object[], camps: object[] = [], messages: object[] = [last]) => {
+    Object.assign(db, { rooms: [room({ status: 'idle', is_live: true, turn: 4 })], messages, made, camps });
+    const t = await open(role as 'editor');
+    return { t, s: text(t), go: button(t, '이 결론으로 제작') };
+  };
+  const none = await see('editor', []);
+  expect(none.s).toContain('실제 업로드는 하지 않습니다');
+  await act(async () => none.go!.props.onClick());
+  expect(db.rpc.mock.calls).toContainEqual(['room_produce', { p_room_id: ID, p_round: 1 }]);
+  none.t.unmount();
+  for (const [role, messages] of [['viewer', [last]], ['editor', [{ ...last, is_mock: true }]]] as const) {
+    const x = await see(role, [], [], [...messages]);
+    expect(x.go).toBeUndefined();
+    x.t.unmount();
+  }
+  const failed = await see('editor', [{ round: 1, status: 'failed', campaign_id: null, error: '이유' }]);
+  for (const x of ['제작을 시작하지 못했습니다', '이유']) expect(failed.s).toContain(x);
+  expect(failed.go).toBeTruthy();
+  failed.t.unmount();
+  const started = [{ round: 1, status: 'started', campaign_id: 'C', error: null }];
+  const going = await see('editor', started, [camp]);
+  for (const x of ['시린 이 안내', '제작 중', '카드 문구(GPT): 작성 중']) expect(going.s).toContain(x);
+  expect(going.go).toBeUndefined();
+  going.t.unmount();
+  const stuck = await see('viewer', started, [{ ...camp, status: 'blocked', blocked_reason: '비용 확인이 필요합니다' }]);
+  for (const x of ['확인 필요', '비용 확인이 필요합니다', '답변하기']) expect(stuck.s).toContain(x);
+  stuck.t.unmount();
 });

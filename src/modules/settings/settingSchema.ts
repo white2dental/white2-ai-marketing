@@ -36,6 +36,7 @@ export const TYPED_SETTING_KEYS = [
   'automation.worker',
   'automation.agent_api',
   'automation.ai_room',
+  'automation.room_production',
   'budget.limits',
 ] as const;
 
@@ -224,6 +225,8 @@ export function validateSettingValue(key: string, value: Json): string | null {
       if (!inRange(value.monthly_krw, 0, 1e7) || !inRange(value.per_meeting_krw, 0, 1e7)) return '한도는 0~10,000,000원 입니다.';
       if (value.enabled && (!value.monthly_krw || !value.per_meeting_krw)) return '실제 회의를 켜려면 월 한도와 회의 1번 한도를 먼저 정하십시오.';
       return inRange(value.max_output_tokens, 500, 8000) ? null : '발언 1번 최대 길이는 500~8000토큰 입니다.';
+    case 'automation.room_production':
+      return typeof value.enabled === 'boolean' ? null : '자동 제작은 켜기/끄기 값이어야 합니다.';
     case 'budget.limits': {
       for (const k of ['daily_krw', 'per_task_krw', 'per_call_max_krw', 'usd_krw_rate'])
         if (num(value[k]) == null) return `${k}: 숫자를 입력하십시오 (0 = 미설정).`;

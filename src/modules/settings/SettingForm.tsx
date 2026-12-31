@@ -260,6 +260,14 @@ export function SettingForm({ settingKey, value, onChange, refs }: Props) {
         </div>
       );
 
+    case 'automation.room_production':
+      return (
+        <div className="form-grid">
+          <Toggle label="회의에서 제작을 지시하면 바로 제작 시작 (비용 발생)" checked={obj.enabled === true} onChange={(b) => set(['enabled'], b)} />
+          <p className="muted small span-2">제작·검수 비용은 자동 협업의 예산 한도 안에서만 듭니다. 게시 준비까지만 하며 실제 업로드는 <NotConnectedBadge />입니다. 끄면 단톡방의 버튼을 눌러야 시작합니다.</p>
+        </div>
+      );
+
     case 'budget.limits': {
       const missing = missingBudgetLimits(value);
       return (

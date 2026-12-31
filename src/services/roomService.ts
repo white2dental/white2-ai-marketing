@@ -38,6 +38,29 @@ export async function listRoomMessages(roomId: string): Promise<RoomMessage[]> {
   return data as RoomMessage[];
 }
 
+/** 회의 결론에서 이어진 제작. ready = 자동 시작이 꺼져 있어 버튼 대기 */
+export interface RoomProduction {
+  round: number;
+  status: 'ready' | 'started' | 'failed';
+  campaign_id: string | null;
+  error: string | null;
+}
+
+/** null = 아직 DB 에 적용되지 않은 기능(화면에서 숨긴다) */
+export async function listRoomProductions(roomId: string): Promise<RoomProduction[] | null> {
+  const { data, error } = await requireSupabase().from('ai_room_productions').select('round,status,campaign_id,error').eq('room_id', roomId);
+  if (!error) return data as RoomProduction[];
+  const e = toDataError(error);
+  if (e.kind === 'schema_missing') return null;
+  throw e;
+}
+
+export async function produceFromRoom(roomId: string, round: number): Promise<void> {
+  const { error } = await requireSupabase().rpc('room_produce', { p_room_id: roomId, p_round: round });
+  if (error?.message.includes('already started')) throw new DataError('invalid', '이미 제작을 시작했습니다.');
+  if (error) throw toDataError(error);
+}
+
 /** 화면에 보여줄 오류 문장 */
 export const roomErrorText = (e: unknown) => (e instanceof DataError && e.kind === 'schema_missing'
   ? 'AI 단톡방 DB(20261231000100_ai_rooms.sql)가 아직 적용되지 않았습니다. docs/AI_ROOM.md 를 참고하십시오.'
