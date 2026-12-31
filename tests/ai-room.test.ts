@@ -6,9 +6,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AuthContext, type AuthState } from '../src/auth/AuthContext';
 import { ROLE_RANK } from '../src/lib/labels';
 import { RoomPage } from '../src/modules/collaboration/RoomPage';
+import { config as meetingConfig } from '../netlify/functions/ai-room-meeting';
 import { config } from '../netlify/functions/ai-room-run';
-import { buildRoomPrompt, handleRoomRun, mockSpeak, PLAN, runMeeting, type RoomMessage } from '../netlify/lib/room/meeting';
+import { buildRoomPrompt, mockSpeak, PLAN, runMeeting, type RoomMessage } from '../netlify/lib/room/meeting';
+import { handleRoomMeeting, startRoomRun } from '../netlify/lib/room/trigger';
 import type { Rpc } from '../netlify/lib/worker/engine';
+import { signTrigger } from '../netlify/lib/worker/scheduler';
 import { GoogleProvider, parseGoogle, type Provider, type ProviderResult } from '../netlify/lib/worker/providers';
 
 const db = vi.hoisted(() => ({ rooms: [] as object[], messages: [] as object[], live: false, error: null as object | null, modeError: null as object | null, rpc: vi.fn() }));
@@ -171,21 +174,59 @@ it('Gemini 연결: 키는 헤더로만 보내고, 생각 토큰까지 출력으�
   expect(parseGoogle({ candidates: [] }, null)).toMatchObject({ billing: 'uncertain', code: 'MALFORMED_RESPONSE' });
 });
 
-const run = (role: string | null, body: unknown = { room_id: ID }, token: string | null = 't') => {
+const SECRET = 's'.repeat(32);
+/** 브라우저 → 시작 함수 → (로그인 헤더 없이) 백그라운드 함수 */
+const run = async (role: string | null, o: { body?: unknown; token?: string | null; secret?: string | null; meeting?: number } = {}) => {
   const w = world();
-  const profile = async () => (role === 'down' ? Promise.reject(new Error('x')) : role ? Response.json({ user_id: 'u', role, is_active: true }) : new Response('', { status: 401 }));
-  const req = new Request('https://x.example/api/ai-room-run', { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : {}, body: JSON.stringify(body) });
-  return handleRoomRun(req, w.rpc, { speak: mockSpeak }, profile as typeof fetch).then((r) => [r, w.calls.length]);
+  const sent: Request[] = [];
+  const fetchFn = (async (u: string, i: RequestInit) => {
+    if (u.includes('/rpc/get_my_admin_profile')) return role === 'down' ? Promise.reject(new Error('x')) : role ? Response.json({ user_id: 'u', role, is_active: true }) : new Response('', { status: 401 });
+    sent.push(new Request(u, i));
+    return new Response(null, { status: o.meeting ?? 202 });
+  }) as typeof fetch;
+  const token = o.token === undefined ? 't' : o.token;
+  const secret = o.secret === undefined ? SECRET : o.secret;
+  const req = new Request('https://x.example/api/ai-room-run', { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : {}, body: JSON.stringify('body' in o ? o.body : { room_id: ID }) });
+  const res = await startRoomRun(req, { secret, fetchFn, now: () => 1000 });
+  return { status: res.status, sent, w };
 };
-it('편집자 이상만 회의를 진행시키고, 거부되면 DB 를 건드리지 않는다', async () => {
-  for (const r of ['editor', 'admin', 'owner']) expect(await run(r)).toEqual(['done', 5]);
-  expect(await run('viewer')).toEqual(['forbidden', 0]);
-  expect(await run(null)).toEqual(['forbidden', 0]);
-  expect(await run('down')).toEqual(['AUTH_UNREACHABLE', 0]);
-  expect(await run('owner', { room_id: ID }, null)).toEqual(['unauthorized', 0]);
-  for (const b of [null, {}, { room_id: 1 }, { room_id: "x' or 1=1" }]) expect(await run('owner', b)).toEqual(['invalid_room', 0]);
-  expect(config).toMatchObject({ path: '/api/ai-room-run', background: true, method: 'POST' });
-  expect(config).not.toHaveProperty('schedule');
+const meet = (w: ReturnType<typeof world>, req: Request, now = 1000, secret: string | null = SECRET) => handleRoomMeeting(req, w.rpc, { speak: mockSpeak }, secret, now);
+
+it('편집자 이상이 시작하면 로그인 정보 없이도 서명만으로 회의가 끝까지 진행된다', async () => {
+  for (const r of ['editor', 'admin', 'owner']) {
+    const { status, sent, w } = await run(r);
+    expect([status, sent.length]).toEqual([202, 1]);
+    expect(sent[0].url).toBe('https://x.example/api/ai-room-meeting');
+    expect(sent[0].headers.get('authorization')).toBeNull();
+    expect(await meet(w, sent[0])).toBe('done');
+    expect(w.calls).toHaveLength(5);
+  }
+  expect(config).toMatchObject({ path: '/api/ai-room-run', method: 'POST' });
+  expect(config).not.toHaveProperty('background');
+  expect(meetingConfig).toMatchObject({ path: '/api/ai-room-meeting', background: true, method: 'POST' });
+  for (const c of [config, meetingConfig]) expect(c).not.toHaveProperty('schedule');
+});
+it('권한이 없거나 설정이 빠지면 이유를 돌려주고 회의를 부르지 않는다', async () => {
+  const got = async (...a: Parameters<typeof run>) => { const r = await run(...a); return [r.status, r.sent.length]; };
+  expect(await got('viewer')).toEqual([403, 0]);
+  expect(await got(null)).toEqual([401, 0]);
+  expect(await got('down')).toEqual([502, 0]);
+  expect(await got('owner', { token: null })).toEqual([401, 0]);
+  expect(await got('owner', { secret: null })).toEqual([503, 0]);
+  for (const body of [null, {}, { room_id: 1 }, { room_id: "x' or 1=1" }]) expect(await got('owner', { body })).toEqual([400, 0]);
+  expect(await got('owner', { meeting: 500 })).toEqual([502, 1]);
+});
+it('회의 함수는 서명이 없거나 다르거나 오래된 요청을 거부하고 DB 를 건드리지 않는다', async () => {
+  const { sent, w } = await run('owner');
+  const sig = { 'x-w2-room-signature': sent[0].headers.get('x-w2-room-signature')! };
+  const body = await sent[0].clone().text();
+  const req = (b: string, headers: Record<string, string>) => new Request('https://x.example/api/ai-room-meeting', { method: 'POST', headers, body: b });
+  expect(await meet(w, req(body, { authorization: 'Bearer t' }))).toBe('BAD_SIGNATURE');
+  expect(await meet(w, req(body.replace('1111', '2222'), sig))).toBe('BAD_SIGNATURE');
+  expect(await meet(w, req(body, { 'x-w2-room-signature': signTrigger(SECRET, body) }))).toBe('BAD_SIGNATURE'); // 다른 용도의 서명
+  expect(await meet(w, req(body, sig), 1000 + 300_001)).toBe('STALE');
+  expect(await meet(w, req(body, sig), 1000, null)).toBe('NOT_CONFIGURED');
+  expect(w.calls).toHaveLength(0);
 });
 
 interface Node { type: string; props: Record<string, (e?: unknown) => void> & { children?: unknown } }
