@@ -98,6 +98,32 @@ begin
   perform pg_temp.sub('');
   if c.brief is not null or strpos((select input ->> 'instruction' from public.work_tasks where id = c.cards_task_id), '회의에서 정한') > 0 then raise exception 'FAIL direct start'; end if;
 end $$;
+-- 즉시 실행: 할 일이 있을 때만, 정기 실행과 같은 차단 규칙으로 1건씩. 정기 차례는 쓰지 않는다
+create temp table keep_s as select key, value from public.system_settings where key in ('automation.schedule', 'automation.worker');
+do $$
+declare j jsonb; k jsonb; s text; begin
+  delete from public.schedule_runs;
+  update public.worker_ticks set status = 'completed', finished_at = now() where status = 'running';
+  update public.system_settings set value = value || '{"mode":"mock","enabled":true,"emergency_stop":false,"tick_interval_minutes":5}' where key = 'automation.worker';
+  update public.system_settings set value = '{"enabled":false}' where key = 'automation.schedule';
+  if public.svc_sched_kick('d', 'production', true, true) ->> 'reason' <> 'SCHEDULE_DISABLED' then raise exception 'FAIL kick switch'; end if;
+  update public.system_settings set value = '{"enabled":true}' where key = 'automation.schedule';
+  if public.svc_sched_kick('d', 'deploy-preview', false, true) ->> 'reason' <> 'NOT_PRODUCTION_DEPLOY' or public.svc_sched_kick('d', 'production', true, false) ->> 'reason' <> 'TRIGGER_NOT_CONFIGURED' then raise exception 'FAIL kick guards'; end if;
+  update public.system_settings set value = value || '{"emergency_stop":true}' where key = 'automation.worker';
+  if public.svc_sched_kick('d', 'production', true, true) ->> 'reason' <> 'EMERGENCY_STOP' then raise exception 'FAIL kick emergency'; end if;
+  update public.system_settings set value = value || '{"emergency_stop":false}' where key = 'automation.worker';
+  j := public.svc_sched_kick('d', 'production', true, true);
+  if not (j ->> 'due')::boolean or length(j ->> 'nonce') <> 64 or public.svc_sched_kick('d', 'production', true, true) ->> 'reason' <> 'PREVIOUS_RUN_ACTIVE' then raise exception 'FAIL kick %', j; end if;
+  if not (public.svc_sched_start((j ->> 'run_id')::uuid, j ->> 'nonce') ->> 'ok')::boolean then raise exception 'FAIL kick start'; end if;
+  perform public.svc_sched_finish((j ->> 'run_id')::uuid, 'not_started', 'x');
+  k := public.svc_sched_poll('d', 'production', true, true);
+  if not (k ->> 'due')::boolean then raise exception 'FAIL kick used the regular slot %', k; end if;
+  delete from public.schedule_runs;
+  update public.studio_campaigns set status = 'cancelled' where status in ('producing', 'checking');
+  if public.svc_sched_kick('d', 'production', true, true) ->> 'reason' <> 'NO_WORK' then raise exception 'FAIL kick without work'; end if;
+  delete from public.scheduler_beats;
+end $$;
+update public.system_settings s set value = k.value from keep_s k where k.key = s.key;
 delete from public.ai_rooms;
 update public.system_settings s set value = k.value from keep_p k where k.key = s.key;
 do $$ begin raise notice 'room_production PASSED'; end $$;

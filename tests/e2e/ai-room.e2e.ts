@@ -1,8 +1,9 @@
 /** AI 단톡방: 실제 DB 함수 + 실제 회의 진행 코드(모의 응답). 로컬 PostgreSQL 전용 */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { mockSpeak, runMeeting } from '../../netlify/lib/room/meeting';
-import { runTick } from '../../netlify/lib/worker/engine';
-import type { Provider } from '../../netlify/lib/worker/providers';
+import { handleKick, runWorkerChain } from '../../netlify/lib/worker/kick';
+import type { FetchLike, Provider } from '../../netlify/lib/worker/providers';
+import { SIGNATURE_HEADER, type WorkerRunReport } from '../../netlify/lib/worker/scheduler';
 import { REVIEW_CRITERIA } from '../../src/lib/studio/types';
 import { e2eEnabled, pgRpc, sql } from './pgRpc';
 
@@ -71,7 +72,7 @@ it.skipIf(!e2eEnabled)('말 한 번 → 실제 회의 → 자동 제작 → 서�
   as("select public.collab_set_agent_enabled('gpt-main', true), public.collab_set_agent_enabled('claude-main', true);");
   cfg('automation.room_production', { enabled: true });
   cfg('automation.agent_api', { rate_limit_per_minute: 600 });
-  cfg('automation.worker', { mode: 'live', enabled: true, emergency_stop: false, auto_review: true, max_tasks_per_tick: 1, max_reviews_per_tick: 1, max_output_tokens: 2000, call_timeout_seconds: 25, max_review_calls: 2 });
+  cfg('automation.worker', { mode: 'live', enabled: true, emergency_stop: false, auto_review: true, max_tasks_per_tick: 2, max_reviews_per_tick: 2, max_output_tokens: 2000, call_timeout_seconds: 25, max_review_calls: 2 });
   let price = '19,000원';
   const text = (system: string, prompt: string) => {
     if (prompt.includes('결론을 내십시오')) return '3장으로 만들고 19,000원 이벤트를 알립니다.\n제작요청: {"make":true,"title":"시린 이 안내","channel":"threads","pages":3}';
@@ -95,13 +96,25 @@ it.skipIf(!e2eEnabled)('말 한 번 → 실제 회의 → 자동 제작 → 서�
   const agents = ['claude-main', 'gpt-main'].map((code) => ({ code, token: as(`select public.auto_issue_agent_token('${code}', 'room', 7) ->> 'token';`) }));
   const state = () => sql(`select c.status || c.round from public.ai_room_productions p join public.studio_campaigns c on c.id = p.campaign_id where p.room_id = '${id}';`);
   expect(state()).toBe('producing1');
-  let ticks = 0;
-  for (; ticks < 12 && !/^(ready|blocked)/.test(state()); ticks++) {
-    const r = await runTick({ rpc: pgRpc, agents, providerFor: (p) => provider(p), executorRef: 'room' }, { trigger: 'test' });
-    expect(r.started).toBe(true);
-  }
+  // 한 번 부르면 정기 실행을 기다리지 않고 게시 준비까지 이어서 끝낸다
+  cfg('automation.schedule', { enabled: true });
+  const deploy = { id: 'e2e', context: 'production', published: true };
+  const secret = 's'.repeat(32);
+  let chain: Promise<WorkerRunReport[]> | undefined;
+  const fetchFn: FetchLike = async (url, init) => {
+    if (url !== 'https://x.example/api/collab-worker-run') return Response.json({ user_id: U, role: 'owner', is_active: true });
+    chain = runWorkerChain({ body: String(init.body), signature: new Headers(init.headers).get(SIGNATURE_HEADER) }, { rpc: pgRpc, secret, agents, providerFor: provider }, deploy);
+    return new Response(null, { status: 202 });
+  };
+  vi.stubEnv('SUPABASE_URL', 'https://db.example');
+  vi.stubEnv('SUPABASE_ANON_KEY', 'anon');
+  const kicked = await handleKick(new Request('https://x.example/api/studio-kick', { method: 'POST', headers: { authorization: 'Bearer t' } }), { rpc: pgRpc, secret, siteUrl: 'https://x.example', deploy, fetchFn });
+  expect(await kicked.json()).toEqual({ started: true, reason: null });
+  const runs = (await chain)!;
+  expect(runs.every((r) => r.status === 'completed')).toBe(true);
   // 회의에서 AI 가 지어낸 가격은 1회차에서 막히고, 스스로 고친 2회차가 통과한다
   expect(state()).toBe('ready2');
-  console.warn(`워커 실행 ${ticks}회`);
+  expect(runs.length).toBeLessThanOrEqual(5);
+  expect(sql("select count(*) from public.schedule_runs where status <> 'completed';")).toBe('0');
   expect(sql(`select pp.status || pp.channel from public.studio_publish_plans pp join public.studio_campaigns c on c.publish_plan_id = pp.id join public.ai_room_productions p on p.campaign_id = c.id where p.room_id = '${id}';`)).toBe('draftthreads');
 }, 120_000);

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Rpc } from '../netlify/lib/worker/engine';
 import {
   BACKGROUND_TICK_BUDGET_MS,
@@ -12,7 +12,9 @@ import {
   runSchedulerCheck,
   signTrigger,
   verifyTrigger,
+  type WorkerRunReport,
 } from '../netlify/lib/worker/scheduler';
+import { CHAIN_MAX_RUNS, CHAIN_WINDOW_MS, handleKick, runWorkerChain } from '../netlify/lib/worker/kick';
 import { config as schedulerConfig } from '../netlify/functions/collab-scheduler';
 import { config as workerRunConfig } from '../netlify/functions/collab-worker-run';
 
@@ -275,3 +277,49 @@ describe('백그라운드 워커', () => {
 });
 
 it('서명 헤더 이름은 소문자(HTTP 헤더 정규화와 무관하게 일치)', () => expect(SIGNATURE_HEADER).toBe(SIGNATURE_HEADER.toLowerCase()));
+
+describe('자동 제작 즉시 실행', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it('로그인·권한을 확인한 뒤에만 차례를 묻고, 할 일이 없으면 부르지 않는다', async () => {
+    vi.stubEnv('SUPABASE_URL', 'https://db.example');
+    vi.stubEnv('SUPABASE_ANON_KEY', 'anon');
+    const go = async (role: string | null, token = true, due = true) => {
+      const f = fakeRpc({ svc_sched_kick: () => (due ? POLL_DUE : { due: false, reason: 'NO_WORK' }) });
+      const sent: string[] = [];
+      const res = await handleKick(new Request('https://x.example/api/studio-kick', { method: 'POST', headers: token ? { authorization: 'Bearer t' } : {} }), {
+        rpc: f.rpc, secret: SECRET, siteUrl: 'https://x.example', deploy: DEPLOY,
+        fetchFn: async (url) => {
+          if (url.startsWith('https://db.example')) return role ? Response.json({ user_id: 'u', role, is_active: true }) : new Response(null, { status: 401 });
+          sent.push(url);
+          return new Response(null, { status: 202 });
+        } });
+      return [res.status, f.calls.length, sent.length];
+    };
+    expect(await go('editor', false)).toEqual([401, 0, 0]);
+    expect(await go(null)).toEqual([401, 0, 0]);
+    expect(await go('viewer')).toEqual([403, 0, 0]);
+    expect(await go('editor')).toEqual([202, 1, 1]);
+    expect(await go('owner', true, false)).toEqual([202, 1, 0]);
+  });
+  it('이어서 실행: 문제없이 처리한 것이 있을 때만, 정한 횟수·시간 안에서만', async () => {
+    const chain = async (kinds: string[], o: { status?: string; kick?: () => unknown; step?: number } = {}) => {
+      let t = NOW;
+      const f = fakeRpc({ svc_sched_kick: o.kick ?? (() => POLL_DUE) });
+      const signed: boolean[] = [];
+      const runs = await runWorkerChain({ body: 'first', signature: null }, { rpc: f.rpc, secret: SECRET, agents: [], providerFor: () => null, now: () => t }, DEPLOY, async (req) => {
+        if (req.body !== 'first') signed.push(verifyTrigger(SECRET, req.body, req.signature, t).ok);
+        t += o.step ?? 0;
+        return { accepted: true, reason: null, status: o.status ?? 'completed', tick: { started: true, events: kinds.map((kind) => ({ kind, detail: '' })) } } as unknown as WorkerRunReport;
+      });
+      expect(signed).toEqual(Array(runs.length - 1).fill(true));
+      return [runs.length, f.calls.length];
+    };
+    expect(await chain(['skipped'])).toEqual([1, 0]);
+    expect(await chain(['executed'], { status: 'failed' })).toEqual([1, 0]);
+    expect(await chain(['executed'], { kick: () => ({ due: false, reason: 'NO_WORK' }) })).toEqual([1, 1]);
+    expect(await chain(['reviewed'], { kick: () => { throw new Error('x'); } })).toEqual([1, 1]);
+    expect(await chain(['executed'])).toEqual([CHAIN_MAX_RUNS, CHAIN_MAX_RUNS - 1]);
+    expect(await chain(['executed'], { step: 240_000 })).toEqual([3, 2]);
+    expect(CHAIN_WINDOW_MS + BACKGROUND_TICK_BUDGET_MS).toBeLessThan(15 * 60_000);
+  });
+});

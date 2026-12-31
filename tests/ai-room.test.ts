@@ -374,18 +374,34 @@ it('화면: 모의로 본 뒤 실제로 바뀌었으면 시작하지 않고, 비
 });
 it('화면: 결론 아래에 제작 시작 버튼과 이어진 제작의 상태가 보인다', async () => {
   const last = said(4, 'gpt', 'conclusion', false);
+  const fetchFn = vi.fn(async () => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetchFn);
   const camp = { id: 'C', content_id: 'K', title: '시린 이 안내', channel: 'threads', stage: 'brief', status: 'producing', round: 1, auto_approve: true, blocked_reason: null, created_at: '', updated_at: '', tasks: { cards: { id: 'x', status: 'in_progress' } } };
   db.rpc.mockImplementation(async (fn: string) => ({ data: fn === 'studio_campaign_list' ? db.camps : null, error: null }));
   const see = async (role: string, made: object[], camps: object[] = [], messages: object[] = [last]) => {
     Object.assign(db, { rooms: [room({ status: 'idle', is_live: true, turn: 4 })], messages, made, camps });
     const t = await open(role as 'editor');
-    return { t, s: text(t), go: button(t, '이 결론으로 제작') };
+    return { t, s: text(t), go: button(t, 'OK, 바로 제작') };
   };
   const none = await see('editor', []);
   expect(none.s).toContain('실제 업로드는 하지 않습니다');
   await act(async () => none.go!.props.onClick());
   expect(db.rpc.mock.calls).toContainEqual(['room_produce', { p_room_id: ID, p_round: 1 }]);
+  expect(fetchFn).toHaveBeenCalledExactlyOnceWith('/api/studio-kick', expect.objectContaining({ method: 'POST' }));
   none.t.unmount();
+  // "오케이"라고 답하면 다시 회의하지 않고 제작한다. 다른 말이 섞이거나 이미 시작했으면 회의로 보낸다
+  const sent = async (made: object[], value: string) => {
+    db.rpc.mockClear();
+    const x = await see('editor', made);
+    await act(async () => x.t.root.findAllByType('textarea')[0].props.onChange({ target: { value } }));
+    await act(async () => x.t.root.findAllByType('form')[0].props.onSubmit({ preventDefault() {} }));
+    x.t.unmount();
+    return db.rpc.mock.calls.map((c) => c[0]).filter((f) => f.startsWith('room_'));
+  };
+  expect(await sent([], '오케이!')).toEqual(['room_produce']);
+  expect(await sent([{ round: 1, status: 'ready', campaign_id: null, error: null }], '바로 제작해줘')).toEqual(['room_produce']);
+  expect(await sent([], '오케이 근데 3장으로')).toEqual(['room_send']);
+  expect(await sent([{ round: 1, status: 'started', campaign_id: null, error: null }], '오케이')).toEqual(['room_send']);
   for (const [role, messages] of [['viewer', [last]], ['editor', [{ ...last, is_mock: true }]]] as const) {
     const x = await see(role, [], [], [...messages]);
     expect(x.go).toBeUndefined();

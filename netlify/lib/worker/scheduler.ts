@@ -119,13 +119,14 @@ function siteBase(siteUrl: string | null): URL | null {
   }
 }
 
-export async function runSchedulerCheck(deps: SchedulerDeps): Promise<SchedulerReport> {
+/** pollFn: svc_sched_poll = 정기 차례, svc_sched_kick = 자동 제작 즉시 실행(반환 형식 같음) */
+export async function runSchedulerCheck(deps: SchedulerDeps, pollFn: 'svc_sched_poll' | 'svc_sched_kick' = 'svc_sched_poll'): Promise<SchedulerReport> {
   const now = deps.now ?? Date.now;
   const base = siteBase(deps.siteUrl);
   // 트리거 준비(비밀·https 주소) 여부만 서버에 알린다(값은 보내지 않음). 준비 안 됐으면 서버가 슬롯을 쓰지 않고 차단 사유로 기록
   const triggerReady = validSecret(deps.secret) && base !== null;
   // 신호(배포 근거)는 항상 남긴다. 실행 여부·주기·차단 사유는 서버가 판정
-  const p = await deps.rpc.call<PollResult>('svc_sched_poll', {
+  const p = await deps.rpc.call<PollResult>(pollFn, {
     p_deploy_id: deps.deploy.id,
     p_deploy_context: deps.deploy.context,
     p_published: deps.deploy.published,
