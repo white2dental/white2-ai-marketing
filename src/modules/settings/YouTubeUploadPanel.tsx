@@ -94,7 +94,7 @@ function UploadPanel({ refresh }: { refresh: number }) {
           </p>
           <p>
             <b>2. 비공개 업로드</b>{' '}
-            <label className="small"><input type="checkbox" checked={agreed} disabled={busy || !ready || !state.grant || taken} onChange={(e) => setAgreed(e.target.checked)} /> 공식 채널에 비공개 시험 영상 1개를 올립니다</label>{' '}
+            <label className="small" style={{ display: 'inline' }}><input type="checkbox" style={{ width: 'auto' }} checked={agreed} disabled={busy || !ready || !state.grant || taken} onChange={(e) => setAgreed(e.target.checked)} /> 공식 채널에 비공개 시험 영상 1개를 올립니다</label>{' '}
             <button className="btn btn-sm btn-primary" disabled={busy || !ready || !state.grant || taken || !agreed} onClick={() => void run(() => requestPrivateUpload(state.asset.sha256))}>{busy ? '처리 중…' : '비공개로 업로드'}</button>{' '}
             {taken && <span className="muted small">이 시험 영상의 기록이 있어 다시 올릴 수 없습니다.</span>}
           </p>
