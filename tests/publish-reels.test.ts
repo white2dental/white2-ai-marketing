@@ -34,7 +34,7 @@ function world(over: Over = {}) {
       case 'GET /900': return video(finished ? 'published' : null);
       case `POST /${IG}/media`: return Response.json({ id: '77' });
       case `POST /${IG}/media_publish`: return Response.json({ id: '78' });
-      case 'GET /77': return Response.json({ status_code: 'FINISHED' });
+      case 'GET /77': return Response.json({ id: '77', status_code: 'FINISHED' });
       case 'GET /78': return Response.json({ id: '78', username: 'white2dental', permalink: 'https://instagram.test/reel/78' });
     }
     throw new Error(`unexpected ${key}`);
@@ -64,6 +64,29 @@ it('인스타그램 릴스: 컨테이너 → 번호 기록 → 공개 1회 → �
     const u = await send('instagram', { 'GET /78': f });
     expect([u.out.status, u.args('svc_publish_checked')!.p_state]).toEqual(['published', 'unknown']);
   }
+});
+
+it('인스타그램 릴스: 공개 요청 뒤에는 실패·만료가 확인될 때만 거부로 본다', async () => {
+  const pub = `POST /${IG}/media_publish`;
+  // 공개 요청 뒤 상태를 읽을 때마다 reads 를 차례로 돌려준다(마지막 값 반복)
+  const go = async (answer: () => Response, ...reads: (string | { id?: string; s: string })[]) => {
+    let after = false, n = 0;
+    const r = await send('instagram', { [pub]: () => { after = true; return answer(); }, 'GET /77': () => {
+      const x = after ? reads[Math.min(n++, reads.length - 1)] : 'FINISHED';
+      return Response.json(typeof x === 'string' ? { id: '77', status_code: x } : { id: x.id, status_code: x.s });
+    } });
+    expect(r.posts.filter((x) => x.path.endsWith('media_publish'))).toHaveLength(1);
+    return r.out;
+  };
+  const no = () => err(10, 403);
+  for (const s of ['FINISHED', 'IN_PROGRESS']) {
+    expect(await go(no, s)).toEqual({ status: 'uncertain', permalink: null, error: 'PERMISSION_DENIED' });
+    expect(await go(no, s, s, 'PUBLISHED')).toMatchObject({ status: 'published' });
+  }
+  for (const s of ['ERROR', 'EXPIRED']) expect(await go(no, s)).toMatchObject({ status: 'rejected', error: 'PERMISSION_DENIED' });
+  expect(await go(lost, 'ERROR')).toMatchObject({ status: 'uncertain', error: 'NO_ANSWER' });
+  // 다른 컨테이너의 응답이나 번호 없는 응답은 어느 쪽 근거로도 쓰지 않는다
+  for (const id of ['99', undefined]) for (const s of ['ERROR', 'PUBLISHED']) expect(await go(no, { id, s })).toMatchObject({ status: 'uncertain' });
 });
 
 it('페이스북 릴스: 시작 → 파일 전달 → 공개 1회 → 게시 완료까지 상태만 읽는다', async () => {
@@ -107,7 +130,8 @@ it('페이스북 릴스: 준비 실패는 안 보냄, 공개 요청 뒤에는 �
   for (const [answer, then, error] of unsure) expect((await after(answer, then)).out).toEqual({ status: 'uncertain', permalink: null, error });
   // 주인 정보가 없으면 올라간 사실만 기록하고 공개 확인은 하지 않는다
   const nameless = await after(ok, () => as({ from: undefined }));
-  expect([nameless.out.status, nameless.args('svc_publish_checked')!.p_state]).toEqual(['published', 'unknown']);
+  expect(nameless.out).toMatchObject({ status: 'published', permalink: null });
+  expect(nameless.args('svc_publish_checked')!.p_state).toBe('unknown'); // 확인되지 않은 주소는 보여 주지 않는다
   // 일시 오류 뒤 정상 게시
   let n = 0;
   expect((await after(ok, () => (n++ < 2 ? video(null, { video_status: 'error' }) : video('published')))).out).toMatchObject({ status: 'published', error: null });
@@ -127,9 +151,10 @@ const check = (channel: MetaChannel, t: Partial<CheckTarget>, over: Over) => {
 };
 it('재조회(인스타그램): 비슷한 게시물을 찾아 짐작하지 않는다. 실패·만료만 안 올라간 근거다', async () => {
   // 계정의 게시물 목록은 아예 읽지 않는다(읽으면 가짜 서버가 던진다). 같은 글·빈 글·목록 누락과 상관없이 번호를 지어내지 않는다
-  const st = (s: string) => ({ 'GET /77': () => Response.json({ status_code: s }) });
+  const st = (s: string) => ({ 'GET /77': () => Response.json({ id: '77', status_code: s }) });
   expect(await check('instagram', {}, st('PUBLISHED'))).toEqual({ published: true, state: 'unknown', external_id: 'container:77' });
   expect(await check('instagram', { ref: null, external_id: 'container:77' }, st('PUBLISHED'))).toEqual({ published: true, state: 'unknown', external_id: 'container:77' });
+  for (const id of ['99', undefined]) for (const s of ['ERROR', 'PUBLISHED']) expect(await check('instagram', {}, { 'GET /77': () => Response.json({ id, status_code: s }) })).toEqual({ published: false, state: 'unknown' });
   for (const s of ['FINISHED', 'IN_PROGRESS']) expect(await check('instagram', {}, st(s))).toEqual({ published: false, state: 'unknown' });
   for (const s of ['ERROR', 'EXPIRED']) expect(await check('instagram', {}, st(s))).toEqual({ published: false, state: 'not_public' });
   expect(await check('instagram', { ref: null }, {})).toEqual({ published: false, state: 'unknown' });
@@ -141,8 +166,11 @@ it('재조회(페이스북): 우리 페이지의 공개 영상·게시물만 공
   expect(await check('facebook', { ref: '900' }, { 'GET /900': () => video(null) })).toEqual({ published: false, state: 'processing' });
   expect(await check('facebook', { ref: '900' }, { 'GET /900': () => video('error') })).toEqual({ published: false, state: 'unknown' });
   expect(await check('facebook', { ref: '900' }, { 'GET /900': () => video('published', { video_status: 'error' }) })).toEqual({ published: false, state: 'unknown' });
+  // 상태는 맞지만 주인 조회가 다른 영상을 돌려주면 올라간 것으로 보지 않는다
+  let q = 0;
+  expect(await check('facebook', { ref: '900' }, { 'GET /900': () => (q++ ? Response.json({ id: '901', from: { id: FB }, permalink_url: '/reel/901/' }) : video('published')) })).toEqual({ published: false, state: 'unknown' });
   expect(await check('facebook', { ref: '901' }, { 'GET /901': () => video('published') })).toEqual({ published: false, state: 'unknown' });
-  expect(await check('facebook', { ref: '900' }, { 'GET /900': () => Response.json({ id: '900', status: { video_status: 'ready', publishing_phase: { publish_status: 'published' } } }) })).toMatchObject({ published: true, state: 'unknown', external_id: '900' });
+  expect(await check('facebook', { ref: '900' }, { 'GET /900': () => Response.json({ id: '900', status: { video_status: 'ready', publishing_phase: { publish_status: 'published' } } }) })).toMatchObject({ published: true, state: 'unknown', external_id: '900', permalink: null });
   expect(await check('facebook', { ref: '900' }, { 'GET /900': () => err(100) })).toEqual({ published: false, state: 'unknown' });
   expect(await check('facebook', { ref: '900' }, { 'GET /900': () => Response.json({ id: '900', from: { id: '1' }, status: { video_status: 'ready', publishing_phase: { publish_status: 'published' } } }) })).toEqual({ published: false, state: 'unknown' });
   expect(await check('facebook', { kind: 'image', ref: null, external_id: `${FB}_9` }, { [`GET /${FB}_9`]: () => Response.json({ id: `${FB}_9`, is_published: true, permalink_url: 'https://f.test/9' }) })).toMatchObject({ state: 'public' });

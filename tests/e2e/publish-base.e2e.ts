@@ -216,7 +216,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
       if (path.endsWith('media_publish')) { pub.push('instagram'); throw new Error('timeout'); }
       if (path === '/900') return Response.json({ id: '900', from: { id: FB }, permalink_url: '/reel/900/', status: { video_status: 'ready', uploading_phase: { status: 'complete' }, publishing_phase: pub.includes('facebook') ? { status: 'complete', publish_status: 'published' } : { status: 'not_started' } } });
       if (path === `/${IG}/media` && i.method === 'POST') { expect(b).toMatchObject({ media_type: 'REELS', caption: '새해 릴스' }); return Response.json({ id: '77' }); }
-      if (path === '/77') { if (pub.includes('instagram') && !live) throw new Error('timeout'); return Response.json({ status_code: live ? 'PUBLISHED' : 'FINISHED' }); }
+      if (path === '/77') { if (pub.includes('instagram') && !live) throw new Error('timeout'); return Response.json({ id: '77', status_code: live ? 'PUBLISHED' : 'FINISHED' }); }
       throw new Error(`unexpected ${path}`);
     }) as typeof fetch;
     await cx.unroute('**/api/publish-send');

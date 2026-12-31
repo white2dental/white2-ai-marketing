@@ -72,7 +72,12 @@ type Container = { user: string; token: string; container: string };
 
 function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapter<Container> {
   const ig = channel === 'instagram', base = ig ? FB : TH, field = ig ? 'status_code' : 'status', text = ig ? 'caption' : 'text';
-  const status = async (token: string, id: string) => (await get(d.fetchFn, `${base}/${id}`, field, token, AbortSignal.timeout(8000)))[field];
+  // 다른 컨테이너의 응답이면 읽지 못한 것으로 본다. 릴스는 번호가 빠진 응답도 믿지 않는다
+  const status = async (token: string, id: string, kind: Post['kind']) => {
+    const r = await get(d.fetchFn, `${base}/${id}`, `id,${field}`, token, AbortSignal.timeout(8000));
+    if (r.id !== id && (kind === 'video' || r.id !== undefined)) throw new ApiFailure('BAD_RESPONSE');
+    return r[field];
+  };
   return {
     channel,
     prepare: (post, url) => prepared(async () => {
@@ -81,7 +86,7 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
       const waits = [...WAITS];
       const finished = async (id: string) => {
         for (;;) {
-          const s = await status(token, id).catch(() => null); // 한 번 못 읽은 것은 다음에 다시 읽는다
+          const s = await status(token, id, post.kind).catch(() => null); // 한 번 못 읽은 것은 다음에 다시 읽는다
           if (s === 'FINISHED') return;
           if (s === 'ERROR' || s === 'EXPIRED') throw new Rejected('MEDIA_REJECTED');
           const ms = waits.shift();
@@ -113,7 +118,7 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
       if (!id || !NUM.test(id)) {
         const ref = id?.startsWith('container:') ? id.slice(10) : t.ref;
         if (!ref || !NUM.test(ref)) return UNKNOWN;
-        const s = await status(token, ref);
+        const s = await status(token, ref, t.kind).catch(() => null);
         // 컨테이너는 게시물 번호를 알려주지 않는다. 비슷한 게시물을 찾아 짐작하지 않고, 올라간 사실만 기록한다(공개 확인은 못 함)
         if (s === 'PUBLISHED') return { published: true, state: 'unknown', external_id: `container:${ref}` };
         // 매체가 분명히 알려 준 실패·만료(24시간 안에 게시되지 않음)만 '올라가지 않음'의 근거가 된다
@@ -127,7 +132,7 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
         return { published: true, state: missing(e) ? 'not_public' : 'unknown', external_id: id };
       }
     },
-    publish: async (_post, { user, token, container }) => {
+    publish: async (post, { user, token, container }) => {
       try {
         const id = await send(d, token, `${base}/${user}/${ig ? 'media_publish' : 'threads_publish'}`, { creation_id: container }, NUM);
         return { external_id: id, permalink: await link(d, token, `${base}/${id}`, 'permalink') };
@@ -136,10 +141,14 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
         let last: unknown = null;
         for (let i = 0; i < 3; i++) {
           await d.pause(5000);
-          last = await status(token, container).catch(() => null);
+          last = await status(token, container, post.kind).catch(() => null);
           if (last === 'PUBLISHED') return { external_id: `container:${container}`, permalink: null };
         }
-        if (e instanceof PostFailure && e.refused && typeof last === 'string') throw new Rejected(e.code);
+        if (e instanceof PostFailure && e.refused) {
+          // 릴스는 매체가 실패·만료를 분명히 알려 줄 때만 거부로 본다. FINISHED 는 "공개 준비 완료"일 뿐 올라가지 않았다는 증거가 아니다
+          if (post.kind === 'video' ? last === 'ERROR' || last === 'EXPIRED' : typeof last === 'string') throw new Rejected(e.code);
+          if (post.kind === 'video') throw new Unsure(e.code);
+        }
         throw e;
       }
     },
@@ -162,13 +171,14 @@ async function reel(d: MetaDeps, token: string, id: string): Promise<{ uploaded:
     state: bad ? 'error' : phase('publishing')?.publish_status === 'published' ? 'published' : 'pending',
   };
 }
-/** 영상의 주인과 주소. from 이 항상 온다는 근거가 없어 상태와 따로 읽는다 */
+/** 영상의 주인과 주소. from 이 항상 온다는 근거가 없어 상태와 따로 읽는다. 다른 번호·다른 주인은 other, 확인할 수 없으면 unknown. 주소는 우리 것일 때만 쓴다 */
 async function reelOwner(d: MetaDeps, token: string, id: string): Promise<{ owner: 'ours' | 'other' | 'unknown'; permalink: string | null }> {
   const r = await get(d.fetchFn, `${FB}/${id}`, 'id,from,permalink_url', token, AbortSignal.timeout(8000)).catch(() => null);
-  if (!r || r.id !== id) return { owner: 'unknown', permalink: null };
-  const from = (r.from as Json | undefined)?.id, path = r.permalink_url;
+  const from = (r?.from as Json | undefined)?.id, path = r?.permalink_url;
+  if ((r?.id !== undefined && r.id !== id) || (from !== undefined && from !== TARGET.facebook)) return { owner: 'other', permalink: null };
+  if (r?.id === undefined || from === undefined) return { owner: 'unknown', permalink: null };
   return {
-    owner: from === undefined ? 'unknown' : from === TARGET.facebook ? 'ours' : 'other',
+    owner: 'ours',
     permalink: typeof path !== 'string' ? null : path.startsWith('/') ? `https://www.facebook.com${path}` : path,
   };
 }
