@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** 업로드 준비: 실제 브라우저 화면 + 실제 DB 함수 + 실제 서버 확인 코드. 저장소만 메모리로 흉내 낸다. 매체 호출 없음 */
+/** 업로드 준비: 실제 브라우저 화면 + 실제 DB 함수 + 실제 서버 확인 코드. 저장소와 매체만 흉내 낸다. 실제 매체 호출 없음 */
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -8,6 +8,7 @@ import { expect, it } from 'vitest';
 import { deliver } from '../../netlify/lib/publishing/deliver';
 import { readMedia } from '../../netlify/lib/publishing/mediaInfo';
 import { checkMedia } from '../../netlify/lib/publishing/mediaStore';
+import { runSend, startSend } from '../../netlify/lib/publishing/send';
 import { e2eEnabled, pgRpc, sql } from './pgRpc';
 
 const SB = 'http://127.0.0.1:9', U = '00000000-0000-0000-0000-0000000000d1', NOW = '2026-12-31T00:00:00Z';
@@ -19,7 +20,7 @@ const page = (headline: string) => ({ template: 'headline', texts: { headline, b
 const layout = { schema: 'w2.layout.v1', format: { ratio: '4:5', width: 1080, height: 1350 }, brand: { primary: '#6B4E1E', accent: '#8F6A24', ink: '#3A3732', paper: '#FBF6EA', name: '치과' }, pages: [page('첫 장'), page('둘째 장')] };
 const png = (color: string, size: string) => execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', `color=${color}:s=${size}`, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-']);
 
-it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담기 → 순서·빼기·고치기 → 확정 → 가짜 매체로 1회 전송', async () => {
+it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담기 → 순서·빼기·고치기 → 확정 → 1회 전송 → 화면에서 올리기(가짜 매체)', async () => {
   sql(`insert into auth.users (id) values ('${U}'); insert into public.admin_users (user_id, email, role, is_active) values ('${U}', 'o', 'owner', true);`);
   const room = sql(`insert into public.ai_rooms (title, status, turn, is_live, created_by) values ('송년', 'idle', 4, true, '${U}') returning id;`);
   sql(`insert into public.ai_room_productions (room_id, round, status) values ('${room}', 1, 'started');`);
@@ -36,7 +37,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
       ai_rooms: () => [{ id: room, title: '송년', status: 'idle', round: 1, turn: 4, speaking: null, is_live: true, error_code: null, updated_at: NOW }],
       ai_room_messages: () => [{ round: 1, turn: 4, speaker: 'gpt', kind: 'conclusion', body: '두 장으로 만듭니다', is_mock: false, created_at: NOW }],
       ai_room_productions: () => [{ round: 1, status: 'started', campaign_id: 'C', error: null, edits: [], confirmed_at: sql(`select confirmed_at from public.ai_room_productions where room_id = '${room}';`) || null }],
-      system_settings: () => [{ value: { enabled: true } }], studio_campaigns: () => [{ post: { caption: '감사합니다', cta: '새해 복 많이 받으세요', hashtags: ['송년'] } }],
+      system_settings: () => [{ value: { enabled: true, ...JSON.parse(sql(`select value from public.system_settings where key = 'automation.switches';`)) } }], studio_campaigns: () => [{ post: { caption: '감사합니다', cta: '새해 복 많이 받으세요', hashtags: ['송년'] } }],
       studio_campaign_list: () => [camp], studio_get: () => ({ content: { current_version_id: 'V' }, versions: [{ id: 'V', body: layout }] }),
       room_confirm: () => (sql(`update public.ai_room_productions set confirmed_at = now() where room_id = '${room}';`), null),
     };
@@ -86,7 +87,8 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     expect(one('status || body')).toBe('confirmed감사합니다\n\n새해 복 많이 받으세요\n\n#송년');
     expect(sql(`select string_agg(position || check_status || width || 'x' || height, ',' order by position) from public.publish_media;`)).toBe('1verified1080x1350,2verified1080x1350');
     expect([files.size, sql(`select count(*) from storage.objects where bucket_id = 'publish-media';`)]).toEqual([2, '2']);
-    expect(await p.getByText('조건 맞음 · 업로드 미연동').count()).toBe(3);
+    expect(await p.getByText('올릴 수 있음').count()).toBe(3);
+    expect(await button('선택한 매체에 올리기').count()).toBe(0); // 업로드 스위치가 꺼져 있다
     // 이미지는 너비 1440 이하 JPG 로 저장되고 실제 글자 카드가 그려져 있다
     const [c1, c2] = [...files.values()];
     for (const b of [c1, c2]) expect(readMedia(b, 'image/jpeg')).toEqual({ width: 1080, height: 1350 });
@@ -123,7 +125,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     await mine.getByText('확정됨').waitFor();
 
     // 3) 전송 절차(가짜 매체): 동시에 눌러도 한 번만 나가고, 다시 보낼 수 없다
-    const id = sql(`select id from public.publish_posts where title = '직접 담기';`);
+    const id = one('id');
     let sent = 0;
     const fake = { channel: 'facebook' as const, prepare: async (x: { media: { path: string }[] }, url: (s: string) => Promise<string>) => url(x.media[0].path), publish: async () => ({ external_id: `F${++sent}`, permalink: 'https://facebook.test/1' }) };
     const go = () => deliver({ rpc: pgRpc, url: async (s) => s }, fake, id, U);
@@ -133,9 +135,50 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     expect(both.map((x) => x.status).sort()).toEqual(['blocked', 'blocked', 'published']);
     expect(await go()).toEqual({ status: 'blocked', by: 'published' });
     expect(sent).toBe(1);
+
+    // 4) 화면에서 올리기: 실제 시작·서명·실행 코드 + 실제 DB, Meta 만 가짜. 스레드는 권한 없음, 인스타그램은 공개 요청의 답이 없음
+    Object.assign(process.env, { META_UNIFIED_ACCESS_TOKEN: 'fake', FACEBOOK_PAGE_ACCESS_TOKEN: 'fake', THREADS_ACCESS_TOKEN: 'fake', SUPABASE_URL: SB, SUPABASE_ANON_KEY: 'test-anon' });
+    const IG = '17841400249890063', FB = '1421533938069657', publicPosts: string[] = [];
+    const metaFetch = (async (u: string, i: RequestInit = {}) => {
+      const { host, pathname } = new URL(u), path = pathname.replace(/^\/v[\d.]+/, ''), th = host === 'graph.threads.net';
+      if (i.method === 'POST' && /feed$|publish$/.test(path)) publicPosts.push(path);
+      if (path.endsWith('media_publish')) throw new Error('timeout');
+      if (path === '/me') return Response.json(th ? { id: '17', username: 'white2dental' } : { id: FB, name: '페이지' });
+      if (path.endsWith('assigned_instagram_accounts')) return Response.json({ data: [{ id: IG, username: 'white2dental' }] });
+      if (path.endsWith('threads_publishing_limit')) return Response.json({ error: { code: 10 } }, { status: 403 });
+      if (path.endsWith('content_publishing_limit')) return Response.json({ data: [{ quota_usage: 0, config: { quota_total: 50 } }] });
+      if (i.method === 'POST') return Response.json({ id: path.endsWith('feed') ? `${FB}_7` : '55' });
+      return Response.json({ status_code: 'FINISHED', permalink_url: 'https://facebook.test/7' });
+    }) as typeof fetch;
+    const running: Promise<string>[] = [], secret = 's'.repeat(40);
+    await cx.route('**/api/publish-send', async (r: any) => {
+      const fetchFn = (async (u: string, i: RequestInit) => {
+        if (u.includes('get_my_admin_profile')) return Response.json({ user_id: U, role: 'owner', is_active: true });
+        running.push(runSend(new Request(u, i), { send: { rpc: pgRpc, url: async (x) => `https://s.test/${x}` }, secret, now: Date.now(), fetchFn: metaFetch, pause: async () => {} }));
+        return new Response(null, { status: 202 });
+      }) as typeof fetch;
+      const q = r.request(), res = await startSend(new Request('https://site.test/api/publish-send', { method: 'POST', headers: { authorization: 'Bearer u' }, body: q.postData() }), { rpc: pgRpc, secret, fetchFn, now: Date.now, deployContext: 'production' });
+      return r.fulfill({ status: res.status, json: await res.json() });
+    });
+    p.on('dialog', (d: any) => void d.accept());
+    await p.setViewportSize({ width: 1280, height: 900 });
     await p.reload();
-    await mine.getByRole('link', { name: '게시물 보기' }).waitFor();
+    await mine.getByRole('button', { name: '선택한 매체에 올리기' }).waitFor();
+    if (process.env.W2_SHOT) await mine.screenshot({ path: `${process.env.W2_SHOT}-s1.png` });
+    await mine.getByRole('button', { name: '선택한 매체에 올리기' }).click();
+    await mine.getByRole('link', { name: '게시물 보기' }).waitFor({ timeout: 15_000 });
+    await mine.getByText(/인스타그램에 올라갔는지 확실하지 않습니다/).waitFor({ timeout: 15_000 });
+    await mine.getByText(/지난번에는 올라가지 않았습니다: 권한이 없어/).waitFor();
+    expect((await Promise.all(running)).sort()).toEqual(['facebook published', 'instagram uncertain NO_ANSWER', 'threads not_sent PERMISSION_DENIED']);
+    expect(publicPosts.sort()).toEqual([`/${IG}/media_publish`, `/${FB}/feed`].sort());
     expect(await mine.getByRole('button', { name: '확정 풀고 고치기' }).count()).toBe(0);
+    if (process.env.W2_SHOT) await mine.screenshot({ path: `${process.env.W2_SHOT}-s2.png` });
+    // 올라간 페이스북과 불확실한 인스타그램은 고를 수 없고, 직접 확인한 뒤에만 다시 고를 수 있다
+    expect(await mine.getByRole('checkbox').count()).toBe(1);
+    await mine.getByRole('button', { name: '올라가지 않음' }).click();
+    await expect.poll(() => mine.getByRole('checkbox').count()).toBe(2);
+    await p.setViewportSize({ width: 390, height: 844 });
+    expect(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   } finally {
     await br.close();
     await vite.close();

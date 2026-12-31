@@ -454,5 +454,5 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
 .post-channels b { min-width: 72px; }
 .post-confirm { align-items: center; }
 label.btn:focus-within { outline: 2px solid var(--info); outline-offset: 2px; }
-.post-confirm label { display: flex; align-items: center; gap: 6px; }
-.post-confirm input { width: auto; margin: 0; }
+.row-gap.post-confirm label { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+.row-gap.post-confirm input { width: auto; margin: 0; }

@@ -95,8 +95,8 @@ it('화면: 섞인 파일·큰 영상은 담지 않고, 매체 상태는 보낸 
   for (const bad of [[], [f('image/png'), f('video/mp4')], [f('video/mp4'), f('video/mp4')], [f('video/quicktime')], [f('video/mp4', 50 * 1024 * 1024 + 1)], Array(11).fill(f('image/png'))]) expect(() => kindOf(bad)).toThrow();
   expect(moveUp(['a', 'b', 'c'], 2)).toEqual(['a', 'c', 'b']);
   expect(moveUp(['a', 'b'], 0)).toEqual(['a', 'b']);
-  const post = (status: string | null, why: string[] = []) => ({ issues: { common: [], channels: { facebook: why } }, deliveries: status ? [{ channel: 'facebook', status, permalink: null, error: null }] : [] }) as unknown as PublishPost;
+  const post = (status: string | null, why: string[] = []) => ({ kind: 'image', status: 'draft', issues: { common: [], channels: { facebook: why } }, deliveries: status ? [{ channel: 'facebook', status, permalink: null, error: null }] : [] }) as unknown as PublishPost;
   const label = (...a: Parameters<typeof post>) => channelState(post(...a), 'facebook').label;
   expect([label(null), label(null, ['x']), label('not_sent'), label('uncertain', ['x']), label('published')])
-    .toEqual(['조건 맞음 · 업로드 미연동', '조건 안 맞음', '조건 맞음 · 업로드 미연동', '결과 확인 필요 · 다시 올리지 마세요', '올라감']);
+    .toEqual(['확정하면 올릴 수 있음', '조건 안 맞음', '확정하면 올릴 수 있음', '결과 확인 필요 · 다시 올리지 마세요', '올라감']);
 });

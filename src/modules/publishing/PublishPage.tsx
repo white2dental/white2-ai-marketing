@@ -6,17 +6,24 @@ import { Panel } from '../../components/ui/Panel';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
-import { addFiles, arrangeMedia, CHANNELS, checkMedia, closePost, confirmPost, createPost, kindOf, listPosts, mediaBlob, savePost, type PostMedia, type PublishPost } from '../../services/publishService';
+import { addFiles, arrangeMedia, CHANNELS, checkMedia, closePost, confirmPost, createPost, kindOf, listPosts, mediaBlob, publishingOn, resolveDelivery, savePost, SENDABLE, sendPost, type PostChannel, type PostMedia, type PublishPost } from '../../services/publishService';
 import { useAsyncData } from '../collaboration/useAsyncData';
-import { CHANNEL_NAME, channelState, fileError, moveUp } from './postView';
+import { canSend, CHANNEL_NAME, channelState, fileError, inProgress, mixedRatio, moveUp, unclear } from './postView';
 
 type Act = (fn: () => Promise<void>) => Promise<boolean>;
 
-/** 완성된 이미지·영상을 담아 매체별로 올릴 준비를 한다. 실제 업로드는 미연동 */
+/** 완성된 이미지·영상을 담아 확정하고, 확정한 이미지를 매체에 올린다. 영상과 유튜브·틱톡 업로드는 미연동 */
 export function PublishPage() {
   const { profile } = useAuth();
   const canEdit = hasMinRole(profile, ROLE_RANK.editor);
   const { data, error, loading, reload } = useAsyncData(useCallback(() => listPosts(), []));
+  const { data: on } = useAsyncData(useCallback(() => publishingOn(), []));
+  const waiting = data?.some((p) => inProgress(p)) ?? false;
+  useEffect(() => {
+    if (!waiting || loading) return;
+    const t = setTimeout(reload, 5000);
+    return () => clearTimeout(t);
+  }, [waiting, loading, reload]);
   const [working, setBusy] = useState(false);
   // 목록이 새로 올 때까지 잠근다. 옛 순서를 보고 누르면 다른 파일이 빠질 수 있다
   const busy = working || loading;
@@ -40,7 +47,7 @@ export function PublishPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">업로드 준비</h1>
-          <p className="muted">완성된 이미지나 영상을 담으면 매체별로 올릴 수 있는지 확인합니다. 실제 업로드: 미연동</p>
+          <p className="muted">완성된 이미지나 영상을 담으면 매체별로 올릴 수 있는지 확인하고, 확정한 이미지는 인스타그램·페이스북·스레드에 올릴 수 있습니다. 영상과 유튜브·틱톡 업로드: 미연동</p>
         </div>
         <Link className="btn" to="/publishing/connections">계정 연결 확인</Link>
       </div>
@@ -48,7 +55,7 @@ export function PublishPage() {
       {failed && <div className="alert alert-error" role="alert">{failed}</div>}
       {data && canEdit && <NewPost busy={busy} act={act} />}
       {data?.length === 0 && <p className="muted">아직 담은 콘텐츠가 없습니다. 단톡방에서 초안을 확정하면 여기에 자동으로 들어옵니다.</p>}
-      {data?.map((p) => <PostPanel key={p.id} post={p} busy={busy} act={act} canEdit={canEdit} canApprove={hasMinRole(profile, ROLE_RANK.admin)} />)}
+      {data?.map((p) => <PostPanel key={p.id} post={p} busy={busy} act={act} on={on} canEdit={canEdit} canApprove={hasMinRole(profile, ROLE_RANK.admin)} />)}
     </div>
   );
 }
@@ -89,7 +96,7 @@ function TextFields({ title, body, busy, setTitle, setBody }: { title: string; b
   );
 }
 
-function PostPanel({ post: p, busy, act, canEdit, canApprove }: { post: PublishPost; busy: boolean; act: Act; canEdit: boolean; canApprove: boolean }) {
+function PostPanel({ post: p, busy, act, on, canEdit, canApprove }: { post: PublishPost; busy: boolean; act: Act; on: boolean | null; canEdit: boolean; canApprove: boolean }) {
   const [edit, setEdit] = useState<{ title: string; body: string } | null>(null);
   const [safe, setSafe] = useState(false);
   const draft = p.status === 'draft' && canEdit;
@@ -158,8 +165,51 @@ function PostPanel({ post: p, busy, act, canEdit, canApprove }: { post: PublishP
           )}
         </>
       )}
+      {p.status === 'confirmed' && canApprove && <SendPanel post={p} busy={busy} act={act} on={on} />}
       {p.status === 'confirmed' && canApprove && !sent && <div className="row-gap"><button className="btn" disabled={busy} onClick={() => void act(() => closePost(p.id, 'draft'))}>확정 풀고 고치기</button></div>}
     </Panel>
+  );
+}
+
+/** 매체를 골라 올린다. 누르면 실제로 공개되므로 한 번 더 묻는다 */
+function SendPanel({ post: p, busy, act, on }: { post: PublishPost; busy: boolean; act: Act; on: boolean | null }) {
+  const [off, setOff] = useState<PostChannel[]>([]);
+  const able = SENDABLE.filter((c) => canSend(p, c));
+  const picked = able.filter((c) => !off.includes(c));
+  const send = () => {
+    if (!window.confirm(`${picked.map((c) => CHANNEL_NAME[c]).join(', ')}에 지금 공개로 올릴까요?\n올린 뒤에는 이 화면에서 지울 수 없습니다.`)) return;
+    void act(async () => {
+      // 한 매체가 안 되어도 나머지는 올린다
+      const r = await Promise.allSettled(picked.map((c) => sendPost(p.id, c)));
+      const bad = r.flatMap((x, i) => (x.status === 'rejected' ? [`${CHANNEL_NAME[picked[i]]}: ${x.reason instanceof Error ? x.reason.message : String(x.reason)}`] : []));
+      if (bad.length) throw new DataError('invalid', bad.join(' / '));
+    });
+  };
+  return (
+    <>
+      {unclear(p).map((d) => (
+        <div key={d.id} className="alert alert-warning">
+          <div>{CHANNEL_NAME[d.channel]}에 올라갔는지 확실하지 않습니다. 매체를 직접 열어 확인한 뒤 눌러 주세요.</div>
+          <div className="row-gap">
+            {d.status === 'uncertain' ? (
+              <>
+                <button className="btn btn-sm" disabled={busy} onClick={() => void act(() => resolveDelivery(d.id, true))}>올라가 있음</button>
+                <button className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm(`${CHANNEL_NAME[d.channel]}에 이 게시물이 없는 것을 직접 확인했나요? 다시 올릴 수 있게 됩니다.`)) void act(() => resolveDelivery(d.id, false)); }}>올라가지 않음</button>
+              </>
+            ) : <button className="btn btn-sm" disabled={busy} onClick={() => void act(() => sendPost(p.id, d.channel))}>멈춘 기록 정리</button>}
+          </div>
+        </div>
+      ))}
+      {able.length > 0 && (on === false ? <p className="small muted">업로드 스위치가 꺼져 있어 아직 올릴 수 없습니다. <Link to="/settings">설정</Link>의 “발행”을 켜면 올리기 버튼이 나옵니다.</p> : on && (
+        <div className="row-gap post-confirm">
+          {able.map((c) => (
+            <label key={c}><input type="checkbox" checked={!off.includes(c)} disabled={busy} onChange={(e) => setOff(e.target.checked ? off.filter((x) => x !== c) : [...off, c])} /> {CHANNEL_NAME[c]}</label>
+          ))}
+          <button className="btn btn-primary" disabled={busy || !picked.length} onClick={send}>선택한 매체에 올리기</button>
+          {picked.includes('instagram') && mixedRatio(p) && <span className="small muted">이미지 비율이 서로 다릅니다. 인스타그램은 첫 장에 맞춰 나머지를 자릅니다.</span>}
+        </div>
+      ))}
+    </>
   );
 }
 

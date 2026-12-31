@@ -20,6 +20,8 @@ const routes: Routes = {
   '/me/assigned_instagram_accounts': () => j(200, { data: [{ id: IG, username: 'white2dental' }] }),
   '/facebook/me': () => j(200, { id: FB, name: 'test page' }),
   '/threads/me': () => j(200, { id: '17', username: 'white2dental' }),
+  [`/${IG}/content_publishing_limit`]: () => j(200, { data: [{ quota_usage: 1, config: { quota_total: 50 } }] }),
+  '/17/threads_publishing_limit': () => j(200, { data: [{ quota_usage: 0, config: { quota_total: 250 } }] }),
   ['/' + FB_POST]: () => j(200, { id: FB_POST }),
   ['/' + TH_POST]: () => j(200, { id: TH_POST, username: 'white2dental' }),
   ['/act_' + AD]: () => j(200, { id: 'act_' + AD, account_id: AD, name: 'test ads', account_status: 1 }),
@@ -66,14 +68,21 @@ it('기존 운영 키에 맞고 미설정이면 호출하지 않음', async () =
     vi.stubEnv(SNS_ENV[c][0], SECRET);
   }
 });
+it('게시 권한이 없거나 한도를 다 쓰면 계정 읽기와 구분해 알린다', async () => {
+  const path = `/${IG}/content_publishing_limit`;
+  expect((await check('instagram', { [path]: () => j(400, { error: { code: 10 } }) })).r).toMatchObject({ status: 'connected', publish_code: 'PERMISSION_DENIED' });
+  expect((await check('instagram', { [path]: () => j(200, { data: [{ quota_usage: 50, config: { quota_total: 50 } }] }) })).r.publish_code).toBe('QUOTA_REACHED');
+  expect((await check('threads', { '/17/threads_publishing_limit': () => j(200, {}) })).r.publish_code).toBe('BAD_RESPONSE');
+});
 it('네 채널 승인 대상 읽기만, 계정과 기존 게시물·광고 상태 구분', async () => {
   for (const c of SNS_CHANNELS) {
     const { r, calls } = await check(c);
     expect(r).toMatchObject({ status: 'connected', code: 'READ_VERIFIED', expires_at: null, missing_permissions: [] });
     if (c === 'facebook' || c === 'threads') {
       expect(r.historical_post_code).toBe('READ_VERIFIED');
-      expect(calls).toHaveLength(2);
-    } else expect(calls).toHaveLength(1);
+      expect(calls).toHaveLength(c === 'threads' ? 3 : 2);
+    } else expect(calls).toHaveLength(c === 'instagram' ? 2 : 1);
+    expect(r.publish_code).toBe(c === 'instagram' || c === 'threads' ? 'PUBLISH_READY' : undefined);
     if (c === 'ads') expect(r.account_status).toBe(1);
   }
   expect((await check('instagram')).calls[0].url.host).toBe('graph.facebook.com');

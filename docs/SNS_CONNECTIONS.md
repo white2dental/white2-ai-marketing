@@ -18,3 +18,7 @@
 - https://docs.netlify.com/build/environment-variables/get-started/
 
 기존 비밀변수 재발급·새 공개 게시 불필요. 운영 배포는 별도 승인.
+
+## 게시 권한 확인(읽기 전용)
+
+Instagram(`content_publishing_limit`)과 Threads(`threads_publishing_limit`)는 하루 게시 한도를 읽는다. 이 조회에는 게시 권한이 필요하므로 성공하면 게시 권한도 확인된다. 게시물은 만들지 않는다. 이미지 올리기는 [PUBLISHING.md](PUBLISHING.md) 참고.
