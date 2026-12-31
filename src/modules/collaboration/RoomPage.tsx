@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { hasMinRole, useAuth } from '../../auth/AuthContext';
 import { AiLogo } from '../../components/ui/AiLogo';
 import { Badge } from '../../components/ui/Badge';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
+import { preparePostFromRoom } from '../../services/publishService';
 import { confirmDraft, isConfirm, isOkay, listRoomMessages, listRoomProductions, listRooms, listRoomWorks, produceFromRoom, reviseDraft, RoomModeChanged, roomErrorText, runRoom, sendToRoom, startRoomWorks, stopRoom, type Room, type RoomMessage, type RoomSpeaker, type RoomWork } from '../../services/roomService';
 import { listCampaigns } from '../../services/studioService';
 import { RoomModeNote } from './RoomModeNote';
@@ -60,6 +61,7 @@ const isStuck = (r: Room, now: number) => {
 
 export function RoomPage() {
   const { profile } = useAuth();
+  const navigate = useNavigate();
   const canTalk = hasMinRole(profile, ROLE_RANK.editor);
   const canApprove = hasMinRole(profile, ROLE_RANK.admin);
   const [params, setParams] = useSearchParams();
@@ -138,6 +140,13 @@ export function RoomPage() {
     }
   }
 
+  /** 확정하면 완성 이미지를 업로드 준비로 바로 옮긴다. 옮기다 실패해도 확정은 남고 카드의 버튼으로 다시 할 수 있다 */
+  const finish = async (roomId: string, p: Production) => {
+    await confirmDraft(roomId, p.round);
+    await preparePostFromRoom({ id: roomId, round: p.round }, p.campaign!)
+      .catch((e: unknown) => { throw new Error(`확정했습니다. 다만 업로드 준비로 옮기지 못했습니다(${e instanceof Error ? e.message : String(e)}). "업로드 준비 열기"를 눌러 주세요.`); });
+  };
+
   const send = () => {
     const body = draft.trim();
     if (!body || busy) return;
@@ -145,7 +154,7 @@ export function RoomPage() {
       void act(async () => {
         if (canConfirm(draftOf) && isConfirm(body)) {
           if (!canApprove) throw new Error('최종 확정은 관리자만 할 수 있습니다. 고칠 점이 있으면 적어 주세요.');
-          await confirmDraft(room.id, room.round);
+          await finish(room.id, draftOf!);
         } else await reviseDraft(room.id, room.round, body);
         setDraft('');
         setTarget(null);
@@ -227,7 +236,8 @@ export function RoomPage() {
                   <div className={m.kind === 'conclusion' ? 'bubble-final' : undefined}><div className="bubble pre-wrap">{m.body}</div></div>
                   {made && room && m.kind === 'conclusion' && !m.is_mock && (
                     <RoomProductionCard made={made.find((p) => p.round === m.round) ?? null} latest={m.round === room.round} canStart={canTalk} canApprove={canApprove} busy={busy}
-                      onShown={toEnd} onConfirm={() => void act(() => confirmDraft(room.id, m.round))}
+                      onShown={toEnd} onConfirm={(p) => void act(() => finish(room.id, p))}
+                      onPrepare={(p) => void act(async () => { await preparePostFromRoom({ id: room.id, round: p.round }, p.campaign!); navigate('/publishing'); })}
                       onStart={() => void act(() => produceFromRoom(room.id, m.round))} />
                   )}
                   {works?.filter((w) => m.kind === 'conclusion' && w.round === m.round).map((w) => <RoomWorkCard key={w.type} work={w} />)}

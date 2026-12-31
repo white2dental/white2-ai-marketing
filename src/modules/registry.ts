@@ -94,9 +94,9 @@ export const MODULES: ModuleDef[] = [
   {
     id: 'publishing', no: 10, path: '/publishing', name: 'Publishing Center', nameKo: 'SNS 발행 관리', group: 'operations',
     status: 'partial', phase: 5,
-    summary: 'Instagram·Facebook·Threads 및 Meta 광고 계정 공식 API 읽기를 확인합니다. 실제 게시와 일정 관리는 미연동입니다.',
-    plannedFeatures: ['실제 게시 — 미연동', '발행 캘린더', '채널별 발행 상태', '발행 전 최종 승인'],
-    tables: [],
+    summary: '완성된 이미지와 영상을 담아 매체별 조건을 확인하고 확정합니다. 확정한 이미지는 인스타그램·페이스북·스레드에 올릴 수 있습니다. 영상, 유튜브·틱톡, 일정 관리는 미연동입니다.',
+    plannedFeatures: ['영상·유튜브·틱톡 게시 — 미연동', '발행 캘린더', '채널별 발행 상태', '발행 전 최종 승인'],
+    tables: ['publish_posts', 'publish_media', 'publish_deliveries'],
   },
   {
     id: 'advertising', no: 11, path: '/advertising', name: 'Advertising Center', nameKo: '광고 소재·성과', group: 'insight',

@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { hasMinRole, useAuth } from '../../auth/AuthContext';
 import { Badge, NotConnectedBadge } from '../../components/ui/Badge';
 import { Panel } from '../../components/ui/Panel';
@@ -20,9 +21,10 @@ export function SnsConnectionsPage() {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1 className="page-title">SNS 발행 관리</h1>
-          <p className="muted">공식 API 계정 연결 확인 (읽기 전용). 이 화면의 실제 게시·광고 집행 기능: 미연동</p>
+          <h1 className="page-title">계정 연결 확인</h1>
+          <p className="muted">공식 API 계정 연결 확인 (읽기 전용). 이 화면에서는 게시·광고 집행을 하지 않습니다</p>
         </div>
+        <Link className="btn" to="/publishing">업로드 준비</Link>
       </div>
       {isAdmin ? <><Connections /><YouTubeStatsPanel /></> : <div className="alert alert-info">연결 확인은 관리자(admin) 이상만 할 수 있습니다.</div>}
     </div>
@@ -74,6 +76,8 @@ function ChannelPanel({ config }: { config: SnsChannelConfig }) {
           {r.missing_permissions.length > 0 && <div>빠진 권한: {r.missing_permissions.join(', ')}</div>}
           {r.account && <div>토큰 만료: {snsExpiryLabel(r.expires_at)}</div>}
           {r.historical_post_code && <div>기존 게시물 재조회: {r.historical_post_code === 'READ_VERIFIED' ? '성공(새 게시 없음)' : snsCodeLabel(r.historical_post_code)}</div>}
+          {r.publish_code && <div>이미지 올리기 권한: {snsCodeLabel(r.publish_code)}</div>}
+          {r.account && r.channel === 'facebook' && <div>이미지 올리기 권한: 미리 확인할 수 없음(올릴 때 확인)</div>}
           {r.account_status !== undefined && <div>광고 계정 상태: {adStatusLabel(r.account_status)} ({r.account_status})</div>}
         </div>
       )}

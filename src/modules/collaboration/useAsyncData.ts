@@ -32,6 +32,10 @@ export function useAsyncData<T>(load: () => Promise<T>) {
     };
   }, [load, tick]);
 
-  const reload = useCallback(() => setTick((t) => t + 1), []);
+  const reload = useCallback(() => {
+    // 다시 읽기 시작하기 전의 틈에도 loading 으로 보이게 한다
+    setLoading(true);
+    setTick((t) => t + 1);
+  }, []);
   return { data, error, loading, reload };
 }
