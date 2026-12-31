@@ -234,6 +234,20 @@ const campaignRpc = async <T>(fn: string, args: Record<string, unknown> = {}): P
   return data as T;
 };
 export const listCampaigns = () => campaignRpc<Campaign[]>('studio_campaign_list');
-export const startCampaign = (p: NewCampaign) => campaignRpc<{ campaign_id: string; content_id: string }>('studio_campaign_start', { p });
-export const retryCampaign = (id: string, note: string) => campaignRpc('studio_campaign_retry', { p_id: id, p_note: note });
+/** 정기 실행을 기다리지 않고 바로 만들게 한다. 실패해도 다음 정기 실행이 이어받으므로 화면에는 알리지 않는다 */
+export async function kickProduction(): Promise<void> {
+  try {
+    const token = (await requireSupabase().auth.getSession()).data.session?.access_token;
+    if (token) await fetch('/api/studio-kick', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+  } catch { /* 다음 정기 실행이 처리한다 */ }
+}
+export async function startCampaign(p: NewCampaign) {
+  const made = await campaignRpc<{ campaign_id: string; content_id: string }>('studio_campaign_start', { p });
+  await kickProduction();
+  return made;
+}
+export async function retryCampaign(id: string, note: string) {
+  await campaignRpc('studio_campaign_retry', { p_id: id, p_note: note });
+  await kickProduction();
+}
 export const cancelCampaign = (id: string) => campaignRpc('studio_campaign_cancel', { p_id: id });

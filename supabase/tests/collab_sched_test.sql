@@ -19,8 +19,8 @@ do $$ begin
     raise exception 'FAIL svc_sched_* must be service_role only';
   end if;
   if (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-       where n.nspname = 'public' and p.proname like 'svc\_sched\_%') <> 5 then
-    raise exception 'FAIL expected 5 svc_sched_* functions';
+       where n.nspname = 'public' and p.proname like 'svc\_sched\_%') <> 6 then
+    raise exception 'FAIL expected 6 svc_sched_* functions';
   end if;
   if exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
              where n.nspname = 'private' and p.proname like 'sched\_%'

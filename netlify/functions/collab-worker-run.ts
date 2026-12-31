@@ -5,12 +5,17 @@
  * 브라우저·외부에서 실행할 수 없다: 예약 함수가 서버 전용 비밀(SCHEDULER_TRIGGER_SECRET)로 서명한 요청만,
  * 발급 5분 이내, DB 의 1회용 nonce 가 남아 있을 때만 실행한다(재전송·플랫폼 재시도 거부).
  * 실행 내용은 관리자 수동 1회 실행과 같은 워커 엔진(runTick, trigger='scheduled')이며 비상 정지·실제 호출 스위치·
- * 예산 예약·작업 유형 제한이 그대로 적용된다. 예외를 밖으로 던지지 않는다(플랫폼 자동 재시도 방지).
+ * 예산 예약·작업 유형 제한이 그대로 적용된다. 자동 제작에 할 일이 남으면 같은 확인을 거쳐 이어서 실행한다(kick.ts). 예외를 밖으로 던지지 않는다(플랫폼 자동 재시도 방지).
  */
-import { runScheduledWorker, SIGNATURE_HEADER, TRIGGER_SECRET_ENV } from '../lib/worker/scheduler.ts';
+import { runWorkerChain } from '../lib/worker/kick.ts';
+import { SIGNATURE_HEADER, TRIGGER_SECRET_ENV } from '../lib/worker/scheduler.ts';
 import { providerFromEnv, serviceRpc, workerAgents } from '../lib/worker/server.ts';
 
-export default async (req: Request): Promise<void> => {
+interface NetlifyContext {
+  deploy?: { id?: string; context?: string; published?: boolean };
+}
+
+export default async (req: Request, context: NetlifyContext): Promise<void> => {
   try {
     if (req.method !== 'POST') return;
     const rpc = serviceRpc();
@@ -19,11 +24,12 @@ export default async (req: Request): Promise<void> => {
       return;
     }
     const body = await req.text();
-    const r = await runScheduledWorker(
+    const runs = await runWorkerChain(
       { body: body.slice(0, 4096), signature: req.headers.get(SIGNATURE_HEADER) },
       { rpc, secret: process.env[TRIGGER_SECRET_ENV] ?? null, agents: workerAgents(), providerFor: (p) => providerFromEnv(p) },
+      { id: context?.deploy?.id ?? null, context: context?.deploy?.context ?? null, published: context?.deploy?.published ?? null },
     );
-    console.warn(`[collab-worker-run] accepted=${r.accepted} status=${r.status ?? '-'} reason=${r.reason ?? '-'} run=${r.run_id ?? '-'}`);
+    for (const r of runs) console.warn(`[collab-worker-run] accepted=${r.accepted} status=${r.status ?? '-'} reason=${r.reason ?? '-'} run=${r.run_id ?? '-'}`);
   } catch (e) {
     console.error(`[collab-worker-run] 처리 실패: ${e instanceof Error ? e.message.slice(0, 200) : 'unknown'}`);
   }

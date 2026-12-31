@@ -30,8 +30,8 @@ export function RoomProductionCard({ made, latest, canStart, busy, onStart }: { 
     <div className="room-made" data-testid="room-production">
       {made?.status === 'failed' && <p className="small error-cell">제작을 시작하지 못했습니다. {made.error}</p>}
       <div className="row-gap">
-        <button className="btn" disabled={busy} onClick={onStart}>이 결론으로 제작</button>
-        <span className="muted small">카드뉴스와 게시글을 만들고 AI끼리 검수합니다. 비용이 발생하며, 실제 업로드는 하지 않습니다.</span>
+        <button className="btn btn-primary" disabled={busy} onClick={onStart}>OK, 바로 제작</button>
+        <span className="muted small">누르거나 "오케이"라고 답하면 카드뉴스와 게시글을 만들고 AI끼리 검수합니다. 비용이 발생하며, 실제 업로드는 하지 않습니다.</span>
       </div>
     </div>
   );

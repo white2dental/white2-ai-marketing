@@ -1,5 +1,6 @@
 import { requireSupabase } from '../lib/supabase';
 import { DataError, toDataError } from './errors';
+import { kickProduction } from './studioService';
 
 export type RoomSpeaker = 'owner' | 'gpt' | 'claude' | 'gemini';
 export interface Room {
@@ -59,7 +60,11 @@ export async function produceFromRoom(roomId: string, round: number): Promise<vo
   const { error } = await requireSupabase().rpc('room_produce', { p_room_id: roomId, p_round: round });
   if (error?.message.includes('already started')) throw new DataError('invalid', '이미 제작을 시작했습니다.');
   if (error) throw toDataError(error);
+  await kickProduction();
 }
+
+/** 결론에 대한 짧은 승낙만. 다른 말이 섞이면 의견으로 보고 다시 회의한다 */
+export const isOkay = (s: string) => /^(오케이|오케|오키|ㅇㅋ|ok|okay|승인|(바로\s*)?(제작|진행)\s*(해|해줘|해주세요|하자)|만들어\s*(줘|주세요)?)[\s.!~]*$/i.test(s.trim());
 
 /** 화면에 보여줄 오류 문장 */
 export const roomErrorText = (e: unknown) => (e instanceof DataError && e.kind === 'schema_missing'

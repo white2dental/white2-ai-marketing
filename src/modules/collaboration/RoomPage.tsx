@@ -6,7 +6,7 @@ import { Badge } from '../../components/ui/Badge';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
-import { listRoomMessages, listRoomProductions, listRooms, produceFromRoom, RoomModeChanged, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
+import { isOkay, listRoomMessages, listRoomProductions, listRooms, produceFromRoom, RoomModeChanged, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
 import { listCampaigns } from '../../services/studioService';
 import { RoomModeNote } from './RoomModeNote';
 import { RoomProductionCard, type Production } from './RoomProductionCard';
@@ -36,8 +36,8 @@ const STOPPED: Record<string, string> = {
 };
 const STATUS: Record<Room['status'], string> = { queued: '회의 여는 중', running: '회의 중', idle: '회의 끝', stopped: '중지됨', failed: '중단됨' };
 const POLL_MS = 1500;
-/** 제작은 15분 간격으로 진행되므로 천천히 확인한다 */
-const PRODUCING_POLL_MS = 20_000;
+/** 제작은 몇 분 걸리므로 조금 천천히 확인한다 */
+const PRODUCING_POLL_MS = 5_000;
 /** 제작 상태. 이 조회가 실패해도 대화는 보여준다 */
 async function loadProductions(roomId: string): Promise<Production[] | null> {
   try {
@@ -126,6 +126,16 @@ export function RoomPage() {
   const send = () => {
     const body = draft.trim();
     if (!body || busy || !modeKnown) return;
+    // 결론에 "오케이"라고 답하면 다시 회의하지 않고 그 결론으로 제작한다
+    const waiting = room?.status === 'idle' && made && !made.some((p) => p.round === room.round && p.status === 'started')
+      && messages.some((m) => m.round === room.round && m.kind === 'conclusion' && !m.is_mock);
+    if (room && waiting && isOkay(body)) {
+      void act(async () => {
+        await produceFromRoom(room.id, room.round);
+        setDraft('');
+      });
+      return;
+    }
     void act(async () => {
       const id = await sendToRoom(body, mode === 'live', roomId);
       setDraft('');

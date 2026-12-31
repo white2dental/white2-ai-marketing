@@ -35,7 +35,7 @@ export function CampaignPanel({ onLeave }: { onLeave: (e: MouseEvent) => void })
 
   useEffect(() => {
     if (!active) return;
-    const t = setInterval(reload, 30_000);
+    const t = setInterval(reload, 5_000);
     return () => clearInterval(t);
   }, [active, reload]);
 
