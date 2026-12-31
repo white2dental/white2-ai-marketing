@@ -51,6 +51,10 @@ it('주소의 성공 값·등록되지 않은 값은 무시하고, 실패 값은
 });
 
 it.each<[string, () => Response, string]>([
+  ['채널 없음', () => Response.json({ ok: false, result: 'CHANNEL_EMPTY' }, { status: 409 }), '소유한 YouTube 채널이 조회되지 않았습니다'],
+  ['복수 채널', () => Response.json({ ok: false, result: 'CHANNEL_MULTIPLE' }, { status: 409 }), '여러 채널을 반환'],
+  ['추가 페이지', () => Response.json({ ok: false, result: 'CHANNEL_PAGINATED' }, { status: 409 }), '추가 채널 페이지'],
+  ['형식 오류', () => Response.json({ ok: false, result: 'CHANNEL_RESPONSE_INVALID' }, { status: 409 }), '응답 형식이 올바르지 않아'],
   ['다른 채널', () => Response.json({ ok: false, result: 'CHANNEL_NOT_APPROVED' }, { status: 409 }), '공식 채널(@white_e)이 아닙니다'],
   ['모르는 코드', () => Response.json({ ok: false, result: 'NEW' }, { status: 409 }), '확인에 실패했습니다'],
   ['깨진 응답', () => new Response('<html>', { status: 502 }), 'HTTP 502'],

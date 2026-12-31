@@ -18,6 +18,10 @@ const RESULTS: Record<string, string> = {
   TOKEN_EXCHANGE_FAILED: 'Google 인증을 마치지 못했습니다. 다시 시작하십시오.',
   SCOPE_MISMATCH: '요청한 읽기 권한과 다른 권한이 허용되어 중단했습니다.',
   CHANNEL_LOOKUP_FAILED: '채널 정보를 읽지 못했습니다. 다시 시작하십시오.',
+  CHANNEL_EMPTY: '인증된 Google 계정에서 소유한 YouTube 채널이 조회되지 않았습니다. YouTube Studio에 초대된 관리자 권한만으로는 API를 사용할 수 없을 수 있습니다. 공식 채널 소유 계정으로 확인하십시오.',
+  CHANNEL_MULTIPLE: 'Google이 여러 채널을 반환해 공식 채널을 하나로 확정하지 못했습니다. 공식 채널의 브랜드 계정을 선택하십시오.',
+  CHANNEL_PAGINATED: 'Google 응답에 추가 채널 페이지가 있어 공식 채널을 하나로 확정하지 못했습니다. 공식 채널의 브랜드 계정을 선택하십시오.',
+  CHANNEL_RESPONSE_INVALID: 'Google 채널 응답 형식이 올바르지 않아 확인을 중단했습니다. 관리자에게 확인을 요청하십시오.',
   CHANNEL_NOT_APPROVED: '공식 채널(@white_e)이 아닙니다. 공식 채널의 계정을 선택해 다시 시작하십시오.',
 };
 
