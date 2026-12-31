@@ -4,10 +4,10 @@ import { campaignSteps, campaignView } from '../studio/campaignLogic';
 import { canConfirm, type Production } from './roomDraftState';
 import { RoomDraft } from './RoomDraft';
 
-interface Props { made: Production | null; latest: boolean; canStart: boolean; canApprove: boolean; busy: boolean; onStart: () => void; onConfirm: () => void; onShown?: () => void }
+interface Props { made: Production | null; latest: boolean; canStart: boolean; canApprove: boolean; busy: boolean; onStart: () => void; onConfirm: (p: Production) => void; onPrepare: (p: Production) => void; onShown?: () => void }
 
 /** 회의 결론 아래: 이어진 제작의 진행 상황과 초안, 또는 제작 시작 버튼 */
-export function RoomProductionCard({ made, latest, canStart, canApprove, busy, onStart, onConfirm, onShown }: Props) {
+export function RoomProductionCard({ made, latest, canStart, canApprove, busy, onStart, onConfirm, onPrepare, onShown }: Props) {
   if (made?.status === 'started') {
     const c = made.campaign;
     const v = c && campaignView(c);
@@ -26,9 +26,10 @@ export function RoomProductionCard({ made, latest, canStart, canApprove, busy, o
         {c && v?.open && !v.needsAnswer && <div className="muted small">{campaignSteps(c).join(' · ')}</div>}
         {c && v?.needsAnswer && <p className="small error-cell pre-wrap">{c.status === 'blocked' ? c.blocked_reason : 'AI 제작과 검수가 끝나 관리자 승인을 기다립니다.'} {latest && canStart ? '아래 입력칸에 답하거나 고칠 점을 적으면 다시 만듭니다.' : <Link to="/content-studio">답변하기</Link>}</p>}
         {c && (c.status === 'ready' || v?.needsAnswer) && <RoomDraft campaign={c} label={label} onShown={latest ? onShown : undefined} />}
+        {c && made.confirmed_at && canApprove && <div className="row-gap"><button className="btn" disabled={busy} onClick={() => onPrepare(made)}>업로드 준비 열기</button></div>}
         {canConfirm(made) && (
           <div className="row-gap">
-            {canApprove && <button className="btn btn-primary" disabled={busy} onClick={onConfirm}>이대로 확정</button>}
+            {canApprove && <button className="btn btn-primary" disabled={busy} onClick={() => onConfirm(made)}>이대로 확정</button>}
             {latest && canStart && <span className="muted small">고칠 점이 있으면 아래 입력칸에 적어 주세요. 다시 만들 때마다 비용이 발생하며, 실제 업로드는 하지 않습니다.</span>}
           </div>
         )}

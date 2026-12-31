@@ -13,7 +13,7 @@ import { MODULES } from './modules/registry';
 const HomePage = lazy(() => import('./modules/home/HomePage').then((m) => ({ default: m.HomePage })));
 const TaskDetailPage = lazy(() => import('./modules/collaboration/TaskDetailPage').then((m) => ({ default: m.TaskDetailPage })));
 const StudioDetailPage = lazy(() => import('./modules/studio/StudioDetailPage').then((m) => ({ default: m.StudioDetailPage })));
-// /publishing 화면이 발행 준비 목록(#13)으로 바뀌어도 연결 확인은 /publishing/connections 에서 유지된다
+// 업로드 준비는 /publishing, 계정 연결 확인은 /publishing/connections
 const SnsConnectionsPage = lazy(() => import('./modules/publishing/SnsConnectionsPage').then((m) => ({ default: m.SnsConnectionsPage })));
 const RoomPage = lazy(() => import('./modules/collaboration/RoomPage').then((m) => ({ default: m.RoomPage })));
 const AutomationPage = lazy(() => import('./modules/collaboration/AutomationPage').then((m) => ({ default: m.AutomationPage })));
@@ -24,7 +24,7 @@ const IMPLEMENTED: Record<string, ComponentType> = {
     import('./modules/collaboration/CollaborationPage').then((m) => ({ default: m.CollaborationPage })),
   ),
   'content-studio': lazy(() => import('./modules/studio/StudioListPage').then((m) => ({ default: m.StudioListPage }))),
-  publishing: SnsConnectionsPage,
+  publishing: lazy(() => import('./modules/publishing/PublishPage').then((m) => ({ default: m.PublishPage }))),
   settings: lazy(() => import('./modules/settings/SettingsPage').then((m) => ({ default: m.SettingsPage }))),
 };
 

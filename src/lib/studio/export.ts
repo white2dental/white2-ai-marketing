@@ -85,6 +85,26 @@ export async function rasterize(svg: string, width: number, height: number, type
   }
 }
 
+/** 사진 파일을 게시용 JPG 로 바꾼다. 다시 그리므로 촬영 위치 같은 숨은 정보가 지워지고, 너비는 1440px 이하가 된다 */
+export async function toPostJpeg(file: Blob): Promise<Blob> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(url, '열 수 없는 이미지입니다');
+    const k = Math.min(1, 1440 / img.naturalWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.naturalWidth * k);
+    canvas.height = Math.round(img.naturalHeight * k);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('캔버스를 사용할 수 없습니다');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('이미지 변환 실패'))), 'image/jpeg', 0.92));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   const d = await crypto.subtle.digest('SHA-256', buf);
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
