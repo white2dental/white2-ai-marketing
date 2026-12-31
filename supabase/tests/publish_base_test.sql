@@ -129,7 +129,7 @@ begin
   perform pg_temp.fails(format('select pg_temp.file(%L, %L)', p, 'video/mp4'), 'too many files');
   perform pg_temp.checked(a, '{"duration_ms":2000,"codec":"avc1"}');
   i := private.publish_issues(p) -> 'channels';
-  if jsonb_array_length(i -> 'instagram') <> 1 or jsonb_array_length(i -> 'facebook') <> 0 or jsonb_array_length(i -> 'threads') <> 1 or jsonb_array_length(i -> 'youtube') <> 1 or jsonb_array_length(i -> 'tiktok') <> 1 then raise exception 'FAIL video %', i; end if;
+  if jsonb_array_length(i -> 'instagram') <> 1 or jsonb_array_length(i -> 'facebook') <> 2 or jsonb_array_length(i -> 'threads') <> 1 or jsonb_array_length(i -> 'youtube') <> 1 or jsonb_array_length(i -> 'tiktok') <> 1 then raise exception 'FAIL video %', i; end if;
   perform pg_temp.checked(a, '{"duration_ms":2000,"codec":"av01"}');
   if private.publish_issues(p) -> 'common' ->> 0 not like '지원하지 않는 영상%' then raise exception 'FAIL codec'; end if;
   p := public.publish_save(null, 'image', '긴 그림', ''); a := pg_temp.file(p, 'image/jpeg', 9000000); perform pg_temp.checked(a, '{"height":1920}');

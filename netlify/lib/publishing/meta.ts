@@ -1,14 +1,16 @@
 /**
- * 이미지 게시: Instagram·Threads(컨테이너 방식)와 Facebook 페이지.
+ * 이미지 게시: Instagram·Threads(컨테이너 방식)와 Facebook 페이지. 릴스: Instagram(REELS 컨테이너)과 Facebook(video_reels).
  *   prepare: 계정·게시 권한·남은 한도 확인 → 매체가 이미지를 가져가게 함(아직 공개되지 않음)
  *   publish: 공개 요청 1회. 자동으로 다시 보내지 않는다
+ *   check: 공식 계정에서 다시 읽기만 한다
  * 토큰은 Authorization 헤더로만 보내고, 응답 원문·임시 주소는 어디에도 남기지 않는다. 대상은 snsConnections.ts 의 국내 계정뿐이다.
  */
-import { Rejected, type Adapter, type Channel, type Post } from './deliver.ts';
+import { Rejected, Unsure, type Adapter, type Channel, type Checked, type CheckTarget, type Post } from './deliver.ts';
 import { ApiFailure, checkSnsConnection, failureCode, FB, get, snsToken, TARGET, TH, type Json } from './snsConnections.ts';
 
 export type MetaChannel = Extract<Channel, 'instagram' | 'facebook' | 'threads'>;
 export const META_CHANNELS: readonly MetaChannel[] = ['instagram', 'facebook', 'threads'];
+const RUPLOAD = `https://rupload.facebook.com/video-upload/${FB.split('/').pop()}`;
 export type MetaDeps = { fetchFn: typeof fetch; pause: (ms: number) => Promise<void> };
 
 /** refused: 매체가 분명히 거부해 게시물이 만들어지지 않았다고 볼 수 있음 */
@@ -19,10 +21,10 @@ const KNOWN: Record<number, string> = { 9: 'QUOTA_REACHED', 9004: 'MEDIA_FETCH_F
 const REFUSED = (c: number) => c in KNOWN || [4, 10, 17, 32, 100, 190, 613].includes(c) || (c >= 200 && c <= 299);
 const int = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) ? v : null);
 
-async function send(d: MetaDeps, token: string, url: string, params: Record<string, string>, id: RegExp): Promise<string> {
+async function call(d: MetaDeps, url: string, headers: Record<string, string>, params?: Record<string, string>): Promise<Json> {
   let status: number, body: Json | null;
   try {
-    const r = await d.fetchFn(url, { method: 'POST', redirect: 'error', headers: { authorization: `Bearer ${token}` }, body: new URLSearchParams(params), signal: AbortSignal.timeout(60_000) });
+    const r = await d.fetchFn(url, { method: 'POST', redirect: 'error', headers, ...(params ? { body: new URLSearchParams(params) } : {}), signal: AbortSignal.timeout(60_000) });
     status = r.status;
     body = (await r.json()) as Json | null;
   } catch {
@@ -34,7 +36,12 @@ async function send(d: MetaDeps, token: string, url: string, params: Record<stri
     const refused = status >= 400 && status < 500 && code !== null && REFUSED(code) && Object.keys(body ?? {}).length === 1;
     throw new PostFailure(KNOWN[code ?? 0] ?? failureCode(status, code, int(e?.error_subcode)), refused);
   }
-  if (typeof body?.id !== 'string' || !id.test(body.id)) throw new PostFailure('BAD_RESPONSE', false);
+  if (!body) throw new PostFailure('BAD_RESPONSE', false);
+  return body;
+}
+async function send(d: MetaDeps, token: string, url: string, params: Record<string, string>, id: RegExp): Promise<string> {
+  const body = await call(d, url, { authorization: `Bearer ${token}` }, params);
+  if (typeof body.id !== 'string' || !id.test(body.id)) throw new PostFailure('BAD_RESPONSE', false);
   return body.id;
 }
 
@@ -47,7 +54,7 @@ const prepared = async <T>(fn: () => Promise<T>): Promise<T> => {
   }
 };
 async function ready(d: MetaDeps, channel: MetaChannel, post: Post): Promise<{ id: string; token: string }> {
-  if (post.kind !== 'image' || !post.media.length) throw new Rejected('UNSUPPORTED');
+  if (!post.media.length || (post.kind === 'video' && (post.media.length > 1 || channel === 'threads'))) throw new Rejected('UNSUPPORTED');
   const c = await checkSnsConnection(channel, d.fetchFn);
   if (c.status !== 'connected' || !c.account) throw new Rejected(c.code);
   if (channel !== 'facebook' && c.publish_code !== 'PUBLISH_READY') throw new Rejected(c.publish_code ?? 'CHECK_FAILED');
@@ -59,6 +66,8 @@ const link = (d: MetaDeps, token: string, url: string, field: string) =>
 
 /** 처리 상태를 다시 읽는 간격. 모두 합쳐 5분 */
 const WAITS = [2, 3, 5, 10, 20, 20, 60, 60, 60, 60].map((s) => s * 1000);
+const missing = (e: unknown) => e instanceof ApiFailure && e.apiCode === 100;
+const UNKNOWN: Checked = { published: false, state: 'unknown' };
 type Container = { user: string; token: string; container: string };
 
 function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapter<Container> {
@@ -83,7 +92,9 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
       const type: Record<string, string> = ig ? {} : { media_type: 'IMAGE' };
       const words: Record<string, string> = post.body ? { [text]: post.body } : {};
       let container: string;
-      if (post.media.length === 1) {
+      if (post.kind === 'video') {
+        container = await make({ media_type: 'REELS', video_url: await url(post.media[0].path), share_to_feed: 'true', ...words });
+      } else if (post.media.length === 1) {
         container = await make({ ...type, image_url: await url(post.media[0].path), ...words });
       } else {
         const children: string[] = [];
@@ -94,6 +105,32 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
       await finished(container);
       return { user, token, container };
     }),
+    ref: (p) => p.container,
+    check: async (t) => {
+      const token = snsToken(channel);
+      const read = (path: string, fields: string, limit?: string) => get(d.fetchFn, `${base}/${path}`, fields, token, AbortSignal.timeout(8000), limit);
+      let id = t.external_id && NUM.test(t.external_id) ? t.external_id : null;
+      const known = id !== null || !!t.external_id;
+      if (!id) {
+        if (!t.ref || !NUM.test(t.ref)) return UNKNOWN;
+        if (!known) {
+          const s = await status(token, t.ref);
+          if (s !== 'PUBLISHED') return UNKNOWN; // 계정을 읽은 것이 아니므로 '안 보임'이라고 하지 않는다
+        }
+        // 컨테이너는 게시물 번호를 알려주지 않는다. 최근 게시물에서 같은 글·이후 시각인 것이 하나뿐일 때만 그 게시물로 본다
+        const r = await read(ig ? `${TARGET.instagram}/media` : 'me/threads', `id,${text},permalink,timestamp`, '10').catch(() => null);
+        const same = (Array.isArray(r?.data) ? (r.data as Json[]) : []).filter((x) => typeof x?.id === 'string' && NUM.test(x.id) && (x[text] ?? '') === t.body && Date.parse(String(x.timestamp)) >= Date.parse(t.started_at) - 60_000);
+        if (same.length !== 1) return { published: true, state: 'unknown', external_id: `container:${t.ref}` };
+        id = same[0].id as string;
+      }
+      try {
+        const r = await read(id, 'id,username,permalink');
+        if (r.id !== id || r.username !== 'white2dental') return { published: true, state: 'unknown' };
+        return { published: true, state: 'public', external_id: id, permalink: typeof r.permalink === 'string' ? r.permalink : null };
+      } catch (e) {
+        return { published: true, state: missing(e) ? 'not_public' : 'unknown', external_id: id };
+      }
+    },
     publish: async (_post, { user, token, container }) => {
       try {
         const id = await send(d, token, `${base}/${user}/${ig ? 'media_publish' : 'threads_publish'}`, { creation_id: container }, NUM);
@@ -113,17 +150,84 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
   };
 }
 
-function facebookAdapter(d: MetaDeps): Adapter<{ token: string; photos: string[] }> {
+/** 릴스 처리 상태. 공개 여부는 publishing_phase.publish_status 로만 판단한다 */
+async function reel(d: MetaDeps, token: string, id: string): Promise<{ uploaded: boolean; published: boolean; failed: boolean; permalink: string | null; owned: boolean }> {
+  const r = await get(d.fetchFn, `${FB}/${id}`, 'id,status,permalink_url,from', token, AbortSignal.timeout(8000));
+  const s = r.status as Record<string, Json> | undefined, phase = (k: string) => s?.[`${k}_phase`];
+  const all = String(s?.video_status ?? ''), path = r.permalink_url;
+  if (!all) throw new ApiFailure('BAD_RESPONSE');
+  return {
+    uploaded: phase('uploading')?.status === 'complete' || ['upload_complete', 'processing', 'ready'].includes(all),
+    published: phase('publishing')?.publish_status === 'published',
+    failed: ['error', 'upload_failed', 'expired'].includes(all) || ['uploading', 'processing', 'publishing'].some((k) => phase(k)?.status === 'error') || phase('publishing')?.publish_status === 'error',
+    permalink: typeof path !== 'string' ? null : path.startsWith('/') ? `https://www.facebook.com${path}` : path,
+    owned: r.id === id && (r.from as Json | undefined)?.id === TARGET.facebook,
+  };
+}
+
+type Page = { token: string; photos: string[]; video: string | null };
+function facebookAdapter(d: MetaDeps): Adapter<Page> {
   const page = `${FB}/${TARGET.facebook}`;
+  const auth = (token: string) => ({ authorization: `Bearer ${token}` });
   return {
     channel: 'facebook',
     prepare: (post, url) => prepared(async () => {
       const { token } = await ready(d, 'facebook', post);
+      if (post.kind === 'video') {
+        const s = await call(d, `${page}/video_reels`, auth(token), { upload_phase: 'start' });
+        const video = typeof s.video_id === 'string' && NUM.test(s.video_id) ? s.video_id : null;
+        if (!video) throw new Rejected('BAD_RESPONSE');
+        // 응답의 upload_url 을 따라가지 않고 공식 주소를 직접 만든다. 이 주소만 OAuth 표기를 쓴다
+        const up = await call(d, `${RUPLOAD}/${video}`, { authorization: `OAuth ${token}`, file_url: await url(post.media[0].path) });
+        if (up.success !== true) throw new Rejected('MEDIA_FETCH_FAILED');
+        for (const ms of [...WAITS, null]) {
+          const v = await reel(d, token, video).catch(() => null);
+          if (v?.failed) throw new Rejected('MEDIA_REJECTED');
+          if (v?.uploaded) return { token, photos: [], video };
+          if (ms !== null) await d.pause(ms);
+        }
+        throw new Rejected('PROCESSING_TIMEOUT');
+      }
       const photos: string[] = [];
       for (const m of post.media) photos.push(await send(d, token, `${page}/photos`, { url: await url(m.path), published: 'false' }, NUM));
-      return { token, photos };
+      return { token, photos, video: null };
     }),
-    publish: async (post, { token, photos }) => {
+    ref: (p) => p.video,
+    check: async (t: CheckTarget): Promise<Checked> => {
+      const token = snsToken('facebook'), id = t.external_id ?? t.ref;
+      if (!id) return UNKNOWN;
+      const known = !!t.external_id;
+      try {
+        if (t.kind === 'video') {
+          const v = await reel(d, token, id);
+          if (!v.owned) return { published: known, state: 'unknown' };
+          return v.published ? { published: true, state: 'public', external_id: id, permalink: v.permalink } : { published: known, state: v.failed ? 'not_public' : 'processing' };
+        }
+        const r = await get(d.fetchFn, `${FB}/${id}`, 'id,is_published,permalink_url', token, AbortSignal.timeout(8000));
+        if (r.id !== id || typeof r.is_published !== 'boolean') return { published: known, state: 'unknown' };
+        return { published: known, state: r.is_published ? 'public' : 'not_public', permalink: typeof r.permalink_url === 'string' ? r.permalink_url : null };
+      } catch (e) {
+        return { published: known, state: known && missing(e) ? 'not_public' : 'unknown' };
+      }
+    },
+    publish: async (post, { token, photos, video }) => {
+      if (video) {
+        let refused: string | null = null, answered = false;
+        try {
+          answered = (await call(d, `${page}/video_reels`, auth(token), { video_id: video, upload_phase: 'finish', video_state: 'PUBLISHED', ...(post.body ? { description: post.body } : {}) })).success === true;
+        } catch (e) {
+          if (e instanceof PostFailure && e.refused) refused = e.code;
+        }
+        // 공개는 처리가 끝난 뒤 이뤄지고, 답이 없어도 올라갔을 수 있다. 다시 요청하지 않고 같은 영상의 상태만 읽는다
+        for (const ms of answered ? [...WAITS.slice(0, -1), null] : [5000, 5000, 5000, null]) {
+          const v = await reel(d, token, video).catch(() => null);
+          if (v?.published) return { external_id: video, permalink: v.permalink };
+          if (v?.failed) throw new Rejected('MEDIA_REJECTED');
+          if (ms !== null) await d.pause(ms);
+          else if (v && refused) throw new Rejected(refused);
+        }
+        throw new Unsure(answered ? 'STILL_PROCESSING' : 'NO_ANSWER');
+      }
       const media = Object.fromEntries(photos.map((id, i) => [`attached_media[${i}]`, JSON.stringify({ media_fbid: id })]));
       try {
         const id = await send(d, token, `${page}/feed`, { ...(post.body ? { message: post.body } : {}), ...media }, new RegExp(`^${TARGET.facebook}_\\d{1,32}$`));

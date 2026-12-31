@@ -6,7 +6,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { Rpc } from '../worker/engine.ts';
 import { signTrigger, TRIGGER_MAX_AGE_MS, TRIGGER_SEND_TIMEOUT_MS, validSecret } from '../worker/scheduler.ts';
 import { bearer, json, verifyAdmin } from '../worker/server.ts';
-import { claimPost, sendClaimed, type Post, type SendDeps } from './deliver.ts';
+import { claimPost, recheck, sendClaimed, type CheckTarget, type Post, type SendDeps } from './deliver.ts';
 import { META_CHANNELS, metaAdapter, type MetaChannel, type MetaDeps } from './meta.ts';
 import { snsConfigured } from './snsConnections.ts';
 
@@ -54,6 +54,28 @@ export async function startSend(req: Request, d: StartDeps): Promise<Response> {
   // 응답만 늦고 실제로는 시작했을 수 있다. "안 보냄"은 공개 요청 전일 때만 DB 가 받아 주고, 받으면 뒤늦은 실행도 멈춘다
   const stopped = await d.rpc.call('svc_publish_finish', { p_delivery_id: post.delivery_id, p_status: 'not_sent', p_external_id: null, p_permalink: null, p_error: 'START_FAILED' }, { timeoutMs: 8000 }).then(() => true, () => false);
   return stopped ? json(502, { error: 'START_FAILED' }) : json(202, { ok: true });
+}
+
+/** 올린 뒤 공식 계정에서 다시 읽는다(읽기 전용). 결과를 모르던 전송은 올라간 것이 확인될 때만 정리된다 */
+export async function checkSent(req: Request, d: { rpc: Rpc | null } & MetaDeps): Promise<Response> {
+  const token = bearer(req);
+  if (!token) return json(401, { error: 'unauthorized' });
+  const b = (await req.json().catch(() => null)) as { delivery_id?: unknown } | null;
+  if (typeof b?.delivery_id !== 'string' || !UUID.test(b.delivery_id)) return json(400, { error: 'INVALID_INPUT' });
+  const user = await verifyAdmin(token, d.fetchFn);
+  if (user === 'unreachable') return json(502, { error: 'AUTH_UNREACHABLE' });
+  if (!user) return json(401, { error: 'unauthorized' });
+  if (user.role !== 'admin' && user.role !== 'owner') return json(403, { error: 'forbidden' });
+  if (!d.rpc) return json(503, { error: 'NOT_CONFIGURED' });
+  try {
+    const t = await d.rpc.call<CheckTarget & { channel: string }>('svc_publish_check_target', { p_delivery_id: b.delivery_id, p_user: user.userId }, { timeoutMs: 8000 });
+    const channel = META_CHANNELS.find((c) => c === t.channel);
+    if (!channel) return json(409, { error: 'UNSUPPORTED' });
+    if (!snsConfigured(channel)) return json(503, { error: 'NOT_CONFIGURED' });
+    return json(200, await recheck(d.rpc, metaAdapter(channel, d), b.delivery_id, t));
+  } catch (e) {
+    return e instanceof Error && e.message === 'nothing to check' ? json(409, { error: 'NOTHING_TO_CHECK' }) : json(502, { error: 'CHECK_FAILED' });
+  }
 }
 
 export async function runSend(req: Request, d: { send: SendDeps | null; secret: string | null; now: number } & MetaDeps): Promise<string> {

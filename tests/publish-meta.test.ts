@@ -85,7 +85,8 @@ it('권한·한도·계정이 맞지 않거나 준비에 실패하면 공개 요
   await no('facebook', { [`POST /${FB}/photos`]: () => err(200, 403) }, 'PERMISSION_DENIED');
   await no('instagram', { [`POST /${IG}/media`]: () => err(9004) }, 'MEDIA_FETCH_FAILED');
   await no('instagram', { 'GET /100': () => Response.json({ status_code: 'ERROR' }) }, 'MEDIA_REJECTED');
-  await no('instagram', {}, 'UNSUPPORTED', post(1, { kind: 'video' }));
+  await no('threads', {}, 'UNSUPPORTED', post(1, { kind: 'video' }));
+  await no('facebook', {}, 'UNSUPPORTED', post(2, { kind: 'video' }));
   const slow = await no('threads', { 'GET /100': () => Response.json({ status: 'IN_PROGRESS' }) }, 'PROCESSING_TIMEOUT');
   expect(slow.waited.reduce((a, b) => a + b, 0)).toBe(300_000);
 });
@@ -164,7 +165,7 @@ it('화면: 올릴 수 있는 매체와 사람이 확인할 기록을 가린다'
   const p = (status: string | null, at = '00:59', over = {}) => ({ kind: 'image', status: 'confirmed', issues: { common: [], channels: { facebook: [], youtube: [] } }, deliveries: status ? [{ id: 'D', channel: 'facebook', status, started_at: `2027-01-01T${at}:00Z` }] : [], ...over }) as unknown as PublishPost;
   expect([null, 'not_sent', 'rejected', 'preparing', 'sending', 'published', 'uncertain'].map((s) => canSend(p(s), 'facebook', now))).toEqual([true, true, true, false, false, false, false]);
   expect([canSend(p('preparing', '00:30'), 'facebook', now), canSend(p('sending', '00:30'), 'facebook', now)]).toEqual([true, false]);
-  expect([canSend(p(null), 'youtube', now), canSend(p(null, '', { kind: 'video' }), 'facebook', now), canSend(p(null, '', { status: 'draft' }), 'facebook', now)]).toEqual([false, false, false]);
+  expect([canSend(p(null), 'youtube', now), canSend(p(null, '', { kind: 'video', issues: { common: [], channels: { threads: [] } } }), 'threads', now), canSend(p(null, '', { status: 'draft' }), 'facebook', now)]).toEqual([false, false, false]);
   expect([unclear(p('uncertain'), now).length, unclear(p('sending', '00:30'), now).length, unclear(p('sending'), now).length]).toEqual([1, 1, 0]);
   expect([inProgress(p('sending'), now), inProgress(p('sending', '00:30'), now)]).toEqual([true, false]);
 });

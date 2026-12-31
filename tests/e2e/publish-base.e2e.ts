@@ -1,14 +1,16 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** 업로드 준비: 실제 브라우저 화면 + 실제 DB 함수 + 실제 서버 확인 코드. 저장소와 매체만 흉내 낸다. 실제 매체 호출 없음 */
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'vite';
 import { expect, it } from 'vitest';
 import { deliver } from '../../netlify/lib/publishing/deliver';
 import { readMedia } from '../../netlify/lib/publishing/mediaInfo';
 import { checkMedia } from '../../netlify/lib/publishing/mediaStore';
-import { runSend, startSend } from '../../netlify/lib/publishing/send';
+import { checkSent, runSend, startSend } from '../../netlify/lib/publishing/send';
 import { e2eEnabled, pgRpc, sql } from './pgRpc';
 
 const SB = 'http://127.0.0.1:9', U = '00000000-0000-0000-0000-0000000000d1', NOW = '2026-12-31T00:00:00Z';
@@ -179,11 +181,77 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     await expect.poll(() => mine.getByRole('checkbox').count()).toBe(2);
     await p.setViewportSize({ width: 390, height: 844 });
     expect(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+
+    // 5) 영상: 확정하면서 매체를 고르면 바로 릴스로 올라간다. 인스타그램은 답이 없어 불확실 → 공식 계정에서 다시 읽어 정리. 공개 요청은 매체마다 1회
+    const mp4 = join(mkdtempSync(join(tmpdir(), 'w2reel-')), 'r.mp4');
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=green:s=1080x1920:d=4:r=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', mp4]);
+    const pub: string[] = [];
+    let live = false, dialogs = 0;
+    p.on('dialog', () => { dialogs++; });
+    const reels = (async (u: string, i: RequestInit = {}) => {
+      const { host, pathname } = new URL(u), path = pathname.replace(/^\/v[\d.]+/, ''), b = Object.fromEntries(new URLSearchParams(String(i.body ?? '')));
+      if (host === 'rupload.facebook.com') return Response.json({ success: true });
+      if (path === '/me') return Response.json({ id: FB, name: '페이지' });
+      if (path.endsWith('assigned_instagram_accounts')) return Response.json({ data: [{ id: IG, username: 'white2dental' }] });
+      if (path.endsWith('content_publishing_limit')) return Response.json({ data: [{ quota_usage: 0, config: { quota_total: 50 } }] });
+      if (b.upload_phase === 'start') return Response.json({ video_id: '900' });
+      if (b.upload_phase === 'finish') { pub.push('facebook'); return Response.json({ success: true }); }
+      if (path.endsWith('media_publish')) { pub.push('instagram'); throw new Error('timeout'); }
+      if (path === '/900') return Response.json({ id: '900', from: { id: FB }, permalink_url: '/reel/900/', status: { video_status: 'ready', uploading_phase: { status: 'complete' }, publishing_phase: pub.includes('facebook') ? { status: 'complete', publish_status: 'published' } : { status: 'not_started' } } });
+      if (path === `/${IG}/media` && i.method === 'POST') { expect(b).toMatchObject({ media_type: 'REELS', caption: '새해 릴스' }); return Response.json({ id: '77' }); }
+      if (path === '/77') { if (pub.includes('instagram') && !live) throw new Error('timeout'); return Response.json({ status_code: live ? 'PUBLISHED' : 'FINISHED' }); }
+      if (path === `/${IG}/media`) return Response.json({ data: [{ id: '78', caption: '새해 릴스', timestamp: new Date().toISOString() }] });
+      if (path === '/78') return Response.json({ id: '78', username: 'white2dental', permalink: 'https://instagram.test/reel/78' });
+      throw new Error(`unexpected ${path}`);
+    }) as typeof fetch;
+    await cx.unroute('**/api/publish-send');
+    const admin = (async () => Response.json({ user_id: U, role: 'owner', is_active: true })) as typeof fetch;
+    const runs: Promise<string>[] = [];
+    await cx.route('**/api/publish-send', async (r: any) => {
+      const fetchFn = (async (u: string, i: RequestInit) => {
+        if (u.includes('get_my_admin_profile')) return admin(u);
+        runs.push(runSend(new Request(u, i), { send: { rpc: pgRpc, url: async (x) => `https://s.test/${x}` }, secret, now: Date.now(), fetchFn: reels, pause: async () => {} }));
+        return new Response(null, { status: 202 });
+      }) as typeof fetch;
+      const res = await startSend(new Request('https://site.test/api/publish-send', { method: 'POST', headers: { authorization: 'Bearer u' }, body: r.request().postData() }), { rpc: pgRpc, secret, fetchFn, now: Date.now, deployContext: 'production' });
+      return r.fulfill({ status: res.status, json: await res.json() });
+    });
+    await cx.route('**/api/publish-recheck', async (r: any) => {
+      const fetchFn = ((u: string, i: RequestInit) => (u.includes('get_my_admin_profile') ? admin(u) : reels(u, i))) as typeof fetch;
+      const res = await checkSent(new Request('https://site.test/api/publish-recheck', { method: 'POST', headers: { authorization: 'Bearer u' }, body: r.request().postData() }), { rpc: pgRpc, fetchFn, pause: async () => {} });
+      return r.fulfill({ status: res.status, json: await res.json() });
+    });
+    await p.setViewportSize({ width: 1280, height: 900 });
+    await p.reload();
+    await p.locator('input[type=file]').first().setInputFiles({ name: 'r.mp4', mimeType: 'video/mp4', buffer: readFileSync(mp4) });
+    await p.getByLabel(/^제목/).fill('릴스 시험');
+    await p.getByLabel(/^게시글/).fill('새해 릴스');
+    await button('업로드 준비에 담기').click();
+    const reel = p.locator('section', { has: p.getByRole('heading', { name: '릴스 시험' }) });
+    await reel.getByLabel('환자 사진이나 환자 정보가 없습니다').check();
+    expect(await reel.getByLabel('스레드에 바로 올리기').count()).toBe(0);
+    await reel.getByLabel('인스타그램에 바로 올리기').check();
+    await reel.getByLabel('페이스북에 바로 올리기').check();
+    if (process.env.W2_SHOT) await reel.screenshot({ path: `${process.env.W2_SHOT}-r1.png` });
+    await reel.getByRole('button', { name: '확정하고 바로 공개로 올리기' }).click();
+    await reel.getByText(/인스타그램에 올라갔는지 확실하지 않습니다/).waitFor({ timeout: 15_000 });
+    await reel.getByText('공식 계정에서 공개 확인됨').waitFor({ timeout: 15_000 });
+    expect((await Promise.all(runs)).sort()).toEqual(['facebook published', 'instagram uncertain NO_ANSWER']);
+    expect(sql(`select array_to_string(approved_channels, ',') from public.publish_posts where title = '릴스 시험';`)).toBe('instagram,facebook');
+    if (process.env.W2_SHOT) await reel.screenshot({ path: `${process.env.W2_SHOT}-r2.png` });
+    live = true;
+    await reel.locator('.alert').getByRole('button', { name: '매체에서 다시 확인' }).click();
+    await expect.poll(() => reel.getByText('공식 계정에서 공개 확인됨').count()).toBe(2);
+    expect(await reel.getByRole('link', { name: '게시물 보기' }).evaluateAll((a: any[]) => a.map((x) => x.href).sort())).toEqual(['https://instagram.test/reel/78', 'https://www.facebook.com/reel/900/']);
+    expect([pub.sort(), dialogs]).toEqual([['facebook', 'instagram'], 0]);
+    await p.setViewportSize({ width: 390, height: 844 });
+    expect(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    if (process.env.W2_SHOT) await reel.screenshot({ path: `${process.env.W2_SHOT}-r3.png` });
   } finally {
     await br.close();
     await vite.close();
   }
-}, 90_000);
+}, 120_000);
 
 it('영상 미리보기에 필요한 CSP 가 있다', () => {
   expect(readFileSync('netlify.toml', 'utf8')).toContain("media-src 'self' blob:");
