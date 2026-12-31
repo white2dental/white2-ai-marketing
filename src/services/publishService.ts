@@ -9,7 +9,7 @@ export const CHANNELS = ['instagram', 'facebook', 'threads', 'youtube', 'tiktok'
 export type PostChannel = (typeof CHANNELS)[number];
 export type PostKind = 'image' | 'video';
 export interface PostMedia { id: string; path: string; mime: string; size: number; check: 'pending' | 'verified' | 'failed'; error: string | null; width: number | null; height: number | null; duration_ms: number | null }
-export interface PostDelivery { id: string; channel: PostChannel; status: 'preparing' | 'sending' | 'published' | 'not_sent' | 'rejected' | 'uncertain'; permalink: string | null; error: string | null; started_at: string; updated_at?: string; public_state?: 'public' | 'not_public' | 'processing' | 'unknown' | null; public_checked_at?: string | null }
+export interface PostDelivery { id: string; channel: PostChannel; status: 'preparing' | 'sending' | 'published' | 'not_sent' | 'rejected' | 'uncertain'; permalink: string | null; error: string | null; started_at: string; updated_at?: string; tracked?: boolean; public_state?: 'public' | 'not_public' | 'processing' | 'unknown' | null; public_checked_at?: string | null }
 export interface PublishPost {
   id: string;
   kind: PostKind;
@@ -21,6 +21,8 @@ export interface PublishPost {
   confirmed_at: string | null;
   /** 확정할 때 함께 승인한 매체 */
   approved_channels?: PostChannel[] | null;
+  /** 확정할 때마다 바뀌는 번호 */
+  confirm_id?: string | null;
   updated_at: string;
   issues: { common: string[]; channels: Record<PostChannel, string[]> };
   media: PostMedia[];
@@ -36,7 +38,7 @@ async function rpc<T>(fn: string, args?: Record<string, unknown>): Promise<T> {
   const { data, error } = await requireSupabase().rpc(fn, args);
   if (!error) return data as T;
   if (error.message.includes('personal data')) throw new DataError('invalid', '휴대폰 번호·주민등록번호 형태는 넣을 수 없습니다. 환자 정보는 적지 마십시오.');
-  if (error.message === 'still processing') throw new DataError('invalid', '매체가 아직 처리하고 있어 나중에 올라갈 수 있습니다. 잠시 뒤 “매체에서 다시 확인”을 눌러 주세요.');
+  if (error.message === 'no proof of failure') throw new DataError('invalid', '매체가 실패를 알려 주지 않아 나중에 올라갈 수 있습니다. “매체에서 다시 확인”을 눌러 주세요.');
   if (error.message.includes('already sent')) throw new DataError('invalid', '이미 보냈거나 보내는 중인 매체가 있어 바꿀 수 없습니다.');
   const why = /^not ready: (.+)/.exec(error.message)?.[1];
   if (why) throw new DataError('invalid', why);
@@ -46,9 +48,9 @@ async function rpc<T>(fn: string, args?: Record<string, unknown>): Promise<T> {
 
 export const listPosts = () => rpc<PublishPost[]>('publish_list');
 export const savePost = (id: string, title: string, body: string) => rpc<string>('publish_save', { p_id: id, p_kind: null, p_title: title, p_body: body });
-/** channels: 확정과 함께 올리기를 승인한 매체. seenAt: 화면에서 본 내용의 시각(그사이 바뀌었으면 거부) */
+/** channels: 확정과 함께 올리기를 승인한 매체. seenAt: 화면에서 본 내용의 시각(그사이 바뀌었으면 거부). 이번 확정의 번호를 돌려준다 */
 export const confirmPost = (id: string, noPatient: boolean, channels: PostChannel[] = [], seenAt?: string) =>
-  rpc<void>('publish_confirm', { p_post_id: id, p_no_patient: noPatient, ...(channels.length ? { p_channels: channels, p_seen_at: seenAt } : {}) });
+  rpc<string>('publish_confirm', { p_post_id: id, p_no_patient: noPatient, ...(channels.length ? { p_channels: channels, p_seen_at: seenAt } : {}) });
 export const closePost = (id: string, to: 'draft' | 'cancelled') => rpc<void>('publish_close', { p_post_id: id, p_to: to });
 
 /** 결과를 모르는 전송을 매체에서 직접 보고 정리한다 */
@@ -65,11 +67,14 @@ const SEND_ERROR: Record<string, string> = {
   SWITCH_OFF: '업로드 스위치가 꺼져 있습니다.', NOT_CONFIGURED: '이 매체의 계정 토큰이나 서버 설정이 없습니다.', NOT_PRODUCTION: '운영 사이트에서만 올릴 수 있습니다.',
   CHANGED: '그사이 내용이나 상태가 바뀌었습니다. 새로고침한 뒤 다시 해 주세요.', START_FAILED: '올리기를 시작하지 못했습니다. 올라간 것은 없습니다.', ALREADY_SENT: '이미 올렸거나 올리는 중입니다.',
 };
-/** 매체 1곳에 올리기 시작한다. 결과는 목록의 전송 기록에 남는다 */
-export async function sendPost(postId: string, channel: PostChannel): Promise<void> {
+/**
+ * 매체 1곳에 올리기 시작한다. confirmId 는 화면에서 본(또는 방금 한) 확정의 번호로, 그사이 다시 확정됐으면 서버가 거부한다.
+ * approved: 확정할 때 이미 승인한 매체라 다시 묻지 않은 요청. 결과는 목록의 전송 기록에 남는다
+ */
+export async function sendPost(postId: string, channel: PostChannel, confirmId: string | null | undefined, approved: boolean): Promise<void> {
   const token = (await requireSupabase().auth.getSession()).data.session?.access_token;
   if (!token) throw new DataError('forbidden', '로그인이 필요합니다.');
-  const res = await fetch('/api/publish-send', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ post_id: postId, channel }) })
+  const res = await fetch('/api/publish-send', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ post_id: postId, channel, confirm_id: confirmId, approved }) })
     .catch(() => { throw new DataError('network', '응답을 받지 못했습니다. 이미 시작됐을 수 있으니 아래 상태를 먼저 확인해 주세요.'); });
   if (res.ok) return;
   const b = (await res.json().catch(() => null)) as { error?: string; why?: string } | null;

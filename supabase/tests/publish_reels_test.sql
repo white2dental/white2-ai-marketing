@@ -24,7 +24,7 @@ do $$ declare f text; begin
 end $$;
 
 do $$
-declare o constant uuid := '00000000-0000-0000-0000-000000000001'; e constant uuid := '00000000-0000-0000-0000-000000000004'; p uuid; d uuid; v jsonb; r record;
+declare o constant uuid := '00000000-0000-0000-0000-000000000001'; e constant uuid := '00000000-0000-0000-0000-000000000004'; p uuid; d uuid; c1 uuid; c2 uuid; v jsonb; r record;
 begin
   perform set_config('request.jwt.claim.sub', o::text, true);
   update public.system_settings set value = value || '{"publishing":true}' where key = 'automation.switches';
@@ -52,8 +52,20 @@ begin
   perform public.publish_confirm(p, true, '{instagram}');
 
   -- 공개 요청 직전에 번호를 남기고, 결과 모름은 올라간 것이 확인될 때만 풀린다
-  d := (public.svc_publish_claim(p, 'instagram', o) ->> 'delivery_id')::uuid;
-  if not exists (select 1 from public.audit_logs where action = 'publish.claim' and entity_id = d::text and details ->> 'approved_at_confirm' = 'true') then raise exception 'FAIL claim audit'; end if;
+  -- 옛 확정을 보고 누른 요청은 그사이 풀고 다시 확정한 새 판(내용이 같아도)에 쓰이지 않는다. 승인하지 않은 매체도 묻지 않고 보낼 수 없다
+  c1 := (select confirm_id from public.publish_posts where id = p);
+  perform public.publish_close(p, 'draft');
+  if (select confirm_id from public.publish_posts where id = p) is not null then raise exception 'FAIL confirm id kept'; end if;
+  perform public.publish_save(p, null, '릴스', 'B가 고친 글');
+  c2 := public.publish_confirm(p, true, '{instagram}');
+  if c1 = c2 then raise exception 'FAIL same confirm id'; end if;
+  perform pg_temp.fails(format('select public.svc_publish_claim(%L, %L, %L, %L, true)', p, 'instagram', o, c1), 'content changed after confirm');
+  perform pg_temp.fails(format('select public.svc_publish_claim(%L, %L, %L, %L, false)', p, 'instagram', o, c1), 'content changed after confirm');
+  perform pg_temp.fails(format('select public.svc_publish_claim(%L, %L, %L, %L, true)', p, 'tiktok', o, c2), 'content changed: channel not approved');
+  if exists (select 1 from public.publish_deliveries where post_id = p) then raise exception 'FAIL claimed'; end if;
+  c1 := c2;
+  d := (public.svc_publish_claim(p, 'instagram', o, c1, true) ->> 'delivery_id')::uuid;
+  if not exists (select 1 from public.audit_logs where action = 'publish.claim' and entity_id = d::text and details ->> 'approved_at_confirm' = 'true' and details ->> 'confirm_id' = c1::text) then raise exception 'FAIL claim audit'; end if;
   perform pg_temp.fails(format('select public.svc_publish_check_target(%L, %L)', d, o), 'nothing to check');
   perform public.svc_publish_sending(d, '555');
   perform pg_temp.fails(format('select public.svc_publish_check_target(%L, %L)', d, o), 'nothing to check');
@@ -62,14 +74,20 @@ begin
   perform pg_temp.fails(format('select public.svc_publish_check_target(%L, %L)', d, e), 'user not allowed');
   v := public.svc_publish_check_target(d, o);
   if v ->> 'ref' <> '555' or v ->> 'kind' <> 'video' or (select status from public.publish_deliveries where id = d) <> 'uncertain' then raise exception 'FAIL target %', v; end if;
-  if public.svc_publish_checked(d, 'not_public', false, null, null) <> 'uncertain' then raise exception 'FAIL opened'; end if;
-  -- 처리 중에는 '올라가지 않음'으로 풀 수 없다
+  -- 매체가 실패를 분명히 알려 주기 전에는 풀 수 없다: 답 없음 → 처리 중 → 재조회 실패, 그리고 24시간이 지나도
+  perform pg_temp.fails(format('select public.publish_resolve(%L, false)', d), 'no proof of failure');
+  perform public.svc_publish_checked(d, 'unknown', false, null, null);
+  perform pg_temp.fails(format('select public.publish_resolve(%L, false)', d), 'no proof of failure');
   perform public.svc_publish_checked(d, 'processing', false, null, null);
-  perform pg_temp.fails(format('select public.publish_resolve(%L, false)', d), 'still processing');
+  perform pg_temp.fails(format('select public.publish_resolve(%L, false)', d), 'no proof of failure');
+  perform public.svc_publish_checked(d, 'unknown', false, null, null);
+  if (select public_state from public.publish_deliveries where id = d) <> 'processing' then raise exception 'FAIL evidence erased'; end if;
+  update public.publish_deliveries set error_code = 'STILL_PROCESSING', started_at = now() - interval '3 days' where id = d;
+  perform pg_temp.fails(format('select public.publish_resolve(%L, false)', d), 'no proof of failure');
   if public.svc_publish_claim(p, 'instagram', o) <> '{"blocked":"uncertain"}' then raise exception 'FAIL resend'; end if;
   perform pg_temp.fails(format('select public.svc_publish_checked(%L, %L, false, null, null)', d, 'maybe'), 'invalid state');
   -- 사람이 잘못 정리한 직후 올라간 것이 확인되면 되돌린다
-  perform public.svc_publish_checked(d, 'unknown', false, null, null);
+  if public.svc_publish_checked(d, 'not_public', false, null, null) <> 'uncertain' then raise exception 'FAIL opened'; end if;
   perform public.publish_resolve(d, false);
   perform pg_temp.fails(format('select public.svc_publish_checked(%L, %L, false, null, null)', d, 'unknown'), 'nothing to check');
   if public.svc_publish_checked(d, 'public', true, '777', 'https://www.instagram.com/reel/x') <> 'published' then raise exception 'FAIL published'; end if;
@@ -80,6 +98,10 @@ begin
   if public.svc_publish_claim(p, 'instagram', o) <> '{"blocked":"published"}' then raise exception 'FAIL republish'; end if;
   v := (select x -> 'deliveries' -> 0 from jsonb_array_elements(public.publish_list()) x where x ->> 'id' = p::text);
   if v ->> 'public_state' <> 'not_public' or v ->> 'permalink' is null then raise exception 'FAIL list %', v; end if;
+
+  -- 다시 읽을 번호가 없는 전송(Facebook 이미지)은 사람이 확인해 정리한다
+  insert into public.publish_deliveries (post_id, channel, status, snapshot_sha256, requested_by) values (p, 'facebook', 'uncertain', repeat('c', 64), o) returning id into d;
+  perform public.publish_resolve(d, false);
 end $$;
 update public.system_settings set value = (select value from keep_r) where key = 'automation.switches';
 \echo PASSED publish_reels_test

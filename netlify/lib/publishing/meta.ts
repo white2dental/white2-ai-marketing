@@ -108,20 +108,16 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
     ref: (p) => p.container,
     check: async (t) => {
       const token = snsToken(channel);
-      const read = (path: string, fields: string, limit?: string) => get(d.fetchFn, `${base}/${path}`, fields, token, AbortSignal.timeout(8000), limit);
-      let id = t.external_id && NUM.test(t.external_id) ? t.external_id : null;
-      const known = id !== null || !!t.external_id;
-      if (!id) {
-        if (!t.ref || !NUM.test(t.ref)) return UNKNOWN;
-        if (!known) {
-          const s = await status(token, t.ref);
-          if (s !== 'PUBLISHED') return UNKNOWN; // 계정을 읽은 것이 아니므로 '안 보임'이라고 하지 않는다
-        }
-        // 컨테이너는 게시물 번호를 알려주지 않는다. 최근 게시물에서 같은 글·이후 시각인 것이 하나뿐일 때만 그 게시물로 본다
-        const r = await read(ig ? `${TARGET.instagram}/media` : 'me/threads', `id,${text},permalink,timestamp`, '10').catch(() => null);
-        const same = (Array.isArray(r?.data) ? (r.data as Json[]) : []).filter((x) => typeof x?.id === 'string' && NUM.test(x.id) && (x[text] ?? '') === t.body && Date.parse(String(x.timestamp)) >= Date.parse(t.started_at) - 60_000);
-        if (same.length !== 1) return { published: true, state: 'unknown', external_id: `container:${t.ref}` };
-        id = same[0].id as string;
+      const read = (path: string, fields: string) => get(d.fetchFn, `${base}/${path}`, fields, token, AbortSignal.timeout(8000));
+      const id = t.external_id;
+      if (!id || !NUM.test(id)) {
+        const ref = id?.startsWith('container:') ? id.slice(10) : t.ref;
+        if (!ref || !NUM.test(ref)) return UNKNOWN;
+        const s = await status(token, ref);
+        // 컨테이너는 게시물 번호를 알려주지 않는다. 비슷한 게시물을 찾아 짐작하지 않고, 올라간 사실만 기록한다(공개 확인은 못 함)
+        if (s === 'PUBLISHED') return { published: true, state: 'unknown', external_id: `container:${ref}` };
+        // 매체가 분명히 알려 준 실패·만료(24시간 안에 게시되지 않음)만 '올라가지 않음'의 근거가 된다
+        return !id && (s === 'ERROR' || s === 'EXPIRED') ? { published: false, state: 'not_public' } : UNKNOWN;
       }
       try {
         const r = await read(id, 'id,username,permalink');
@@ -151,7 +147,7 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
 }
 
 /** 릴스 처리 상태. 공개 여부는 publishing_phase.publish_status 로만 판단한다 */
-async function reel(d: MetaDeps, token: string, id: string): Promise<{ uploaded: boolean; published: boolean; failed: boolean; permalink: string | null; owned: boolean }> {
+async function reel(d: MetaDeps, token: string, id: string): Promise<{ uploaded: boolean; published: boolean; failed: boolean; idle: boolean; permalink: string | null; owned: boolean }> {
   const r = await get(d.fetchFn, `${FB}/${id}`, 'id,status,permalink_url,from', token, AbortSignal.timeout(8000));
   const s = r.status as Record<string, Json> | undefined, phase = (k: string) => s?.[`${k}_phase`];
   const all = String(s?.video_status ?? ''), path = r.permalink_url;
@@ -160,6 +156,7 @@ async function reel(d: MetaDeps, token: string, id: string): Promise<{ uploaded:
     uploaded: phase('uploading')?.status === 'complete' || ['upload_complete', 'processing', 'ready'].includes(all),
     published: phase('publishing')?.publish_status === 'published',
     failed: ['error', 'upload_failed', 'expired'].includes(all) || ['uploading', 'processing', 'publishing'].some((k) => phase(k)?.status === 'error') || phase('publishing')?.publish_status === 'error',
+    idle: phase('publishing')?.status === 'not_started',
     permalink: typeof path !== 'string' ? null : path.startsWith('/') ? `https://www.facebook.com${path}` : path,
     owned: r.id === id && (r.from as Json | undefined)?.id === TARGET.facebook,
   };
@@ -224,7 +221,7 @@ function facebookAdapter(d: MetaDeps): Adapter<Page> {
           if (v?.published) return { external_id: video, permalink: v.permalink };
           if (v?.failed) throw new Rejected('MEDIA_REJECTED');
           if (ms !== null) await d.pause(ms);
-          else if (v && refused) throw new Rejected(refused);
+          else if (v?.idle && refused) throw new Rejected(refused);
         }
         throw new Unsure(answered ? 'STILL_PROCESSING' : 'NO_ANSWER');
       }

@@ -1,7 +1,8 @@
 -- 릴스 올리기와 공개 확인
 --   provider_ref     : 공개 요청 "직전"에 남기는 매체 쪽 번호(컨테이너·영상). 답을 못 받아도 이 번호로 실제 결과를 다시 읽는다
 --   public_state     : 공식 계정에서 다시 읽은 공개 상태. 게시물 번호를 받은 것(published)과 구분한다
---   approved_channels: 확정할 때 함께 승인한 매체. 확정본(snapshot)에 묶이고 확정을 풀면 사라진다
+--   approved_channels: 확정할 때 함께 승인한 매체. 확정을 풀면 사라진다
+--   confirm_id       : 확정할 때마다 새로 나오는 번호. 올리기 요청이 이 번호와 다르면 거부해, 옛 승인이 새 판에 쓰이지 않게 한다
 -- 기존 서버 코드도 그대로 동작한다(새 인자는 기본값이 있다).
 
 alter table public.publish_deliveries
@@ -9,7 +10,9 @@ alter table public.publish_deliveries
   add column public_state text check (public_state in ('public', 'not_public', 'processing', 'unknown')),
   add column public_checked_at timestamptz;
 alter table public.publish_posts
-  add column approved_channels text[] check (approved_channels <@ array['instagram', 'facebook', 'threads', 'youtube', 'tiktok']);
+  add column approved_channels text[] check (approved_channels <@ array['instagram', 'facebook', 'threads', 'youtube', 'tiktok']),
+  add column confirm_id uuid;
+update public.publish_posts set confirm_id = gen_random_uuid() where status = 'confirmed';
 
 create or replace function private.publish_issues(p_id uuid) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
@@ -60,10 +63,10 @@ language plpgsql stable security definer set search_path = '' as $$
 begin
   if not private.is_admin() then raise exception 'not authorized' using errcode = '42501'; end if;
   return (select coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'kind', p.kind, 'title', p.title, 'body', p.body, 'status', p.status, 'source_room_id', p.source_room_id,
-      'source_round', p.source_round, 'confirmed_at', p.confirmed_at, 'approved_channels', p.approved_channels, 'updated_at', p.updated_at, 'issues', private.publish_issues(p.id),
+      'source_round', p.source_round, 'confirmed_at', p.confirmed_at, 'approved_channels', p.approved_channels, 'confirm_id', p.confirm_id, 'updated_at', p.updated_at, 'issues', private.publish_issues(p.id),
       'media', (select coalesce(jsonb_agg(jsonb_build_object('id', m.id, 'path', m.storage_path, 'mime', m.mime_type, 'size', m.file_size, 'check', m.check_status, 'error', m.check_error,
                  'width', m.width, 'height', m.height, 'duration_ms', m.duration_ms) order by m.position), '[]') from public.publish_media m where m.post_id = p.id),
-      'deliveries', (select coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'channel', d.channel, 'status', d.status, 'permalink', d.permalink, 'error', d.error_code, 'started_at', d.started_at, 'public_state', d.public_state, 'public_checked_at', d.public_checked_at, 'updated_at', d.updated_at) order by d.started_at desc), '[]')
+      'deliveries', (select coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'channel', d.channel, 'status', d.status, 'permalink', d.permalink, 'error', d.error_code, 'started_at', d.started_at, 'public_state', d.public_state, 'public_checked_at', d.public_checked_at, 'updated_at', d.updated_at, 'tracked', d.provider_ref is not null) order by d.started_at desc), '[]')
                  from public.publish_deliveries d where d.post_id = p.id)) order by p.updated_at desc), '[]')
     from (select * from public.publish_posts where status <> 'cancelled' order by updated_at desc limit 50) p);
 end;
@@ -82,12 +85,13 @@ begin
   if exists (select 1 from public.publish_deliveries where post_id = p_post_id and status in ('preparing', 'sending', 'published', 'uncertain')) then
     raise exception 'already sent' using errcode = '55000';
   end if;
-  update public.publish_posts set status = p_to, confirmed_by = null, confirmed_at = null, snapshot_sha256 = null, approved_channels = null, updated_at = now() where id = p_post_id;
+  update public.publish_posts set status = p_to, confirmed_by = null, confirmed_at = null, snapshot_sha256 = null, approved_channels = null, confirm_id = null, updated_at = now() where id = p_post_id;
   perform private.collab_audit('publish.' || p_to, 'publish_posts', p_post_id::text, jsonb_build_object('from', p.status));
 end;
 $$;
 
-create or replace function public.svc_publish_claim(p_post_id uuid, p_channel text, p_user uuid) returns jsonb
+drop function public.svc_publish_claim(uuid, text, uuid);
+create function public.svc_publish_claim(p_post_id uuid, p_channel text, p_user uuid, p_confirm_id uuid default null, p_approved boolean default false) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare p public.publish_posts; v jsonb; v_id uuid;
 begin
@@ -96,6 +100,10 @@ begin
     raise exception 'publishing is off' using errcode = '55000';
   end if;
   p := private.publish_lock(p_post_id, 'confirmed');
+  -- 요청이 본 확정본과 지금 확정본이 같아야 한다. 그사이 풀고 고쳐 다시 확정했으면 다른 번호다
+  if p.confirm_id is distinct from coalesce(p_confirm_id, p.confirm_id) then raise exception 'content changed after confirm' using errcode = '55000'; end if;
+  -- 다시 묻지 않고 보내는 요청은 확정할 때 승인한 매체만
+  if p_approved and not coalesce(p_channel = any (p.approved_channels), false) then raise exception 'content changed: channel not approved' using errcode = '55000'; end if;
   v := private.publish_issues(p_post_id);
   if v -> 'channels' -> p_channel is null then raise exception 'invalid channel' using errcode = '22023'; end if;
   if jsonb_array_length(v -> 'common') > 0 then raise exception 'not ready: %', v -> 'common' ->> 0 using errcode = '55000'; end if;
@@ -116,26 +124,27 @@ begin
     return jsonb_build_object('blocked', (select status from public.publish_deliveries where post_id = p_post_id and channel = p_channel and status in ('preparing', 'sending', 'published', 'uncertain')));
   end;
   insert into public.audit_logs (actor_type, actor_user_id, action, entity_table, entity_id, details)
-  values ('user', p_user, 'publish.claim', 'publish_deliveries', v_id::text, jsonb_build_object('post_id', p_post_id, 'channel', p_channel, 'approved_at_confirm', coalesce(p_channel = any (p.approved_channels), false)));
+  values ('user', p_user, 'publish.claim', 'publish_deliveries', v_id::text, jsonb_build_object('post_id', p_post_id, 'channel', p_channel, 'approved_at_confirm', p_approved, 'confirm_id', p.confirm_id));
   return jsonb_build_object('delivery_id', v_id, 'kind', p.kind, 'title', p.title, 'body', p.body,
     'media', (select jsonb_agg(jsonb_build_object('path', storage_path, 'mime', mime_type, 'size', file_size, 'width', width, 'height', height, 'duration_ms', duration_ms, 'sha256', sha256) order by position)
                 from public.publish_media where post_id = p_post_id));
 end;
 $$;
 
+-- 결과 모름을 사람이 정리한다. 매체 번호가 있는 전송은 매체가 실패·만료를 분명히 알려 준 뒤(not_public)에만 '올라가지 않음'이 된다.
+-- 읽지 못함·처리 중은 실패의 증거가 아니며 시간이 지나도 풀리지 않는다. 번호가 없는 전송(Facebook 이미지)은 다시 읽을 방법이 없어 사람이 확인한다
 create or replace function private.publish_resolve(p_delivery_id uuid, p_published boolean, p_permalink text) returns void
 language plpgsql security definer set search_path = '' as $$
-declare v_uid uuid := private.collab_require('admin');
+declare v_uid uuid := private.collab_require('admin'); d public.publish_deliveries;
 begin
   if p_published is null or (p_permalink is not null and (p_permalink !~ '^https://[^\s]+$' or char_length(p_permalink) > 500)) then raise exception 'invalid result' using errcode = '22023'; end if;
-  -- 매체가 아직 처리 중이면 지금 안 보여도 나중에 공개된다. 이때 재전송을 풀면 두 번 올라간다(24시간 뒤에는 사람이 정리할 수 있다)
-  if not p_published and exists (select 1 from public.publish_deliveries where id = p_delivery_id and status = 'uncertain' and started_at > now() - interval '24 hours'
-       and (public_state = 'processing' or (public_state is null and error_code = 'STILL_PROCESSING'))) then
-    raise exception 'still processing' using errcode = '55000';
+  select * into d from public.publish_deliveries where id = p_delivery_id for update;
+  if not found or d.status <> 'uncertain' then raise exception 'nothing to resolve' using errcode = '55000'; end if;
+  if not p_published and d.provider_ref is not null and d.public_state is distinct from 'not_public' then
+    raise exception 'no proof of failure' using errcode = '55000';
   end if;
   update public.publish_deliveries set status = case when p_published then 'published' else 'not_sent' end, permalink = case when p_published then coalesce(p_permalink, permalink) end,
-         resolved_by = v_uid, finished_at = now(), updated_at = now() where id = p_delivery_id and status = 'uncertain';
-  if not found then raise exception 'nothing to resolve' using errcode = '55000'; end if;
+         resolved_by = v_uid, finished_at = now(), updated_at = now() where id = p_delivery_id;
   perform private.collab_audit('publish.resolve', 'publish_deliveries', p_delivery_id::text, jsonb_build_object('published', p_published));
 end;
 $$;
@@ -155,9 +164,9 @@ $$;
 
 drop function public.publish_confirm(uuid, boolean);
 drop function private.publish_confirm(uuid, boolean);
-create function private.publish_confirm(p_post_id uuid, p_no_patient boolean, p_channels text[], p_seen_at timestamptz) returns void
+create function private.publish_confirm(p_post_id uuid, p_no_patient boolean, p_channels text[], p_seen_at timestamptz) returns uuid
 language plpgsql security definer set search_path = '' as $$
-declare v_uid uuid := private.collab_require('admin'); v jsonb; v_all jsonb; c text; p public.publish_posts;
+declare v_uid uuid := private.collab_require('admin'); v jsonb; v_all jsonb; c text; p public.publish_posts; v_confirm uuid := gen_random_uuid();
 begin
   p := private.publish_lock(p_post_id, 'draft');
   -- 화면에서 본 내용과 다르면 멈춘다(그사이 다른 사람이 고침)
@@ -170,11 +179,12 @@ begin
     if c is null or v_all -> 'channels' -> c is null then raise exception 'invalid channel' using errcode = '22023'; end if;
     if jsonb_array_length(v_all -> 'channels' -> c) > 0 then raise exception 'not ready: %', v_all -> 'channels' -> c ->> 0 using errcode = '55000'; end if;
   end loop;
-  update public.publish_posts set status = 'confirmed', confirmed_by = v_uid, confirmed_at = now(), approved_channels = nullif(p_channels, '{}'), updated_at = now(), snapshot_sha256 = private.publish_snapshot(p_post_id) where id = p_post_id;
-  perform private.collab_audit('publish.confirm', 'publish_posts', p_post_id::text, jsonb_build_object('no_patient', true, 'channels', to_jsonb(p_channels), 'snapshot', private.publish_snapshot(p_post_id)));
+  update public.publish_posts set status = 'confirmed', confirmed_by = v_uid, confirmed_at = now(), confirm_id = v_confirm, approved_channels = nullif(p_channels, '{}'), updated_at = now(), snapshot_sha256 = private.publish_snapshot(p_post_id) where id = p_post_id;
+  perform private.collab_audit('publish.confirm', 'publish_posts', p_post_id::text, jsonb_build_object('no_patient', true, 'channels', to_jsonb(p_channels), 'confirm_id', v_confirm, 'snapshot', private.publish_snapshot(p_post_id)));
+  return v_confirm;
 end;
 $$;
-create function public.publish_confirm(p_post_id uuid, p_no_patient boolean, p_channels text[] default null, p_seen_at timestamptz default null) returns void
+create function public.publish_confirm(p_post_id uuid, p_no_patient boolean, p_channels text[] default null, p_seen_at timestamptz default null) returns uuid
 language sql security invoker set search_path = '' as $$ select private.publish_confirm(p_post_id, p_no_patient, p_channels, p_seen_at) $$;
 
 -- 다시 읽을 대상. 읽기만 하므로 업로드 스위치와 상관없다. 도중에 멈춘 기록은 여기서도 결과 모름으로 정리한다
@@ -185,7 +195,7 @@ begin
   perform private.publish_require_user(p_user, 'admin');
   update public.publish_deliveries set status = 'uncertain', error_code = 'STALLED', updated_at = now()
    where id = p_delivery_id and status = 'sending' and updated_at < now() - interval '15 minutes';
-  select jsonb_build_object('channel', d.channel, 'kind', p.kind, 'body', p.body, 'ref', d.provider_ref, 'external_id', d.external_id, 'started_at', d.started_at) into v
+  select jsonb_build_object('channel', d.channel, 'kind', p.kind, 'ref', d.provider_ref, 'external_id', d.external_id) into v
     from public.publish_deliveries d join public.publish_posts p on p.id = d.post_id where d.id = p_delivery_id and d.status in ('published', 'uncertain');
   if v is null then raise exception 'nothing to check' using errcode = '55000'; end if;
   return v;
@@ -203,7 +213,8 @@ begin
   if not found or not (d.status in ('published', 'uncertain') or (d.status = 'not_sent' and d.resolved_by is not null and (p_published or p_state = 'public')
        and not exists (select 1 from public.publish_deliveries x where x.post_id = d.post_id and x.channel = d.channel and x.status in ('preparing', 'sending', 'published', 'uncertain')))) then raise exception 'nothing to check' using errcode = '55000'; end if;
   v_new := case when p_published or p_state = 'public' then 'published' else d.status end;
-  update public.publish_deliveries set status = v_new, public_state = p_state, public_checked_at = now(), updated_at = now(),
+  update public.publish_deliveries set status = v_new, -- 읽지 못했다고 앞서 확인한 근거를 지우지 않는다
+         public_state = case when p_state = 'unknown' and v_new = 'uncertain' then coalesce(d.public_state, p_state) else p_state end, public_checked_at = now(), updated_at = now(),
          external_id = coalesce(left(p_external_id, 200), external_id), permalink = coalesce(p_permalink, permalink),
          error_code = case when v_new = 'published' then null else error_code end,
          finished_at = case when v_new = 'published' then coalesce(finished_at, now()) end
@@ -216,7 +227,7 @@ begin
 end;
 $$;
 
-revoke all on function public.svc_publish_sending(uuid, text), public.svc_publish_check_target(uuid, uuid), public.svc_publish_checked(uuid, text, boolean, text, text),
+revoke all on function public.svc_publish_claim(uuid, text, uuid, uuid, boolean), public.svc_publish_sending(uuid, text), public.svc_publish_check_target(uuid, uuid), public.svc_publish_checked(uuid, text, boolean, text, text),
   public.publish_confirm(uuid, boolean, text[], timestamptz), private.publish_confirm(uuid, boolean, text[], timestamptz) from public, anon, authenticated, service_role;
 grant execute on function public.publish_confirm(uuid, boolean, text[], timestamptz), private.publish_confirm(uuid, boolean, text[], timestamptz) to authenticated;
-grant execute on function public.svc_publish_sending(uuid, text), public.svc_publish_check_target(uuid, uuid), public.svc_publish_checked(uuid, text, boolean, text, text) to service_role;
+grant execute on function public.svc_publish_claim(uuid, text, uuid, uuid, boolean), public.svc_publish_sending(uuid, text), public.svc_publish_check_target(uuid, uuid), public.svc_publish_checked(uuid, text, boolean, text, text) to service_role;

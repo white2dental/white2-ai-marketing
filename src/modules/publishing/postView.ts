@@ -34,13 +34,13 @@ export const inProgress = (p: PublishPost, now = Date.now()) => p.deliveries.som
 /** 인스타그램은 첫 장 비율로 나머지를 자른다 */
 export const mixedRatio = (p: PublishPost) => new Set(p.media.map((m) => (m.width && m.height ? (m.width / m.height).toFixed(2) : ''))).size > 1;
 
-/** 아직 처리 중이라 '올라가지 않음'으로 정리하면 안 되는 전송. 서버(publish_resolve)도 막는다 */
-export const processing = (d: PostDelivery) => d.public_state === 'processing' || (!d.public_state && d.error === 'STILL_PROCESSING');
+/** '올라가지 않음'으로 정리해도 되는가: 매체가 실패를 분명히 알려 줬거나, 다시 읽을 번호가 없는 전송. 서버(publish_resolve)도 같은 기준으로 막는다 */
+export const canDeny = (d: PostDelivery) => !d.tracked || d.public_state === 'not_public';
 
 /** 공식 계정에서 다시 읽은 결과. 게시물 번호만 받은 상태와 구분한다 */
 export function publicNote(d: PostDelivery): string {
   if (!d.public_state) return d.status === 'published' ? '공개 확인 전' : '';
-  return { public: '공식 계정에서 공개 확인됨', not_public: '매체에서 찾을 수 없습니다(지워졌거나 처리 실패)', processing: '매체가 아직 처리하고 있습니다', unknown: '공개 상태를 읽지 못했습니다' }[d.public_state];
+  return { public: '공식 계정에서 공개 확인됨', not_public: '매체에서 찾을 수 없습니다(지워졌거나 처리 실패)', processing: '매체가 아직 처리하고 있습니다', unknown: '공개 상태를 확인하지 못했습니다' }[d.public_state];
 }
 
 /** 매체 한 곳의 지금 상태 */

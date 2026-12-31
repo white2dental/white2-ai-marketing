@@ -14,6 +14,8 @@ import { checkSent, runSend, startSend } from '../../netlify/lib/publishing/send
 import { e2eEnabled, pgRpc, sql } from './pgRpc';
 
 const SB = 'http://127.0.0.1:9', U = '00000000-0000-0000-0000-0000000000d1', NOW = '2026-12-31T00:00:00Z';
+// 운영 어댑터처럼 DB 오류를 원래 문장만으로 넘긴다
+const plainRpc = { call: (fn: string, a: Record<string, unknown>) => pgRpc.call(fn, a).catch((e: Error) => { throw new Error(/ERROR: {2}(.*)/.exec(e.message)?.[1] ?? e.message); }) } as typeof pgRpc;
 const lit = (v: unknown): string => (v == null ? 'null' : Array.isArray(v) ? `'{${v.join(',')}}'` : typeof v === 'object' ? `$s$${JSON.stringify(v)}$s$` : `$s$${v}$s$`);
 const as = (s: string) => sql(`select set_config('request.jwt.claim.sub', '${U}', false); set role authenticated; ${s}`).split('\n').slice(1).join('\n');
 const pw: any = e2eEnabled ? createRequire(import.meta.url)('playwright') : null;
@@ -150,8 +152,15 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
       if (path.endsWith('threads_publishing_limit')) return Response.json({ error: { code: 10 } }, { status: 403 });
       if (path.endsWith('content_publishing_limit')) return Response.json({ data: [{ quota_usage: 0, config: { quota_total: 50 } }] });
       if (i.method === 'POST') return Response.json({ id: path.endsWith('feed') ? `${FB}_7` : '55' });
-      return Response.json({ status_code: 'FINISHED', permalink_url: 'https://facebook.test/7' });
+      return Response.json({ status_code: container, permalink_url: 'https://facebook.test/7' });
     }) as typeof fetch;
+    const admin = (async () => Response.json({ user_id: U, role: 'owner', is_active: true })) as typeof fetch;
+    let reader = metaFetch, container = 'FINISHED';
+    await cx.route('**/api/publish-recheck', async (r: any) => {
+      const fetchFn = ((u: string, i: RequestInit) => (u.includes('get_my_admin_profile') ? admin(u) : reader(u, i))) as typeof fetch;
+      const res = await checkSent(new Request('https://site.test/api/publish-recheck', { method: 'POST', headers: { authorization: 'Bearer u' }, body: r.request().postData() }), { rpc: pgRpc, fetchFn, pause: async () => {} });
+      return r.fulfill({ status: res.status, json: await res.json() });
+    });
     const running: Promise<string>[] = [], secret = 's'.repeat(40);
     await cx.route('**/api/publish-send', async (r: any) => {
       const fetchFn = (async (u: string, i: RequestInit) => {
@@ -159,7 +168,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
         running.push(runSend(new Request(u, i), { send: { rpc: pgRpc, url: async (x) => `https://s.test/${x}` }, secret, now: Date.now(), fetchFn: metaFetch, pause: async () => {} }));
         return new Response(null, { status: 202 });
       }) as typeof fetch;
-      const q = r.request(), res = await startSend(new Request('https://site.test/api/publish-send', { method: 'POST', headers: { authorization: 'Bearer u' }, body: q.postData() }), { rpc: pgRpc, secret, fetchFn, now: Date.now, deployContext: 'production' });
+      const q = r.request(), res = await startSend(new Request('https://site.test/api/publish-send', { method: 'POST', headers: { authorization: 'Bearer u' }, body: q.postData() }), { rpc: plainRpc, secret, fetchFn, now: Date.now, deployContext: 'production' });
       return r.fulfill({ status: res.status, json: await res.json() });
     });
     p.on('dialog', (d: any) => void d.accept());
@@ -177,7 +186,15 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     if (process.env.W2_SHOT) await mine.screenshot({ path: `${process.env.W2_SHOT}-s2.png` });
     // 올라간 페이스북과 불확실한 인스타그램은 고를 수 없고, 직접 확인한 뒤에만 다시 고를 수 있다
     expect(await mine.getByRole('checkbox').count()).toBe(1);
-    await mine.getByRole('button', { name: '올라가지 않음' }).click();
+    // 매체가 실패를 알려 주기 전에는 '올라가지 않음'을 누를 수 없다
+    const deny = mine.getByRole('button', { name: '올라가지 않음' }), again = () => mine.locator('.alert').getByRole('button', { name: '매체에서 다시 확인' }).click();
+    expect(await deny.count()).toBe(0);
+    await again();
+    await mine.getByText(/NO_ANSWER.*공개 상태를 확인하지 못했습니다/).waitFor();
+    expect(await deny.count()).toBe(0);
+    container = 'ERROR';
+    await again();
+    await deny.click();
     await expect.poll(() => mine.getByRole('checkbox').count()).toBe(2);
     await p.setViewportSize({ width: 390, height: 844 });
     expect(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
@@ -200,12 +217,10 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
       if (path === '/900') return Response.json({ id: '900', from: { id: FB }, permalink_url: '/reel/900/', status: { video_status: 'ready', uploading_phase: { status: 'complete' }, publishing_phase: pub.includes('facebook') ? { status: 'complete', publish_status: 'published' } : { status: 'not_started' } } });
       if (path === `/${IG}/media` && i.method === 'POST') { expect(b).toMatchObject({ media_type: 'REELS', caption: '새해 릴스' }); return Response.json({ id: '77' }); }
       if (path === '/77') { if (pub.includes('instagram') && !live) throw new Error('timeout'); return Response.json({ status_code: live ? 'PUBLISHED' : 'FINISHED' }); }
-      if (path === `/${IG}/media`) return Response.json({ data: [{ id: '78', caption: '새해 릴스', timestamp: new Date().toISOString() }] });
-      if (path === '/78') return Response.json({ id: '78', username: 'white2dental', permalink: 'https://instagram.test/reel/78' });
       throw new Error(`unexpected ${path}`);
     }) as typeof fetch;
     await cx.unroute('**/api/publish-send');
-    const admin = (async () => Response.json({ user_id: U, role: 'owner', is_active: true })) as typeof fetch;
+    reader = reels;
     const runs: Promise<string>[] = [];
     await cx.route('**/api/publish-send', async (r: any) => {
       const fetchFn = (async (u: string, i: RequestInit) => {
@@ -213,12 +228,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
         runs.push(runSend(new Request(u, i), { send: { rpc: pgRpc, url: async (x) => `https://s.test/${x}` }, secret, now: Date.now(), fetchFn: reels, pause: async () => {} }));
         return new Response(null, { status: 202 });
       }) as typeof fetch;
-      const res = await startSend(new Request('https://site.test/api/publish-send', { method: 'POST', headers: { authorization: 'Bearer u' }, body: r.request().postData() }), { rpc: pgRpc, secret, fetchFn, now: Date.now, deployContext: 'production' });
-      return r.fulfill({ status: res.status, json: await res.json() });
-    });
-    await cx.route('**/api/publish-recheck', async (r: any) => {
-      const fetchFn = ((u: string, i: RequestInit) => (u.includes('get_my_admin_profile') ? admin(u) : reels(u, i))) as typeof fetch;
-      const res = await checkSent(new Request('https://site.test/api/publish-recheck', { method: 'POST', headers: { authorization: 'Bearer u' }, body: r.request().postData() }), { rpc: pgRpc, fetchFn, pause: async () => {} });
+      const res = await startSend(new Request('https://site.test/api/publish-send', { method: 'POST', headers: { authorization: 'Bearer u' }, body: r.request().postData() }), { rpc: plainRpc, secret, fetchFn, now: Date.now, deployContext: 'production' });
       return r.fulfill({ status: res.status, json: await res.json() });
     });
     await p.setViewportSize({ width: 1280, height: 900 });
@@ -241,9 +251,26 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     if (process.env.W2_SHOT) await reel.screenshot({ path: `${process.env.W2_SHOT}-r2.png` });
     live = true;
     await reel.locator('.alert').getByRole('button', { name: '매체에서 다시 확인' }).click();
-    await expect.poll(() => reel.getByText('공식 계정에서 공개 확인됨').count()).toBe(2);
-    expect(await reel.getByRole('link', { name: '게시물 보기' }).evaluateAll((a: any[]) => a.map((x) => x.href).sort())).toEqual(['https://instagram.test/reel/78', 'https://www.facebook.com/reel/900/']);
+    // 올라간 사실은 확인됐지만 게시물 번호를 모르므로 공개 확인·링크는 만들지 않는다
+    await reel.getByText('공개 상태를 확인하지 못했습니다').waitFor();
+    expect(sql(`select string_agg(d.channel || d.status || d.public_state || d.external_id, ',' order by d.channel) from public.publish_deliveries d join public.publish_posts x on x.id = d.post_id where x.title = '릴스 시험';`)).toBe('facebookpublishedpublic900,instagrampublishedunknowncontainer:77');
+    expect(await reel.getByRole('link', { name: '게시물 보기' }).evaluateAll((a: any[]) => a.map((x) => x.href))).toEqual(['https://www.facebook.com/reel/900/']);
     expect([pub.sort(), dialogs]).toEqual([['facebook', 'instagram'], 0]);
+    // 6) 화면을 열어 둔 사이 다른 관리자가 풀고 고쳐 다시 확정하면, 옛 화면의 올리기는 새 판에 쓰이지 않는다
+    const old = sql(`insert into public.publish_posts (kind, title, body, created_by) values ('image', '경합 시험', 'A가 본 글', '${U}') returning id;`), obj = `${old}/${crypto.randomUUID()}.jpg`;
+    files.set(obj, c1);
+    as(`insert into storage.objects (bucket_id, name, metadata) values ('publish-media', '${obj}', ${lit({ size: c1.length, mimetype: 'image/jpeg', eTag: `"${obj}"` })});`);
+    const mid = as(`select public.publish_add_media('${old}', '${obj}');`).trim();
+    sql(`select public.svc_publish_media_checked('${mid}', '${U}', '"${obj}"', ${c1.length}, '{"sha256":"${'a'.repeat(64)}","width":1080,"height":1350}');`);
+    as(`select public.publish_confirm('${old}', true, '{facebook}');`);
+    await p.reload();
+    const race = p.locator('section', { has: p.getByRole('heading', { name: '경합 시험' }) });
+    await race.getByRole('button', { name: '선택한 매체에 올리기' }).waitFor();
+    as(`select public.publish_close('${old}', 'draft');`); as(`select public.publish_save('${old}', null, '경합 시험', 'B가 고친 글');`); as(`select public.publish_confirm('${old}', true, '{facebook}');`);
+    for (const n of ['인스타그램', '스레드']) await race.getByLabel(n).uncheck();
+    await race.getByRole('button', { name: '선택한 매체에 올리기' }).click();
+    await p.getByText(/그사이 내용이나 상태가 바뀌었습니다/).waitFor();
+    expect([sql(`select count(*) from public.publish_deliveries where post_id = '${old}';`), pub.length]).toEqual(['0', 2]);
     await p.setViewportSize({ width: 390, height: 844 });
     expect(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     if (process.env.W2_SHOT) await reel.screenshot({ path: `${process.env.W2_SHOT}-r3.png` });

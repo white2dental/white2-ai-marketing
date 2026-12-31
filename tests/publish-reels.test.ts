@@ -4,6 +4,8 @@ import { sendClaimed, type CheckTarget, type Post } from '../netlify/lib/publish
 import { metaAdapter, type MetaChannel } from '../netlify/lib/publishing/meta';
 import { checkSent } from '../netlify/lib/publishing/send';
 import type { Rpc } from '../netlify/lib/worker/engine';
+import { canDeny } from '../src/modules/publishing/postView';
+import type { PostDelivery } from '../src/services/publishService';
 
 const IG = '17841400249890063', FB = '1421533938069657', TOKEN = 'virtual-meta-token', ID = '11111111-1111-4111-8111-111111111111';
 const reel: Post = { delivery_id: 'D', kind: 'video', title: '내부 제목', body: '새해 릴스', media: [{ path: 'p/0.mp4', mime: 'video/mp4', size: 1, width: 1080, height: 1920, duration_ms: 20000, sha256: 'a' }] };
@@ -94,6 +96,8 @@ it('페이스북 릴스: 준비 실패는 안 보냄, 공개 요청 뒤에는 �
   expect((await after(lost, () => video(null))).out).toMatchObject({ status: 'uncertain', error: 'NO_ANSWER' });
   expect((await after(() => err(200, 403), () => video(null))).out).toMatchObject({ status: 'rejected', error: 'PERMISSION_DENIED' });
   expect((await after(() => err(200, 403), () => video('published'))).out).toMatchObject({ status: 'published' });
+  // 거부라고 답했어도 공개 처리가 시작됐으면 거부로 보지 않는다
+  expect((await after(() => err(200, 403), () => video(null, { publishing_phase: { status: 'in_progress' } }))).out).toMatchObject({ status: 'uncertain' });
   expect((await after(() => err(200, 403), lost)).out).toMatchObject({ status: 'uncertain' });
   expect((await after(ok, () => video('error'))).out).toMatchObject({ status: 'rejected', error: 'MEDIA_REJECTED' });
   // 초안·예약 상태는 공개가 아니다
@@ -104,15 +108,15 @@ it('페이스북 릴스: 준비 실패는 안 보냄, 공개 요청 뒤에는 �
 
 const check = (channel: MetaChannel, t: Partial<CheckTarget>, over: Over) => {
   const w = world(over);
-  return metaAdapter(channel, { fetchFn: w.fetchFn, pause: async () => {} }).check!({ kind: 'video', body: '새해 릴스', ref: '77', external_id: null, started_at: '2027-01-01T00:00:00Z', ...t }).then((r) => { expect(w.posts).toEqual([]); return r; });
+  return metaAdapter(channel, { fetchFn: w.fetchFn, pause: async () => {} }).check!({ kind: 'video', ref: '77', external_id: null, ...t }).then((r) => { expect(w.posts).toEqual([]); return r; });
 };
-const list = (...x: [string, string, string][]) => ({ 'GET /77': () => Response.json({ status_code: 'PUBLISHED' }), [`GET /${IG}/media`]: () => Response.json({ data: x.map(([id, caption, timestamp]) => ({ id, caption, timestamp })) }) });
-
-it('재조회(인스타그램): 읽기만 하고, 하나로 특정될 때만 게시물을 연결한다', async () => {
-  const now = '2027-01-01T00:01:00+0000';
-  expect(await check('instagram', {}, list(['78', '새해 릴스', now], ['79', '다른 글', now], ['80', '새해 릴스', '2026-12-01T00:00:00+0000']))).toMatchObject({ published: true, state: 'public', external_id: '78' });
-  expect(await check('instagram', {}, list(['78', '새해 릴스', now], ['79', '새해 릴스', now]))).toEqual({ published: true, state: 'unknown', external_id: 'container:77' });
-  expect(await check('instagram', {}, { 'GET /77': () => Response.json({ status_code: 'FINISHED' }) })).toEqual({ published: false, state: 'unknown' });
+it('재조회(인스타그램): 비슷한 게시물을 찾아 짐작하지 않는다. 실패·만료만 안 올라간 근거다', async () => {
+  // 계정의 게시물 목록은 아예 읽지 않는다(읽으면 가짜 서버가 던진다). 같은 글·빈 글·목록 누락과 상관없이 번호를 지어내지 않는다
+  const st = (s: string) => ({ 'GET /77': () => Response.json({ status_code: s }) });
+  expect(await check('instagram', {}, st('PUBLISHED'))).toEqual({ published: true, state: 'unknown', external_id: 'container:77' });
+  expect(await check('instagram', { ref: null, external_id: 'container:77' }, st('PUBLISHED'))).toEqual({ published: true, state: 'unknown', external_id: 'container:77' });
+  for (const s of ['FINISHED', 'IN_PROGRESS']) expect(await check('instagram', {}, st(s))).toEqual({ published: false, state: 'unknown' });
+  for (const s of ['ERROR', 'EXPIRED']) expect(await check('instagram', {}, st(s))).toEqual({ published: false, state: 'not_public' });
   expect(await check('instagram', { ref: null }, {})).toEqual({ published: false, state: 'unknown' });
   expect(await check('instagram', { external_id: '78' }, { 'GET /78': () => err(100) })).toMatchObject({ published: true, state: 'not_public' });
 });
@@ -128,7 +132,7 @@ it('재조회(페이스북): 우리 페이지의 공개 영상·게시물만 공
 });
 
 it('다시 확인 요청: 관리자만, 대상이 있을 때만, 응답에 내부 값이 없다', async () => {
-  const go = async (role: string, target: unknown = { channel: 'facebook', kind: 'video', body: '', ref: '900', external_id: null, started_at: '2027-01-01T00:00:00Z' }, id: unknown = ID) => {
+  const go = async (role: string, target: unknown = { channel: 'facebook', kind: 'video', ref: '900', external_id: null }, id: unknown = ID) => {
     const w = world({ 'GET /900': () => video('published') }), calls: string[] = [];
     const rpc = { call: async (fn: string) => { calls.push(fn); if (target instanceof Error) throw target; return fn.endsWith('target') ? target : 'published'; } } as unknown as Rpc;
     const fetchFn = ((u: string, i: RequestInit) => (u.includes('get_my_admin_profile') ? Promise.resolve(Response.json({ user_id: 'U', role, is_active: true })) : w.fetchFn(u, i))) as typeof fetch;
@@ -140,4 +144,9 @@ it('다시 확인 요청: 관리자만, 대상이 있을 때만, 응답에 내�
   expect(await go('admin', undefined, 'x')).toMatchObject({ status: 400, calls: [] });
   expect(await go('admin', new Error('nothing to check'))).toMatchObject({ status: 409 });
   expect(await go('admin', { channel: 'youtube' })).toMatchObject({ status: 409, body: { error: 'UNSUPPORTED' } });
+});
+
+it('화면: 다시 읽을 번호가 있으면 매체가 실패를 알려 준 뒤에만 "올라가지 않음"을 누를 수 있다', () => {
+  const d = (o: Partial<PostDelivery>) => canDeny({ status: 'uncertain', tracked: true, error: 'STILL_PROCESSING', ...o } as PostDelivery);
+  expect([d({}), d({ public_state: 'processing' }), d({ public_state: 'unknown' }), d({ error: 'NO_ANSWER', public_state: 'unknown' }), d({ public_state: 'not_public' }), d({ tracked: false })]).toEqual([false, false, false, false, true, true]);
 });

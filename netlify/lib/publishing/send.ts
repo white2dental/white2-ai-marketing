@@ -21,20 +21,22 @@ export interface StartDeps { rpc: Rpc | null; secret: string | null; fetchFn: ty
 export async function startSend(req: Request, d: StartDeps): Promise<Response> {
   const token = bearer(req);
   if (!token) return json(401, { error: 'unauthorized' });
-  const b = (await req.json().catch(() => null)) as { post_id?: unknown; channel?: unknown } | null;
+  const b = (await req.json().catch(() => null)) as { post_id?: unknown; channel?: unknown; confirm_id?: unknown; approved?: unknown } | null;
   const channel = META_CHANNELS.find((c) => c === b?.channel);
   if (typeof b?.post_id !== 'string' || !UUID.test(b.post_id) || !channel) return json(400, { error: 'INVALID_INPUT' });
   const user = await verifyAdmin(token, d.fetchFn);
   if (user === 'unreachable') return json(502, { error: 'AUTH_UNREACHABLE' });
   if (!user) return json(401, { error: 'unauthorized' });
   if (user.role !== 'admin' && user.role !== 'owner') return json(403, { error: 'forbidden' });
+  // 어느 확정본을 보고 누른 것인지 모르면 올리지 않는다
+  if (typeof b.confirm_id !== 'string' || !UUID.test(b.confirm_id)) return json(409, { error: 'CHANGED' });
   // 미리보기 배포에서 실제 계정에 올리지 않게 한다
   if (d.deployContext !== 'production') return json(409, { error: 'NOT_PRODUCTION' });
   if (!d.rpc || !validSecret(d.secret) || !snsConfigured(channel)) return json(503, { error: 'NOT_CONFIGURED' });
 
   let post: Post;
   try {
-    const r = await claimPost(d.rpc, channel, b.post_id, user.userId);
+    const r = await claimPost(d.rpc, channel, b.post_id, user.userId, { id: b.confirm_id, approved: b.approved === true });
     if ('blocked' in r) return json(409, { error: 'ALREADY_SENT', by: r.blocked });
     post = r;
   } catch (e) {

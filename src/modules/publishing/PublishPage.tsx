@@ -8,13 +8,13 @@ import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
 import { addFiles, arrangeMedia, CHANNELS, checkMedia, closePost, confirmPost, createPost, kindOf, listPosts, mediaBlob, publishingOn, recheckDelivery, resolveDelivery, savePost, SENDABLE, sendPost, type PostChannel, type PostMedia, type PublishPost } from '../../services/publishService';
 import { useAsyncData } from '../collaboration/useAsyncData';
-import { canSend, CHANNEL_NAME, channelState, fileError, inProgress, mixedRatio, moveUp, processing, unclear } from './postView';
+import { canDeny, canSend, CHANNEL_NAME, channelState, fileError, inProgress, mixedRatio, moveUp, unclear } from './postView';
 
 type Act = (fn: () => Promise<void>) => Promise<boolean>;
 
 /** 한 매체가 안 되어도 나머지는 올린다 */
-async function sendAll(id: string, channels: PostChannel[]): Promise<void> {
-  const r = await Promise.allSettled(channels.map((c) => sendPost(id, c)));
+async function sendAll(id: string, channels: PostChannel[], confirmId: string | null | undefined, approved: (c: PostChannel) => boolean): Promise<void> {
+  const r = await Promise.allSettled(channels.map((c) => sendPost(id, c, confirmId, approved(c))));
   const bad = r.flatMap((x, i) => (x.status === 'rejected' ? [`${CHANNEL_NAME[channels[i]]}: ${x.reason instanceof Error ? x.reason.message : String(x.reason)}`] : []));
   if (bad.length) throw new DataError('invalid', bad.join(' / '));
 }
@@ -189,7 +189,7 @@ function ConfirmRow({ post: p, busy, act, on }: { post: PublishPost; busy: boole
       {fit.map((c) => (
         <label key={c}><input type="checkbox" checked={goal.includes(c)} disabled={busy} onChange={(e) => setGoal(e.target.checked ? [...goal, c] : goal.filter((x) => x !== c))} /> {CHANNEL_NAME[c]}에 바로 올리기</label>
       ))}
-      <button className="btn btn-primary" disabled={busy || !safe} onClick={() => void act(async () => { await confirmPost(p.id, safe, goNow, p.updated_at); await sendAll(p.id, goNow); })}>{goNow.length ? '확정하고 바로 공개로 올리기' : '이대로 확정'}</button>
+      <button className="btn btn-primary" disabled={busy || !safe} onClick={() => void act(async () => { const confirmed = await confirmPost(p.id, safe, goNow, p.updated_at); await sendAll(p.id, goNow, confirmed, () => true); })}>{goNow.length ? '확정하고 바로 공개로 올리기' : '이대로 확정'}</button>
     </div>
   );
 }
@@ -201,20 +201,21 @@ function SendPanel({ post: p, busy, act, on }: { post: PublishPost; busy: boolea
   const picked = able.filter((c) => !off.includes(c));
   const send = () => {
     // 확정할 때 이미 승인한 매체는 다시 묻지 않는다
-    if (picked.some((c) => !p.approved_channels?.includes(c)) && !window.confirm(`${picked.map((c) => CHANNEL_NAME[c]).join(', ')}에 지금 공개로 올릴까요?\n올린 뒤에는 이 화면에서 지울 수 없습니다.`)) return;
-    void act(() => sendAll(p.id, picked));
+    const approved = (c: PostChannel) => p.approved_channels?.includes(c) ?? false;
+    if (!picked.every(approved) && !window.confirm(`${picked.map((c) => CHANNEL_NAME[c]).join(', ')}에 지금 공개로 올릴까요?\n올린 뒤에는 이 화면에서 지울 수 없습니다.`)) return;
+    void act(() => sendAll(p.id, picked, p.confirm_id, approved));
   };
   return (
     <>
       {unclear(p).map((d) => (
         <div key={d.id} className="alert alert-warning">
-          <div>{CHANNEL_NAME[d.channel]}에 올라갔는지 확실하지 않습니다. 먼저 “매체에서 다시 확인”을 눌러 주세요. 그래도 알 수 없으면 매체를 직접 열어 확인한 뒤 정리해 주세요.</div>
+          <div>{CHANNEL_NAME[d.channel]}에 올라갔는지 확실하지 않습니다. 먼저 “매체에서 다시 확인”을 눌러 주세요. {canDeny(d) ? '그래도 알 수 없으면 매체를 직접 열어 확인한 뒤 정리해 주세요.' : '매체가 실패나 만료(인스타그램은 24시간)를 알려 주기 전에는 두 번 올라가지 않도록 다시 올리기를 막아 둡니다.'}</div>
           <div className="row-gap">
             <button className="btn btn-sm" disabled={busy} onClick={() => void act(() => recheckDelivery(d.id))}>매체에서 다시 확인</button>
             {d.status === 'uncertain' && (
               <>
                 <button className="btn btn-sm" disabled={busy} onClick={() => void act(() => resolveDelivery(d.id, true))}>올라가 있음</button>
-                {!processing(d) && <button className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm(`${CHANNEL_NAME[d.channel]}에 이 게시물이 없는 것을 직접 확인했나요? 다시 올릴 수 있게 됩니다.`)) void act(() => resolveDelivery(d.id, false)); }}>올라가지 않음</button>}
+                {canDeny(d) && <button className="btn btn-sm" disabled={busy} onClick={() => { if (window.confirm(`${CHANNEL_NAME[d.channel]}에 이 게시물이 없는 것을 직접 확인했나요? 다시 올릴 수 있게 됩니다.`)) void act(() => resolveDelivery(d.id, false)); }}>올라가지 않음</button>}
               </>
             )}
           </div>

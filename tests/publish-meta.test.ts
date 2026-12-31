@@ -116,7 +116,7 @@ const start = async (o: { role?: string; claim?: unknown; run?: number; body?: u
   let sent: Request | null = null;
   const rpc = { call: async (fn: string, a: Record<string, unknown>) => {
     calls.push(fn + (a.p_error ? `:${a.p_error}` : ''));
-    if (fn === 'svc_publish_claim') { if (o.claim instanceof Error) throw o.claim; return o.claim ?? post(); }
+    if (fn === 'svc_publish_claim') { expect(a).toMatchObject({ p_confirm_id: ID, p_approved: true }); if (o.claim instanceof Error) throw o.claim; return o.claim ?? post(); }
     if (o.finish) throw o.finish;
     return null;
   } } as unknown as Rpc;
@@ -125,7 +125,7 @@ const start = async (o: { role?: string; claim?: unknown; run?: number; body?: u
     sent = new Request(u, i);
     return new Response(null, { status: o.run ?? 202 });
   }) as typeof fetch;
-  const req = new Request('https://site.test/api/publish-send', { method: 'POST', headers: { authorization: 'Bearer u' }, body: JSON.stringify(o.body ?? { post_id: ID, channel: 'facebook' }) });
+  const req = new Request('https://site.test/api/publish-send', { method: 'POST', headers: { authorization: 'Bearer u' }, body: JSON.stringify(o.body ?? { post_id: ID, channel: 'facebook', confirm_id: ID, approved: true }) });
   const res = await startSend(req, { rpc, secret: SECRET, fetchFn, now: () => 1000, deployContext: o.ctx === undefined ? 'production' : o.ctx });
   return { status: res.status, body: await res.json(), calls, sent: sent as Request | null };
 };
@@ -133,9 +133,9 @@ const start = async (o: { role?: string; claim?: unknown; run?: number; body?: u
 it('시작: 관리자·운영 배포·연결된 매체만, 올릴 수 없는 이유는 바로 알린다', async () => {
   expect(await start()).toMatchObject({ status: 202, calls: ['svc_publish_claim'] });
   for (const [o, status, error] of [
-    [{ role: 'editor' }, 403, 'forbidden'], [{ ctx: 'deploy-preview' }, 409, 'NOT_PRODUCTION'], [{ ctx: null }, 409, 'NOT_PRODUCTION'], [{ body: { post_id: ID, channel: 'youtube' } }, 400, 'INVALID_INPUT'], [{ body: { post_id: 'x', channel: 'facebook' } }, 400, 'INVALID_INPUT'],
+    [{ role: 'editor' }, 403, 'forbidden'], [{ ctx: 'deploy-preview' }, 409, 'NOT_PRODUCTION'], [{ ctx: null }, 409, 'NOT_PRODUCTION'], [{ body: { post_id: ID, channel: 'youtube' } }, 400, 'INVALID_INPUT'], [{ body: { post_id: ID, channel: 'facebook' } }, 409, 'CHANGED'], [{ body: { post_id: 'x', channel: 'facebook' } }, 400, 'INVALID_INPUT'],
   ] as const) expect(await start(o)).toMatchObject({ status, body: { error }, calls: [], sent: null });
-  for (const [claim, error] of [[new Error('publishing is off'), 'SWITCH_OFF'], [new Error('not fit: 글이 500자를 넘습니다'), 'NOT_READY'], [new Error('post is draft'), 'CHANGED'], [{ blocked: 'published' }, 'ALREADY_SENT']] as const) {
+  for (const [claim, error] of [[new Error('publishing is off'), 'SWITCH_OFF'], [new Error('not fit: 글이 500자를 넘습니다'), 'NOT_READY'], [new Error('post is draft'), 'CHANGED'], [new Error('content changed after confirm'), 'CHANGED'], [new Error('content changed: channel not approved'), 'CHANGED'], [{ blocked: 'published' }, 'ALREADY_SENT']] as const) {
     expect(await start({ claim })).toMatchObject({ status: 409, body: { error }, sent: null });
   }
   vi.stubEnv('FACEBOOK_PAGE_ACCESS_TOKEN', '');

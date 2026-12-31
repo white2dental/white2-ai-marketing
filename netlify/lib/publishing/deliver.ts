@@ -22,7 +22,7 @@ export class Unsure extends Error {
   constructor(readonly code: string) { super(code); }
 }
 /** 다시 읽을 때 쓰는 값. ref 는 공개 요청 직전에 남긴 매체 쪽 번호(컨테이너·영상) */
-export type CheckTarget = { kind: Post['kind']; body: string; ref: string | null; external_id: string | null; started_at: string };
+export type CheckTarget = { kind: Post['kind']; ref: string | null; external_id: string | null };
 /** published: 이번 요청이 게시로 이어진 것이 확인됨. state: 공식 계정에서 지금 공개로 보이는지. processing: 아직 처리 중이라 나중에 공개될 수 있음 */
 export type Checked = { published: boolean; state: 'public' | 'not_public' | 'processing' | 'unknown'; external_id?: string | null; permalink?: string | null };
 export interface Adapter<T = unknown> {
@@ -40,8 +40,8 @@ export type Outcome = { status: 'published' | 'not_sent' | 'rejected' | 'uncerta
 export type SendDeps = { rpc: Rpc; url: (path: string) => Promise<string> };
 const codeOf = (e: unknown, fallback: string) => ((e instanceof Rejected || e instanceof Unsure) && /^[A-Z0-9_]{1,60}$/.test(e.code) ? e.code : fallback);
 
-export const claimPost = (rpc: Rpc, channel: Channel, postId: string, userId: string) =>
-  rpc.call<Post | { blocked: string }>('svc_publish_claim', { p_post_id: postId, p_channel: channel, p_user: userId }, { timeoutMs: 8000 });
+export const claimPost = (rpc: Rpc, channel: Channel, postId: string, userId: string, confirm?: { id: string; approved: boolean }) =>
+  rpc.call<Post | { blocked: string }>('svc_publish_claim', { p_post_id: postId, p_channel: channel, p_user: userId, ...(confirm ? { p_confirm_id: confirm.id, p_approved: confirm.approved } : {}) }, { timeoutMs: 8000 });
 
 export async function deliver<T>(d: SendDeps, adapter: Adapter<T>, postId: string, userId: string): Promise<Outcome> {
   const post = await claimPost(d.rpc, adapter.channel, postId, userId);
@@ -73,7 +73,6 @@ export async function sendClaimed<T>(d: SendDeps, adapter: Adapter<T>, post: Pos
     }
   };
 
-  const startedAt = new Date().toISOString();
   let prepared: T;
   try {
     prepared = await adapter.prepare(post, d.url);
@@ -97,6 +96,6 @@ export async function sendClaimed<T>(d: SendDeps, adapter: Adapter<T>, post: Pos
   const out = await finish('published', r, null);
   if (!adapter.check) return out;
   // 번호를 받은 것과 별개로 공식 계정에서 보이는지 읽는다. 실패해도 게시 기록은 그대로다
-  const seen = await recheck(d.rpc, adapter as Adapter, post.delivery_id, { kind: post.kind, body: post.body, ref: adapter.ref?.(prepared) ?? null, external_id: r.external_id, started_at: startedAt }).catch(() => null);
+  const seen = await recheck(d.rpc, adapter as Adapter, post.delivery_id, { kind: post.kind, ref: adapter.ref?.(prepared) ?? null, external_id: r.external_id }).catch(() => null);
   return seen?.permalink ? ({ ...out, permalink: seen.permalink } as Outcome) : out;
 }
