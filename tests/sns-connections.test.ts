@@ -1,6 +1,7 @@
 // 공식 API 읽기 전용: 전부 모의 응답, 실제 계정 호출 없음.
 import { readFileSync } from 'node:fs';
 import { createElement as h } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 // @ts-expect-error 타입 없음
 import { act, create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -145,7 +146,7 @@ describe('화면', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     let view = null as ReturnType<typeof create>;
-    await act(async () => { view = create(h(SnsConnectionsPage)); });
+    await act(async () => { view = create(h(MemoryRouter, null, h(SnsConnectionsPage))); });
     return view;
   };
 

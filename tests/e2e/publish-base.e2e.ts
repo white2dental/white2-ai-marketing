@@ -1,0 +1,147 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/** 업로드 준비: 실제 브라우저 화면 + 실제 DB 함수 + 실제 서버 확인 코드. 저장소만 메모리로 흉내 낸다. 매체 호출 없음 */
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createServer } from 'vite';
+import { expect, it } from 'vitest';
+import { deliver } from '../../netlify/lib/publishing/deliver';
+import { readMedia } from '../../netlify/lib/publishing/mediaInfo';
+import { checkMedia } from '../../netlify/lib/publishing/mediaStore';
+import { e2eEnabled, pgRpc, sql } from './pgRpc';
+
+const SB = 'http://127.0.0.1:9', U = '00000000-0000-0000-0000-0000000000d1', NOW = '2026-12-31T00:00:00Z';
+const lit = (v: unknown): string => (v == null ? 'null' : Array.isArray(v) ? `'{${v.join(',')}}'` : typeof v === 'object' ? `$s$${JSON.stringify(v)}$s$` : `$s$${v}$s$`);
+const as = (s: string) => sql(`select set_config('request.jwt.claim.sub', '${U}', false); set role authenticated; ${s}`).split('\n').slice(1).join('\n');
+const pw: any = e2eEnabled ? createRequire(import.meta.url)('playwright') : null;
+const files = new Map<string, Buffer>();
+const page = (headline: string) => ({ template: 'headline', texts: { headline, body: '본문' } });
+const layout = { schema: 'w2.layout.v1', format: { ratio: '4:5', width: 1080, height: 1350 }, brand: { primary: '#6B4E1E', accent: '#8F6A24', ink: '#3A3732', paper: '#FBF6EA', name: '치과' }, pages: [page('첫 장'), page('둘째 장')] };
+const png = (color: string, size: string) => execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', `color=${color}:s=${size}`, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-']);
+
+it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담기 → 순서·빼기·고치기 → 확정 → 가짜 매체로 1회 전송', async () => {
+  sql(`insert into auth.users (id) values ('${U}'); insert into public.admin_users (user_id, email, role, is_active) values ('${U}', 'o', 'owner', true);`);
+  const room = sql(`insert into public.ai_rooms (title, status, turn, is_live, created_by) values ('송년', 'idle', 4, true, '${U}') returning id;`);
+  sql(`insert into public.ai_room_productions (room_id, round, status) values ('${room}', 1, 'started');`);
+  Object.assign(process.env, { VITE_SUPABASE_URL: SB, VITE_SUPABASE_ANON_KEY: 'test-anon' });
+  const vite = await createServer({ server: { port: 0 }, logLevel: 'error' }), br = await pw.chromium.launch();
+  await vite.listen();
+  try {
+    const cx = await br.newContext();
+    await cx.addInitScript((s: string) => localStorage.setItem('sb-127-auth-token', s),
+      JSON.stringify({ access_token: `e.${Buffer.from(JSON.stringify({ sub: U })).toString('base64url')}.s`, refresh_token: 'r', expires_at: 2e9, user: { id: U } }));
+    const camp = { id: 'C', content_id: 'K', title: '송년 인사', channel: 'instagram_feed', stage: 'approved', status: 'ready', round: 1, auto_approve: true, blocked_reason: null, created_at: NOW, updated_at: NOW, tasks: {} };
+    // 단톡방 쪽 자료는 고정값, 업로드 준비(publish_*)는 모두 실제 DB
+    const fixed: Record<string, () => unknown> = {
+      ai_rooms: () => [{ id: room, title: '송년', status: 'idle', round: 1, turn: 4, speaking: null, is_live: true, error_code: null, updated_at: NOW }],
+      ai_room_messages: () => [{ round: 1, turn: 4, speaker: 'gpt', kind: 'conclusion', body: '두 장으로 만듭니다', is_mock: false, created_at: NOW }],
+      ai_room_productions: () => [{ round: 1, status: 'started', campaign_id: 'C', error: null, edits: [], confirmed_at: sql(`select confirmed_at from public.ai_room_productions where room_id = '${room}';`) || null }],
+      system_settings: () => [{ value: { enabled: true } }], studio_campaigns: () => [{ post: { caption: '감사합니다', cta: '새해 복 많이 받으세요', hashtags: ['송년'] } }],
+      studio_campaign_list: () => [camp], studio_get: () => ({ content: { current_version_id: 'V' }, versions: [{ id: 'V', body: layout }] }),
+      room_confirm: () => (sql(`update public.ai_room_productions set confirmed_at = now() where room_id = '${room}';`), null),
+    };
+    let checks = true;
+    await cx.route(`${SB}/**`, async (r: any) => {
+      const rq = r.request(), pn = new URL(rq.url()).pathname, name = pn.split('/').pop()!, path = pn.split('/publish-media/')[1];
+      if (pn === '/auth/v1/user') return r.fulfill({ json: { id: U } });
+      if (fixed[name]) return r.fulfill({ json: fixed[name]() });
+      if (pn.startsWith('/rest/v1/rpc/')) {
+        const a = Object.entries(rq.postDataJSON() ?? {}).map(([k, v]) => `${k} => ${lit(v)}`).join(', ');
+        try {
+          return await r.fulfill({ contentType: 'application/json', body: as(`select coalesce(to_jsonb(public.${name}(${a})), 'null')::text;`).trim() || 'null' });
+        } catch (e) {
+          return r.fulfill({ status: 400, json: { message: /ERROR: {2}(.*)/.exec(String((e as Error).message))?.[1] ?? 'x' } });
+        }
+      }
+      if (rq.method() === 'POST') {
+        const f = (await new Response(rq.postDataBuffer(), { headers: rq.headers() }).formData()).get('') as File, b = Buffer.from(await f.arrayBuffer());
+        as(`insert into storage.objects (bucket_id, name, metadata) values ('publish-media', '${path}', ${lit({ size: b.length, mimetype: f.type, eTag: `"${path}"` })});`);
+        files.set(path, b);
+        return r.fulfill({ json: {} });
+      }
+      if (rq.method() === 'DELETE') {
+        for (const p of rq.postDataJSON().prefixes) { as(`delete from storage.objects where name = '${p}';`); files.delete(p); }
+        return r.fulfill({ json: [] });
+      }
+      return r.fulfill({ body: files.get(path) });
+    });
+    await cx.route('**/api/publish-media-check', async (r: any) => {
+      if (!checks) return r.fulfill({ status: 502, json: {} });
+      const fetchFn = (async (u: string) => { const p = u.split('/publish-media/')[1]; return new Response(new Uint8Array(files.get(p)!), { headers: { etag: `"${p}"` } }); }) as never;
+      const res = await checkMedia({ rpc: pgRpc, fetchFn, supabaseUrl: SB, serviceKey: 'test' }, r.request().postDataJSON().media_id, U);
+      return r.fulfill({ status: res.ok ? 200 : 409, json: res });
+    });
+    const p = await cx.newPage(), base = vite.resolvedUrls!.local[0], button = (name: string | RegExp) => p.getByRole('button', { name, exact: typeof name === 'string' });
+    const one = (q: string) => sql(`select ${q} from public.publish_posts where source_room_id = '${room}' and status <> 'cancelled';`);
+
+    // 1) 단톡방에서 확정. 파일 확인 서버가 한 번 실패해도 확정은 남고, 버튼으로 이어서 마친다
+    checks = false;
+    await p.goto(`${base}collaboration/room?id=${room}`);
+    await button('이대로 확정').click();
+    await p.getByText(/확정했습니다. 다만 업로드 준비로 옮기지 못했습니다/).waitFor();
+    expect(one('status')).toBe('draft');
+    checks = true;
+    await button('업로드 준비 열기').click();
+    await p.getByRole('heading', { name: '송년 인사' }).waitFor();
+    expect(one('status || body')).toBe('confirmed감사합니다\n\n새해 복 많이 받으세요\n\n#송년');
+    expect(sql(`select string_agg(position || check_status || width || 'x' || height, ',' order by position) from public.publish_media;`)).toBe('1verified1080x1350,2verified1080x1350');
+    expect([files.size, sql(`select count(*) from storage.objects where bucket_id = 'publish-media';`)]).toEqual([2, '2']);
+    expect(await p.getByText('조건 맞음 · 업로드 미연동').count()).toBe(3);
+    // 이미지는 너비 1440 이하 JPG 로 저장되고 실제 글자 카드가 그려져 있다
+    const [c1, c2] = [...files.values()];
+    for (const b of [c1, c2]) expect(readMedia(b, 'image/jpeg')).toEqual({ width: 1080, height: 1350 });
+    expect(c1.equals(c2)).toBe(false);
+    if (process.env.W2_SHOT) writeFileSync(`${process.env.W2_SHOT}-c.jpg`, c1);
+
+    // 2) 다른 곳에서 만든 이미지를 직접 담는다
+    await p.locator('input[type=file]').first().setInputFiles([{ name: 'a.png', mimeType: 'image/png', buffer: png('red', '2000x2500') }, { name: 'b.png', mimeType: 'image/png', buffer: png('blue', '800x800') }]);
+    await p.getByLabel(/^제목/).fill('직접 담기');
+    await p.getByLabel(/^게시글/).fill('문의 010-1234-5678');
+    await button('업로드 준비에 담기').click();
+    await p.getByText(/휴대폰 번호·주민등록번호/).waitFor();
+    await p.getByLabel(/^게시글/).fill('새해 인사');
+    await button('업로드 준비에 담기').click();
+    const mine = p.locator('section', { has: p.getByRole('heading', { name: '직접 담기' }) });
+    await mine.getByRole('checkbox').waitFor();
+    const sizes = () => sql(`select string_agg(m.width || 'x' || m.height, ',' order by m.position) from public.publish_media m join public.publish_posts p on p.id = m.post_id where p.title = '직접 담기';`);
+    expect(sizes()).toBe('1440x1800,800x800');
+    await mine.getByRole('button', { name: '2번째를 앞으로' }).click();
+    await expect.poll(sizes).toBe('800x800,1440x1800');
+    // 목록이 새로 올 때까지는 잠겨 있다(옛 순서를 보고 누르면 다른 파일이 빠진다). Playwright 는 처음 찾은 버튼을 붙잡으므로 풀린 뒤 다시 찾는다
+    expect(await mine.getByRole('button', { name: '1번째 빼기' }).isEnabled()).toBe(false);
+    await expect.poll(() => mine.getByRole('button', { name: '1번째 빼기' }).isEnabled()).toBe(true);
+    await mine.getByRole('button', { name: '1번째 빼기' }).click();
+    await expect.poll(sizes).toBe('1440x1800');
+    await expect.poll(() => files.size).toBe(3);
+    await mine.getByRole('button', { name: '글 고치기' }).click();
+    await mine.getByLabel(/^게시글/).fill('고친 글');
+    await mine.getByRole('button', { name: '글 저장' }).click();
+    await mine.getByRole('checkbox').check();
+    if (process.env.W2_SHOT) { await p.screenshot({ path: `${process.env.W2_SHOT}-d.png`, fullPage: true }); await p.setViewportSize({ width: 390, height: 844 }); await p.screenshot({ path: `${process.env.W2_SHOT}-m.png`, fullPage: true }); }
+    expect(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await mine.getByRole('button', { name: '이대로 확정' }).click();
+    await mine.getByText('확정됨').waitFor();
+
+    // 3) 전송 절차(가짜 매체): 동시에 눌러도 한 번만 나가고, 다시 보낼 수 없다
+    const id = sql(`select id from public.publish_posts where title = '직접 담기';`);
+    let sent = 0;
+    const fake = { channel: 'facebook' as const, prepare: async (x: { media: { path: string }[] }, url: (s: string) => Promise<string>) => url(x.media[0].path), publish: async () => ({ external_id: `F${++sent}`, permalink: 'https://facebook.test/1' }) };
+    const go = () => deliver({ rpc: pgRpc, url: async (s) => s }, fake, id, U);
+    await expect(go()).rejects.toThrow(/publishing is off/);
+    sql(`update public.system_settings set value = value || '{"publishing":true}' where key = 'automation.switches';`);
+    const both = await Promise.all([go(), go(), go()]);
+    expect(both.map((x) => x.status).sort()).toEqual(['blocked', 'blocked', 'published']);
+    expect(await go()).toEqual({ status: 'blocked', by: 'published' });
+    expect(sent).toBe(1);
+    await p.reload();
+    await mine.getByRole('link', { name: '게시물 보기' }).waitFor();
+    expect(await mine.getByRole('button', { name: '확정 풀고 고치기' }).count()).toBe(0);
+  } finally {
+    await br.close();
+    await vite.close();
+  }
+}, 90_000);
+
+it('영상 미리보기에 필요한 CSP 가 있다', () => {
+  expect(readFileSync('netlify.toml', 'utf8')).toContain("media-src 'self' blob:");
+});

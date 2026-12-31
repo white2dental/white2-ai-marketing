@@ -1,0 +1,119 @@
+import { rasterize, toPostJpeg } from '../lib/studio/export';
+import { renderPage } from '../lib/studio/render';
+import { requireSupabase } from '../lib/supabase';
+import { DataError, toDataError } from './errors';
+import { loadDraft } from './roomService';
+
+/** 업로드 꾸러미: 완성된 이미지·영상과 글. 실제 게시 기능은 아직 없다 */
+export const CHANNELS = ['instagram', 'facebook', 'threads', 'youtube', 'tiktok'] as const;
+export type PostChannel = (typeof CHANNELS)[number];
+export type PostKind = 'image' | 'video';
+export interface PostMedia { id: string; path: string; mime: string; size: number; check: 'pending' | 'verified' | 'failed'; error: string | null; width: number | null; height: number | null; duration_ms: number | null }
+export interface PostDelivery { id: string; channel: PostChannel; status: 'preparing' | 'sending' | 'published' | 'not_sent' | 'rejected' | 'uncertain'; permalink: string | null; error: string | null; started_at: string }
+export interface PublishPost {
+  id: string;
+  kind: PostKind;
+  title: string;
+  body: string;
+  status: 'draft' | 'confirmed';
+  source_room_id: string | null;
+  source_round: number | null;
+  confirmed_at: string | null;
+  updated_at: string;
+  issues: { common: string[]; channels: Record<PostChannel, string[]> };
+  media: PostMedia[];
+  deliveries: PostDelivery[];
+}
+
+const BUCKET = 'publish-media';
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+
+async function rpc<T>(fn: string, args?: Record<string, unknown>): Promise<T> {
+  const { data, error } = await requireSupabase().rpc(fn, args);
+  if (!error) return data as T;
+  if (error.message.includes('personal data')) throw new DataError('invalid', '휴대폰 번호·주민등록번호 형태는 넣을 수 없습니다. 환자 정보는 적지 마십시오.');
+  if (error.message.includes('already sent')) throw new DataError('invalid', '이미 보냈거나 보내는 중인 매체가 있어 바꿀 수 없습니다.');
+  const why = /^not ready: (.+)/.exec(error.message)?.[1];
+  if (why) throw new DataError('invalid', why);
+  if (/^post is /.test(error.message)) throw new DataError('conflict', '그사이 상태가 바뀌었습니다. 새로고침한 뒤 다시 해 주세요.');
+  throw toDataError(error);
+}
+
+export const listPosts = () => rpc<PublishPost[]>('publish_list');
+export const savePost = (id: string, title: string, body: string) => rpc<string>('publish_save', { p_id: id, p_kind: null, p_title: title, p_body: body });
+export const confirmPost = (id: string, noPatient: boolean) => rpc<void>('publish_confirm', { p_post_id: id, p_no_patient: noPatient });
+export const closePost = (id: string, to: 'draft' | 'cancelled') => rpc<void>('publish_close', { p_post_id: id, p_to: to });
+
+/** 남길 파일을 원하는 순서로. 빠진 파일은 저장소에서도 지운다 */
+export async function arrangeMedia(id: string, mediaIds: string[]): Promise<void> {
+  const gone = await rpc<string[]>('publish_arrange', { p_post_id: id, p_ids: mediaIds });
+  if (gone.length) await requireSupabase().storage.from(BUCKET).remove(gone);
+}
+
+export async function mediaBlob(path: string): Promise<Blob> {
+  const { data, error } = await requireSupabase().storage.from(BUCKET).download(path);
+  if (error || !data) throw new DataError('forbidden', '파일을 불러올 수 없습니다.');
+  return data;
+}
+
+/** 고른 파일들의 종류. 섞였거나 쓸 수 없으면 이유를 던진다 */
+export function kindOf(files: Pick<File, 'type' | 'size'>[]): PostKind {
+  if (!files.length) throw new DataError('invalid', '이미지나 영상을 골라 주세요.');
+  if (files.every((f) => ['image/png', 'image/jpeg', 'image/webp'].includes(f.type))) {
+    if (files.length > 10) throw new DataError('invalid', '이미지는 10장까지 넣을 수 있습니다.');
+    return 'image';
+  }
+  if (files.length > 1 || files[0].type !== 'video/mp4') throw new DataError('invalid', '이미지(PNG·JPG·WEBP) 여러 장 또는 MP4 영상 1개만 넣을 수 있습니다.');
+  if (files[0].size > MAX_VIDEO_BYTES) throw new DataError('invalid', '영상은 50MB까지 넣을 수 있습니다.');
+  return 'video';
+}
+
+/** 서버가 실제 파일을 확인한다. 쓸 수 없는 파일이면 목록에 표시되므로 여기서는 연결 실패만 던진다 */
+export async function checkMedia(mediaId: string): Promise<void> {
+  const token = (await requireSupabase().auth.getSession()).data.session?.access_token;
+  if (!token) throw new DataError('forbidden', '로그인이 필요합니다.');
+  let res: Response;
+  try {
+    res = await fetch('/api/publish-media-check', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ media_id: mediaId }) });
+  } catch {
+    throw new DataError('network', '파일 확인 서버에 연결할 수 없습니다. "파일 다시 확인"을 눌러 주세요.');
+  }
+  if (!res.ok && res.status !== 409) throw new DataError('network', `파일을 확인하지 못했습니다(${res.status}). "파일 다시 확인"을 눌러 주세요.`);
+}
+
+export async function addFiles(postId: string, kind: PostKind, files: Blob[]): Promise<void> {
+  for (const f of files) {
+    const blob = kind === 'image' ? await toPostJpeg(f) : f;
+    const path = `${postId}/${crypto.randomUUID()}.${kind === 'image' ? 'jpg' : 'mp4'}`;
+    const { error } = await requireSupabase().storage.from(BUCKET).upload(path, blob, { contentType: kind === 'image' ? 'image/jpeg' : 'video/mp4', upsert: false });
+    if (error) throw new DataError('forbidden', `파일을 올리지 못했습니다: ${error.message}`);
+    await checkMedia(await rpc<string>('publish_add_media', { p_post_id: postId, p_path: path }));
+  }
+}
+
+export async function createPost(title: string, body: string, files: File[]): Promise<void> {
+  const kind = kindOf(files);
+  await addFiles(await rpc<string>('publish_save', { p_id: null, p_kind: kind, p_title: title, p_body: body }), kind, files);
+}
+
+/**
+ * 단톡방에서 확정한 초안을 업로드 준비로 옮긴다. 이미 확정한 내용이라 다시 묻지 않고 확정까지 한다.
+ * 도중에 끊겼으면 다시 불러 이어서 마칠 수 있다.
+ */
+export async function preparePostFromRoom(room: { id: string; round: number }, c: { id: string; content_id: string; title: string }): Promise<void> {
+  const { body, post } = await loadDraft(c.id, c.content_id);
+  if (!body?.pages.length) throw new DataError('invalid', '초안 이미지가 없습니다.');
+  // 단톡방 자동 제작본은 사진 없는 문자 카드다. 사진이 있으면 빠진 채 올라가지 않게 멈춘다
+  if (body.brand.logo_asset_id || body.pages.some((p) => p.background?.asset_id || p.photo?.asset_id)) throw new DataError('invalid', '사진이 들어간 초안은 결과 보기에서 내려받아 업로드 준비에 넣어 주세요.');
+  const text = [post?.caption, post?.cta, post?.hashtags?.map((t) => (t.startsWith('#') ? t : `#${t}`)).join(' ')].filter(Boolean).join('\n\n');
+  const id = await rpc<string>('publish_save', { p_id: null, p_kind: 'image', p_title: c.title.slice(0, 100), p_body: text, p_room_id: room.id, p_round: room.round });
+  const now = (await listPosts()).find((p) => p.id === id);
+  if (now?.status === 'confirmed') return;
+  if (now?.media.length) await arrangeMedia(id, []);
+  const { width, height } = body.format;
+  const none = { url: () => null, isMock: () => false };
+  const pages: Blob[] = [];
+  for (let i = 0; i < body.pages.length; i++) pages.push(await rasterize(renderPage(body, i, none).svg, width, height, 'image/jpeg'));
+  await addFiles(id, 'image', pages);
+  await confirmPost(id, true);
+}
