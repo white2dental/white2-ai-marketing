@@ -2,7 +2,7 @@
   "name": "white2-ai-marketing",
   "private": true,
   "version": "0.1.0",
-  "description": "WHITE E AI MARKETING CENTER — 화이트이치과 AI 마케팅 운영센터 (관리자 전용)",
+  "description": "AI 마케팅 운영센터 (관리자 전용)",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -21,6 +21,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
     "chart.js": "^4.6.3",
+    "pretendard": "^1.3.9",
     "react": "^19.3.1",
     "react-chartjs-2": "^5.3.1",
     "react-dom": "^19.3.1",

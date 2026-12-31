@@ -38,6 +38,11 @@ export async function listRoomMessages(roomId: string): Promise<RoomMessage[]> {
   return data as RoomMessage[];
 }
 
+/** 화면에 보여줄 오류 문장 */
+export const roomErrorText = (e: unknown) => (e instanceof DataError && e.kind === 'schema_missing'
+  ? 'AI 단톡방 DB(20261231000100_ai_rooms.sql)가 아직 적용되지 않았습니다. docs/AI_ROOM.md 를 참고하십시오.'
+  : e instanceof Error ? e.message : String(e));
+
 /** 실제 AI 회의가 켜져 있는지(운영 설정). 다음에 하는 말부터 적용된다 */
 export async function isRoomLive(): Promise<boolean> {
   const { data, error } = await requireSupabase().from('system_settings').select('value').eq('key', 'automation.ai_room').limit(1);

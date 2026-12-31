@@ -24,7 +24,7 @@ export function LoginPage() {
   return (
     <div className="auth-screen">
       <form className="auth-card" onSubmit={onSubmit} aria-labelledby="login-title">
-        <div className="auth-brand">WHITE E AI MARKETING CENTER</div>
+        <div className="auth-brand">AI 마케팅 운영센터</div>
         <h1 id="login-title">관리자 로그인</h1>
         <p className="muted">승인된 관리자 계정만 접속할 수 있습니다. 회원가입은 제공하지 않습니다.</p>
         <label>

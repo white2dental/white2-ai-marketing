@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { hasMinRole, useAuth } from '../../auth/AuthContext';
+import { AiLogo } from '../../components/ui/AiLogo';
 import { Badge } from '../../components/ui/Badge';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
-import { isRoomLive, listRoomMessages, listRooms, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
+import { isRoomLive, listRoomMessages, listRooms, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
 
-const WHO: Record<RoomSpeaker, { name: string; role: string; mark: string }> = {
-  owner: { name: '관리자', role: '의견', mark: '나' },
-  gpt: { name: 'GPT', role: '기획 · 제안 · 개선안', mark: 'G' },
-  gemini: { name: 'Gemini', role: '비판 · 제안 · 수정안', mark: '✦' },
-  claude: { name: 'Claude', role: '보완 · 제안', mark: 'C' },
+const WHO: Record<RoomSpeaker, { name: string; role: string }> = {
+  owner: { name: '관리자', role: '의견' },
+  gpt: { name: 'GPT', role: '기획 · 제안 · 개선안' },
+  gemini: { name: 'Gemini', role: '비판 · 제안 · 수정안' },
+  claude: { name: 'Claude', role: '보완 · 제안' },
 };
 const AIS = ['gpt', 'gemini', 'claude'] as const;
 /** 실제 회의가 멈춘 이유 (서버가 남기는 정해진 코드) */
@@ -35,9 +36,6 @@ const isStuck = (r: Room, now: number) => {
   const age = now - Date.parse(r.updated_at);
   return r.status === 'failed' || (r.status === 'queued' && age > 10_000) || (r.status === 'running' && age > 120_000);
 };
-const msg = (e: unknown) => (e instanceof DataError && e.kind === 'schema_missing'
-  ? 'AI 단톡방 DB(20261231000100_ai_rooms.sql)가 아직 적용되지 않았습니다. docs/AI_ROOM.md 를 참고하십시오.'
-  : e instanceof Error ? e.message : String(e));
 
 export function RoomPage() {
   const { profile } = useAuth();
@@ -78,7 +76,7 @@ export function RoomPage() {
         again = s === 'queued' || s === 'running';
       } catch (e) {
         if (!alive) return;
-        setLoadError(msg(e));
+        setLoadError(roomErrorText(e));
         again = !(e instanceof DataError && (e.kind === 'schema_missing' || e.kind === 'forbidden'));
       }
       if (again) timer = setTimeout(() => void load(), POLL_MS);
@@ -96,7 +94,7 @@ export function RoomPage() {
     try {
       await fn();
     } catch (e) {
-      setError(msg(e));
+      setError(roomErrorText(e));
     } finally {
       setBusy(false);
       setTick((t) => t + 1);
@@ -128,7 +126,7 @@ export function RoomPage() {
           <h1>AI 단톡방</h1>
           <p className="muted">한 번 말하면 GPT, Gemini, Claude가 차례로 의견을 내고 GPT가 결론을 정리합니다. 회의 중에도 끼어들 수 있습니다.</p>
         </div>
-        <Link className="btn" to="/collaboration">공동 작업실</Link>
+        <Link className="btn" to="/collaboration">작업 기록</Link>
       </div>
       {liveMode === true && <p className="room-note" role="note"><b>실제 AI 회의</b> 발언마다 비용이 발생하고, 정한 한도에 닿으면 멈춥니다.</p>}
       {liveMode === false && <p className="room-note" role="note"><b>모의 회의</b> 실제 AI는 <b>미연동</b>입니다. 지금 나오는 답은 시험 문장이며 비용이 없습니다.</p>}
@@ -154,7 +152,7 @@ export function RoomPage() {
             {roomId && rooms && !room && <p className="muted">대화방을 찾을 수 없습니다.</p>}
             {messages.map((m) => (
               <div key={`${m.round}-${m.turn}`} className={`bubble-row ${m.speaker === 'owner' ? 'mine' : ''}`}>
-                {m.speaker !== 'owner' && <Face s={m.speaker} />}
+                {m.speaker !== 'owner' && <AiLogo ai={m.speaker} />}
                 <div>
                   {m.speaker !== 'owner' && (
                     <div className="bubble-head">
@@ -162,13 +160,13 @@ export function RoomPage() {
                       {m.is_mock && <Badge tone="offline">모의</Badge>}
                     </div>
                   )}
-                  <div className={`bubble pre-wrap ${m.kind === 'conclusion' ? 'bubble-final' : ''}`}>{m.body}</div>
+                  <div className={m.kind === 'conclusion' ? 'bubble-final' : undefined}><div className="bubble pre-wrap">{m.body}</div></div>
                   <div className="muted small bubble-time">{fmtDateTime(m.created_at)}</div>
                 </div>
               </div>
             ))}
             {live && room?.speaking && (
-              <div className="bubble-row"><Face s={room.speaking} /><div className="bubble" aria-hidden="true">···</div></div>
+              <div className="bubble-row"><AiLogo ai={room.speaking} /><div className="bubble" aria-hidden="true">···</div></div>
             )}
             {room?.status === 'failed' && (
               <p className="small error-cell">
@@ -189,7 +187,7 @@ export function RoomPage() {
         <aside className="room-side">
           <h2>참여자</h2>
           <ul className="room-people">
-            {AIS.map((s) => <li key={s}><Face s={s} /><div><b>{WHO[s].name}</b><div className="muted small">{WHO[s].role}</div></div></li>)}
+            {AIS.map((s) => <li key={s}><AiLogo ai={s} /><div><b>{WHO[s].name}</b><div className="muted small">{WHO[s].role}</div></div></li>)}
           </ul>
           <h2>지난 회의</h2>
           <button className="btn" disabled={!roomId} onClick={() => { setError(null); setParams({}); }}>+ 새 대화방</button>
@@ -206,8 +204,4 @@ export function RoomPage() {
       </div>
     </div>
   );
-}
-
-function Face({ s }: { s: RoomSpeaker }) {
-  return <span className={`face face-${s}`} aria-hidden="true">{WHO[s].mark}</span>;
 }

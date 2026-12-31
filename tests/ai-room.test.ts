@@ -208,6 +208,7 @@ it('화면: 미연동·모의를 밝히고, 진행 중에는 말할 차례와 �
   const s = text(t);
   for (const x of ['미연동', 'Gemini가 정리 중…', '본문0', '본문1', '모의']) expect(s).toContain(x);
   expect(button(t, '회의 중지')).toBeTruthy();
+  expect(new Set((t.root.findAllByType('img') as unknown as { props: { src: string } }[]).map((i) => i.props.src)).size).toBe(3); // AI 마다 다른 로고
   expect(button(t, '이어하기')).toBeUndefined();
   expect(t.root.findAllByType('textarea')[0].props.disabled).toBeFalsy();
   t.unmount();

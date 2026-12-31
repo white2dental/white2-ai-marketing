@@ -10,6 +10,7 @@ import { ModulePlaceholder } from './modules/placeholder/ModulePlaceholder';
 import { MODULES } from './modules/registry';
 
 // 구현된 모듈은 지연 로딩(코드 분할)하여 로그인 화면 번들을 가볍게 유지
+const HomePage = lazy(() => import('./modules/home/HomePage').then((m) => ({ default: m.HomePage })));
 const TaskDetailPage = lazy(() => import('./modules/collaboration/TaskDetailPage').then((m) => ({ default: m.TaskDetailPage })));
 const StudioDetailPage = lazy(() => import('./modules/studio/StudioDetailPage').then((m) => ({ default: m.StudioDetailPage })));
 // /publishing 화면이 발행 준비 목록(#13)으로 바뀌어도 연결 확인은 /publishing/connections 에서 유지된다
@@ -52,12 +53,16 @@ export default function App() {
               ) : (
                 <ModulePlaceholder module={m} />
               );
-              return m.path === '/' ? (
-                <Route key={m.id} index element={element} />
-              ) : (
-                <Route key={m.id} path={m.path.slice(1)} element={element} />
-              );
+              return <Route key={m.id} path={m.path.slice(1)} element={element} />;
             })}
+            <Route
+              index
+              element={
+                <Suspense fallback={<div className="loading">불러오는 중…</div>}>
+                  <HomePage />
+                </Suspense>
+              }
+            />
             <Route
               path="collaboration/room"
               element={
