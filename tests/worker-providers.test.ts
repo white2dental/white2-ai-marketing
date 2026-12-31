@@ -80,6 +80,8 @@ describe('HTTP 오류 분류 — 공식 근거 없는 무과금 단정 금지: �
     }
     expect(classifyHttpError(529, null).code).toBe('OVERLOADED');
     expect(classifyHttpError(401, null).code).toBe('PROVIDER_AUTH');
+    expect(classifyHttpError(400, { error: { code: 400, details: [{ reason: 'API_KEY_INVALID' }] } }).code).toBe('PROVIDER_AUTH');
+    for (const details of [undefined, null, 'x', [null], [{ reason: 'OTHER' }]]) expect(classifyHttpError(400, { error: { details } }).code).toBe('PROVIDER_REJECTED');
     expect(classifyHttpError(404, null).code).toBe('MODEL_NOT_FOUND');
   });
   it('어댑터: 429·529·500 → 불확실 + 자동 재시도 금지', async () => {

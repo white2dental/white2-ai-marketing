@@ -98,11 +98,14 @@ export function classifyHttpError(status: number, body: unknown): { billing: Bil
   const errType = typeof body === 'object' && body !== null
     ? String(((body as { error?: { type?: unknown; code?: unknown } }).error?.type ?? (body as { error?: { code?: unknown } }).error?.code) ?? '')
     : '';
+  // 구글은 잘못된 키를 401 이 아니라 400 + reason 으로 알린다
+  const details = (body as { error?: { details?: unknown } } | null)?.error?.details;
+  const badGoogleKey = Array.isArray(details) && details.some((d) => /^API_KEY_/.test(String((d as { reason?: unknown } | null)?.reason)));
   // 모든 HTTP 오류는 과금 불확실로 처리한다(공식 근거 없이 무과금 단정 금지). 코드만 원인 표시용으로 구분
   const code = status === 429
     ? (/spend|quota|billing|insufficient/i.test(errType) ? 'PROVIDER_SPEND_LIMIT' : 'RATE_LIMITED')
     : status === 529 || status === 503 ? 'OVERLOADED'
-    : status === 401 || status === 403 ? 'PROVIDER_AUTH'
+    : status === 401 || status === 403 || badGoogleKey ? 'PROVIDER_AUTH'
     : status === 402 ? 'PROVIDER_BILLING'
     : status === 404 ? 'MODEL_NOT_FOUND'
     : status >= 400 && status < 500 ? 'PROVIDER_REJECTED'
