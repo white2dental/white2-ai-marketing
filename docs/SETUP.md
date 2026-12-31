@@ -65,6 +65,7 @@ Netlify → Sites → `white2-ai-marketing` → **Site configuration → Environ
 | `SUPABASE_SERVICE_ROLE_KEY` | service_role 키 | **Functions 만** | Phase 2 |
 | `OPENAI_API_KEY` | **신규 발급** 키 (전문칼럼 키 재사용 금지) | **Functions 만** | Phase 2 |
 | `ANTHROPIC_API_KEY` | 신규 발급 키 | **Functions 만** | Phase 2 |
+| `GEMINI_API_KEY` | 신규 발급 키 (AI 단톡방의 Gemini, docs/AI_ROOM.md) | **Functions 만** | AI 단톡방 |
 
 등록/변경 후: Deploys → **Trigger deploy → Clear cache and deploy site** (VITE_ 변수는 빌드 시점에 반영)
 

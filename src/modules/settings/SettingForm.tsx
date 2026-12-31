@@ -129,7 +129,7 @@ export function SettingForm({ settingKey, value, onChange, refs }: Props) {
         <div className="form-grid">
           <MoneyField label="월 총 예산" value={obj.total} onChange={(n) => set(['total'], n)} />
           <SliderField label="경고 임계치" min={1} max={100} unit="%" value={obj.alert_threshold_pct} onChange={(n) => set(['alert_threshold_pct'], n)} />
-          {Object.keys(byPlatform).map((k) => (
+          {[...new Set([...Object.keys(byPlatform), ...refs.platforms.map((p) => p.code)])].map((k) => (
             <MoneyField
               key={k}
               label={`${refs.platforms.find((p) => p.code === k)?.name ?? k} 한도`}
@@ -246,6 +246,17 @@ export function SettingForm({ settingKey, value, onChange, refs }: Props) {
           })}
           <Toggle label="검증된 신원 강제 (토큰 게이트웨이만 허용)" checked={obj.require_verified_identity === true} onChange={(b) => set(['require_verified_identity'], b)} />
           <p className="muted small span-2">강제를 켜면 Supabase 연동(MCP) 수동 세션의 agent_* 직접 호출이 차단됩니다. 두 AI 모두 토큰 경로로 옮긴 뒤 켜십시오.</p>
+        </div>
+      );
+
+    case 'automation.ai_room':
+      return (
+        <div className="form-grid">
+          <Toggle label="실제 AI 회의 (발언마다 비용 발생)" checked={obj.enabled === true} onChange={(b) => set(['enabled'], b)} />
+          <MoneyField label="단톡방 월 한도" value={obj.monthly_krw} onChange={(n) => set(['monthly_krw'], n)} />
+          <MoneyField label="회의 1번 한도" value={obj.per_meeting_krw} onChange={(n) => set(['per_meeting_krw'], n)} />
+          <NumberField label="발언 1번 최대 길이" unit="토큰" min={500} max={8000} value={obj.max_output_tokens} onChange={(n) => set(['max_output_tokens'], n)} />
+          <p className="muted small span-2">끄면 모의 회의입니다. "월 예산"의 Gemini 한도와 공통 예산 한도도 0보다 커야 합니다.</p>
         </div>
       );
 

@@ -15,6 +15,7 @@ const SERVER_ENV_KEYS = [
   'SUPABASE_SERVICE_ROLE_KEY',
   'OPENAI_API_KEY',
   'ANTHROPIC_API_KEY',
+  'GEMINI_API_KEY',
   'AGENT_TOKEN_GPT_MAIN',
   'AGENT_TOKEN_CLAUDE_MAIN',
   'SCHEDULER_TRIGGER_SECRET',
@@ -76,7 +77,7 @@ export default async (req: Request): Promise<Response> => {
 
   // Phase 2-B: 화면은 환경변수 이름 없이 플랫폼·에이전트 단위 연결 여부만 사용
   const connections = {
-    providers: { anthropic: isSet('ANTHROPIC_API_KEY'), openai: isSet('OPENAI_API_KEY') },
+    providers: { anthropic: isSet('ANTHROPIC_API_KEY'), openai: isSet('OPENAI_API_KEY'), google: isSet('GEMINI_API_KEY') },
     worker_tokens: { 'gpt-main': isSet('AGENT_TOKEN_GPT_MAIN'), 'claude-main': isSet('AGENT_TOKEN_CLAUDE_MAIN') },
     service_role: isSet('SUPABASE_SERVICE_ROLE_KEY'),
     // Phase 2-C: 정기 실행 트리거 서명 비밀(32자 이상일 때만 설정됨으로 본다 — 값은 반환하지 않음)

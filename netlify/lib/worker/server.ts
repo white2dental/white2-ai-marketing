@@ -3,7 +3,7 @@
  * 비밀 값은 서버 환경변수에서만 읽고, 응답·로그에 남기지 않는다.
  */
 import type { AgentCredential, Rpc, RpcOptions } from './engine.ts';
-import { AnthropicProvider, OpenAIProvider, PROVIDER_KEY_ENV, type FetchLike, type Provider } from './providers.ts';
+import { AnthropicProvider, GoogleProvider, OpenAIProvider, PROVIDER_KEY_ENV, type FetchLike, type Provider } from './providers.ts';
 
 export function envSet(name: string): boolean {
   const v = process.env[name];
@@ -91,6 +91,7 @@ export function providerFromEnv(platform: string, fetchFn: FetchLike = fetch): P
   const key = process.env[env]!.trim();
   if (platform === 'anthropic') return new AnthropicProvider(key, fetchFn);
   if (platform === 'openai') return new OpenAIProvider(key, fetchFn);
+  if (platform === 'google') return new GoogleProvider(key, fetchFn);
   return null;
 }
 

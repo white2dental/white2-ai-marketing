@@ -4,6 +4,7 @@
  * - MockProvider: 네트워크 호출 없음. 결정적 결과. 테스트 작업(is_test)에만 사용된다.
  * - AnthropicProvider: POST https://api.anthropic.com/v1/messages
  * - OpenAIProvider:    POST https://api.openai.com/v1/responses
+ * - GoogleProvider:    POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent (AI 단톡방)
  *
  * 공급사 URL·키 환경변수 이름은 코드에 고정한다. DB 값으로 임의 주소·임의 환경변수를 읽지 않는다.
  * 모델 ID 는 관리자가 DB(ai_models)에 등록한 값만 사용하며 코드에서 만들지 않는다.
@@ -58,7 +59,7 @@ export interface ProviderRequest {
 }
 
 export interface Provider {
-  readonly name: 'mock' | 'anthropic' | 'openai';
+  readonly name: 'mock' | 'anthropic' | 'openai' | 'google';
   complete(req: ProviderRequest): Promise<ProviderResult>;
 }
 
@@ -68,11 +69,13 @@ export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 export const PROVIDER_KEY_ENV: Record<string, string> = {
   anthropic: 'ANTHROPIC_API_KEY',
   openai: 'OPENAI_API_KEY',
+  google: 'GEMINI_API_KEY',
 };
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const ANTHROPIC_VERSION = '2023-06-01';
 const OPENAI_URL = 'https://api.openai.com/v1/responses';
+const GOOGLE_URL = 'https://generativelanguage.googleapis.com/v1beta/models/';
 
 function nonNegInt(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null;
@@ -288,6 +291,60 @@ export function parseOpenAI(body: unknown, requestId: string | null): ProviderRe
     .join('\n');
   if (!text.trim()) return fail('billed', 'EMPTY_RESPONSE', '응답 본문이 비어 있습니다.', 200, requestId, usage);
   return { ok: true, text, usage, requestId, incomplete: status === 'incomplete', stopReason: status };
+}
+
+export class GoogleProvider implements Provider {
+  readonly name = 'google' as const;
+  constructor(private readonly apiKey: string, private readonly fetchFn: FetchLike = fetch) {}
+
+  async complete(req: ProviderRequest): Promise<ProviderResult> {
+    const r = await send(
+      this.fetchFn,
+      `${GOOGLE_URL}${encodeURIComponent(req.model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'x-goog-api-key': this.apiKey, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: req.system }] },
+          contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
+          // 생각 토큰도 출력 요금이므로 낮게 둔다
+          generationConfig: { maxOutputTokens: req.maxOutputTokens, thinkingConfig: { thinkingLevel: 'low' } },
+        }),
+      },
+      req.timeoutMs,
+      'x-request-id',
+    );
+    if ('ok' in r) return r;
+    return parseGoogle(r.body, r.requestId);
+  }
+}
+
+export function parseGoogle(body: unknown, requestId: string | null): ProviderResult {
+  const b = body as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: unknown; thought?: unknown }> }; finishReason?: unknown }>;
+    usageMetadata?: Record<string, unknown>;
+    promptFeedback?: { blockReason?: unknown };
+    responseId?: unknown;
+  } | null;
+  const id = requestId ?? (typeof b?.responseId === 'string' ? b.responseId : null);
+  const u = b?.usageMetadata;
+  const input = nonNegInt(u?.promptTokenCount);
+  const total = nonNegInt(u?.totalTokenCount);
+  if (input == null || total == null) return fail('uncertain', 'MALFORMED_RESPONSE', '응답에 사용량(usage)이 없습니다.', 200, id);
+  // 생각 토큰 항목이 빠져 오는 경우가 있어 합계에서 뺀 값과 비교해 큰 쪽으로 정산한다
+  const usage = {
+    inputTokens: input,
+    outputTokens: Math.max(total - input, (nonNegInt(u?.candidatesTokenCount) ?? 0) + (nonNegInt(u?.thoughtsTokenCount) ?? 0)),
+  };
+  const c = b?.candidates?.[0];
+  const stop = typeof c?.finishReason === 'string' ? c.finishReason : null;
+  if (b?.promptFeedback?.blockReason || (stop && stop !== 'STOP' && stop !== 'MAX_TOKENS')) {
+    return fail('billed', 'REFUSAL', '모델이 요청을 거절했습니다.', 200, id, usage);
+  }
+  const text = (Array.isArray(c?.content?.parts) ? c.content.parts : [])
+    .filter((p) => p?.thought !== true && typeof p?.text === 'string').map((p) => p.text as string).join('');
+  if (!text.trim()) return fail('billed', 'EMPTY_RESPONSE', '응답 본문이 비어 있습니다.', 200, id, usage);
+  return { ok: true, text, usage, requestId: id, incomplete: stop === 'MAX_TOKENS', stopReason: stop };
 }
 
 /** 모의 공급사: 네트워크·비용 없음 */

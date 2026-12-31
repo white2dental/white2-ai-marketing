@@ -52,7 +52,7 @@
 | `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Netlify 환경변수 (Builds 범위 포함) | 예 (공개 값) |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Netlify 환경변수 (Functions 범위) | 아니오 |
 | `SUPABASE_SERVICE_ROLE_KEY` | Netlify 환경변수 (Functions 범위만), Phase 2 부터 | **절대 금지** |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | Netlify 환경변수 (Functions 범위만), Phase 2 부터. 기존 전문칼럼과 **별도 키** | **절대 금지** |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` | Netlify 환경변수 (Functions 범위만), Phase 2 부터. 기존 전문칼럼과 **별도 키** | **절대 금지** |
 
 키가 노출되었다고 의심되면: 즉시 공급사 콘솔에서 키 폐기(rotate) → Netlify 환경변수 교체 → 재배포 → `audit_logs` 및 공급사 사용 내역 확인.
 

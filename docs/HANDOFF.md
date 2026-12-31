@@ -31,6 +31,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-31 · Claude · AI 단톡방 2단계(실제 회의·Gemini 연결) · review — 관리자 지시: 순서를 GPT 기획·제안·개선안 → Gemini 비판·제안·수정안 → Claude 보완·제안 → GPT 결론으로 하고 Gemini 연결 진행. PR #93 에 포함(최신 main 578f866 통합). `GoogleProvider`, 발언마다 예약→호출 1회→정산(공통 예산 원장 공유), 새 설정 `automation.ai_room`(기본 꺼짐, 한도 0=차단), 참여자 `gemini-main`(작업 배정 대상 아님), 회의 중 끼어들기, 방 화면 새 디자인. 미적용 마이그레이션 `20261231000100` 을 직접 수정함. Gemini 키·모델·요청 형식은 무료 호출로 확인, **실제 답변 생성 0회·운영 DB 미적용·미배포**. 다음: GPT 검수 → 관리자 승인(한도 금액, 병합·DB 적용) → Netlify `GEMINI_API_KEY` 등록 → 실제 회의 1회 확인. Gemini 가격은 공식 요금표 대조 필요. docs/AI_ROOM.md
 ### 2026-12-31 · Claude · 디자인 개편 시안·ComfyUI 확인 · awaiting_approval — 관리자 지시: 화면이 올드하니 최신 디자인으로 개편, 시스템 이름은 "화이트이"를 빼고 "AI 마케팅 운영센터". 첫 화면 시안(지시 입력창 → 확인할 일 → 진행 중인 일, 메뉴 5개+설정, 개발 예정 메뉴는 접음)을 만들었고 관리자 선택 대기, 화면 코드는 아직 안 바꿈. 보류 작업 2d49038a 의 "ComfyUI 연동 여부"는 확인 완료(docs/COMFYUI.md). DB·배포·유료 호출 없음
 ### 2026-12-31 · Claude · AI 단톡방 1단계(모의) · review — 관리자가 착수를 지시함. `/collaboration/room` 대화방 화면, 지시 1건 → GPT 기획 → Gemini 비판 → Claude 보완 → GPT 결론(4회로 끝). 새 마이그레이션 `20261231000100_ai_rooms.sql`(표 2개·함수 5개), 백그라운드 함수 `ai-room-run`. **실제 AI 3개 미연동**: 모의 문장만, 비용 0, DB 가 실제 AI 발언 기록을 막음. 운영 DB 미적용. 다음: GPT 검수 → 관리자 승인 후 병합·DB 적용·배포 → 2단계(예산 예약·정산에 연결해 실제 호출). 설계: docs/AI_ROOM.md
 ### 2026-12-31 · Claude · PR #94 GPT 1차 검수 반영 · review — ① 세션 저장 뒤에는 308·불완전 Range 여도 `uncertain` 유지, `not_sent` 복귀를 DB 제약으로 차단 ② 저장 토큰 삭제 경로(`forget`, 관리자·잠금 중에도 가능)와 만료/물리 삭제 구분, 종료 절차 문서화. 승인 코어 무변경, 실제 Google 호출·운영 DB·배포 변경 없음

@@ -9,6 +9,8 @@ export interface Room {
   round: number;
   turn: number;
   speaking: Exclude<RoomSpeaker, 'owner'> | null;
+  /** 이번 회의가 실제 AI 회의인지 */
+  is_live: boolean;
   error_code: string | null;
   updated_at: string;
 }
@@ -24,7 +26,7 @@ export interface RoomMessage {
 
 export async function listRooms(): Promise<Room[]> {
   const { data, error } = await requireSupabase().from('ai_rooms')
-    .select('id,title,status,round,turn,speaking,error_code,updated_at').order('updated_at', { ascending: false }).limit(50);
+    .select('id,title,status,round,turn,speaking,is_live,error_code,updated_at').order('updated_at', { ascending: false }).limit(50);
   if (error) throw toDataError(error);
   return data as Room[];
 }
@@ -34,6 +36,13 @@ export async function listRoomMessages(roomId: string): Promise<RoomMessage[]> {
     .select('round,turn,speaker,kind,body,is_mock,created_at').eq('room_id', roomId).order('round').order('turn');
   if (error) throw toDataError(error);
   return data as RoomMessage[];
+}
+
+/** 실제 AI 회의가 켜져 있는지(운영 설정). 다음에 하는 말부터 적용된다 */
+export async function isRoomLive(): Promise<boolean> {
+  const { data, error } = await requireSupabase().from('system_settings').select('value').eq('key', 'automation.ai_room').limit(1);
+  if (error) throw toDataError(error);
+  return (data as { value: { enabled?: unknown } }[])[0]?.value.enabled === true;
 }
 
 /** 관리자 말 저장 → 회의 대기. 진행은 runRoom 이 서버에 맡긴다 */
