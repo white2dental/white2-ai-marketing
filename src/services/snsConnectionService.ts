@@ -13,6 +13,7 @@ export interface SnsCheckResult {
   expires_at: string | null;
   historical_post_code?: string;
   account_status?: number;
+  publish_code?: string;
 }
 
 async function call<T>(init: RequestInit): Promise<T> {

@@ -20,6 +20,9 @@ const CODE_LABELS: Record<string, string> = {
   RATE_LIMITED: '호출 한도를 넘었습니다. 잠시 뒤 다시 확인하십시오',
   API_UNREACHABLE: '공식 API가 응답하지 않습니다',
   API_UNAVAILABLE: '공식 API 서버 오류입니다',
+  API_ERROR: '공식 API가 요청을 받아 주지 않았습니다',
+  PUBLISH_READY: '확인됨',
+  QUOTA_REACHED: '오늘 올릴 수 있는 횟수를 모두 썼습니다',
   BAD_RESPONSE: '공식 API 응답 형식을 확인할 수 없습니다',
 };
 export const snsCodeLabel = (code: string) => CODE_LABELS[code] ?? '확인하지 못했습니다';

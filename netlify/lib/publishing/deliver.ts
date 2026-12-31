@@ -4,7 +4,7 @@
  *   선점(DB) → prepare(공개 전 준비) → 전송 기록 → publish(되돌릴 수 없는 공개 요청) → 결과 기록
  *
  * publish 가 분명한 거부(Rejected)가 아닌 이유로 끝나면 올라갔을 수 있다고 보고 uncertain 으로 막는다. 자동 재전송은 없다.
- * 아직 연결된 매체가 없어 어떤 함수·화면에서도 부르지 않는다(미연동).
+ * 연결된 매체: meta.ts(Instagram·Facebook·Threads 이미지). 시작은 send.ts
  */
 import type { Rpc } from '../worker/engine.ts';
 
@@ -25,15 +25,30 @@ export interface Adapter<T = unknown> {
 }
 export type Outcome = { status: 'published' | 'not_sent' | 'rejected' | 'uncertain'; permalink: string | null; error: string | null } | { status: 'blocked'; by: string };
 
+export type SendDeps = { rpc: Rpc; url: (path: string) => Promise<string> };
 const codeOf = (e: unknown, fallback: string) => (e instanceof Rejected && /^[A-Z0-9_]{1,60}$/.test(e.code) ? e.code : fallback);
 
-export async function deliver<T>(d: { rpc: Rpc; url: (path: string) => Promise<string> }, adapter: Adapter<T>, postId: string, userId: string): Promise<Outcome> {
-  const post = await d.rpc.call<Post | { blocked: string }>('svc_publish_claim', { p_post_id: postId, p_channel: adapter.channel, p_user: userId });
-  if ('blocked' in post) return { status: 'blocked', by: post.blocked };
+export const claimPost = (rpc: Rpc, channel: Channel, postId: string, userId: string) =>
+  rpc.call<Post | { blocked: string }>('svc_publish_claim', { p_post_id: postId, p_channel: channel, p_user: userId }, { timeoutMs: 8000 });
+
+export async function deliver<T>(d: SendDeps, adapter: Adapter<T>, postId: string, userId: string): Promise<Outcome> {
+  const post = await claimPost(d.rpc, adapter.channel, postId, userId);
+  return 'blocked' in post ? { status: 'blocked', by: post.blocked } : sendClaimed(d, adapter, post);
+}
+
+/** 선점한 전송 1건을 끝까지 보낸다. 같은 선점을 두 번 넣어도 svc_publish_sending 이 한 번만 통과시킨다 */
+export async function sendClaimed<T>(d: SendDeps, adapter: Adapter<T>, post: Post): Promise<Outcome> {
   const finish = async (status: 'published' | 'not_sent' | 'rejected' | 'uncertain', r: Published | null, error: string | null): Promise<Outcome> => {
     const permalink = r?.permalink?.startsWith('https://') ? r.permalink : null;
-    await d.rpc.call('svc_publish_finish', { p_delivery_id: post.delivery_id, p_status: status, p_external_id: r?.external_id ?? null, p_permalink: permalink, p_error: error });
-    return { status, permalink, error };
+    for (let left = 2; ; left--) {
+      try {
+        await d.rpc.call('svc_publish_finish', { p_delivery_id: post.delivery_id, p_status: status, p_external_id: r?.external_id ?? null, p_permalink: permalink, p_error: error }, { timeoutMs: 8000 });
+        return { status, permalink, error };
+      } catch (e) {
+        // 끝내 남기지 못하면 'sending' 으로 남아 다시 보내지 않는다
+        if (!left) throw e;
+      }
+    }
   };
 
   let prepared: T;
@@ -43,7 +58,7 @@ export async function deliver<T>(d: { rpc: Rpc; url: (path: string) => Promise<s
     return finish('not_sent', null, codeOf(e, 'PREPARE_FAILED'));
   }
   try {
-    await d.rpc.call('svc_publish_sending', { p_delivery_id: post.delivery_id });
+    await d.rpc.call('svc_publish_sending', { p_delivery_id: post.delivery_id }, { timeoutMs: 8000 });
   } catch {
     // 기록이 됐는지 모를 뿐 공개 요청은 하지 않았다. 'sending' 으로 남았다면 finish 가 거부되고 15분 뒤 uncertain 이 된다
     return finish('not_sent', null, 'NOT_RECORDED');

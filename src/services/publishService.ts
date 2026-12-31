@@ -4,7 +4,7 @@ import { requireSupabase } from '../lib/supabase';
 import { DataError, toDataError } from './errors';
 import { loadDraft } from './roomService';
 
-/** 업로드 꾸러미: 완성된 이미지·영상과 글. 실제 게시 기능은 아직 없다 */
+/** 업로드 꾸러미: 완성된 이미지·영상과 글. 이미지는 Instagram·Facebook·Threads 로 보낼 수 있다(그 밖은 미연동) */
 export const CHANNELS = ['instagram', 'facebook', 'threads', 'youtube', 'tiktok'] as const;
 export type PostChannel = (typeof CHANNELS)[number];
 export type PostKind = 'image' | 'video';
@@ -25,6 +25,8 @@ export interface PublishPost {
   deliveries: PostDelivery[];
 }
 
+/** 보내는 기능이 연결된 매체(이미지만) */
+export const SENDABLE: readonly PostChannel[] = ['instagram', 'facebook', 'threads'];
 const BUCKET = 'publish-media';
 export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 
@@ -43,6 +45,31 @@ export const listPosts = () => rpc<PublishPost[]>('publish_list');
 export const savePost = (id: string, title: string, body: string) => rpc<string>('publish_save', { p_id: id, p_kind: null, p_title: title, p_body: body });
 export const confirmPost = (id: string, noPatient: boolean) => rpc<void>('publish_confirm', { p_post_id: id, p_no_patient: noPatient });
 export const closePost = (id: string, to: 'draft' | 'cancelled') => rpc<void>('publish_close', { p_post_id: id, p_to: to });
+
+/** 결과를 모르는 전송을 매체에서 직접 보고 정리한다 */
+export const resolveDelivery = (id: string, published: boolean) => rpc<void>('publish_resolve', { p_delivery_id: id, p_published: published });
+
+/** 업로드 스위치(운영 설정 "발행") */
+export async function publishingOn(): Promise<boolean> {
+  const { data, error } = await requireSupabase().from('system_settings').select('value').eq('key', 'automation.switches').limit(1);
+  if (error) throw toDataError(error);
+  return (data?.[0]?.value as { publishing?: unknown } | undefined)?.publishing === true;
+}
+
+const SEND_ERROR: Record<string, string> = {
+  SWITCH_OFF: '업로드 스위치가 꺼져 있습니다.', NOT_CONFIGURED: '이 매체의 계정 토큰이나 서버 설정이 없습니다.', NOT_PRODUCTION: '운영 사이트에서만 올릴 수 있습니다.',
+  CHANGED: '그사이 내용이나 상태가 바뀌었습니다. 새로고침한 뒤 다시 해 주세요.', START_FAILED: '올리기를 시작하지 못했습니다. 올라간 것은 없습니다.', ALREADY_SENT: '이미 올렸거나 올리는 중입니다.',
+};
+/** 매체 1곳에 올리기 시작한다. 결과는 목록의 전송 기록에 남는다 */
+export async function sendPost(postId: string, channel: PostChannel): Promise<void> {
+  const token = (await requireSupabase().auth.getSession()).data.session?.access_token;
+  if (!token) throw new DataError('forbidden', '로그인이 필요합니다.');
+  const res = await fetch('/api/publish-send', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ post_id: postId, channel }) })
+    .catch(() => { throw new DataError('network', '응답을 받지 못했습니다. 이미 시작됐을 수 있으니 아래 상태를 먼저 확인해 주세요.'); });
+  if (res.ok) return;
+  const b = (await res.json().catch(() => null)) as { error?: string; why?: string } | null;
+  throw new DataError('invalid', b?.why ?? SEND_ERROR[b?.error ?? ''] ?? `올리기를 시작하지 못했습니다(${res.status}). 아래 상태를 확인해 주세요.`);
+}
 
 /** 남길 파일을 원하는 순서로. 빠진 파일은 저장소에서도 지운다 */
 export async function arrangeMedia(id: string, mediaIds: string[]): Promise<void> {
