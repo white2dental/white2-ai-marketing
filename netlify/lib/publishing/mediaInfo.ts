@@ -33,6 +33,14 @@ function readJpeg(b: Uint8Array): MediaResult {
   return { error: 'BROKEN' };
 }
 
+/** MP4 에 소리가 들어 있는지. readMedia 로 확인된 파일에만 쓴다 */
+export function hasSound(b: Uint8Array): boolean {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const inside = (p: Box, type: string) => boxes(b, v, p.start, p.end).filter((x) => x.type === type);
+  return boxes(b, v, 0, b.length).filter((x) => x.type === 'moov').flatMap((m) => inside(m, 'trak')).flatMap((t) => inside(t, 'mdia')).flatMap((m) => inside(m, 'hdlr'))
+    .some((h) => text4(b, h.start + 8) === 'soun');
+}
+
 type Box = { type: string; start: number; end: number };
 function boxes(b: Uint8Array, v: DataView, start: number, end: number): Box[] {
   const out: Box[] = [];

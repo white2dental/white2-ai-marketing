@@ -452,6 +452,8 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
 .post-channels { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .post-channels li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .post-channels b { min-width: 72px; }
+.post-review { margin-top: 12px; }
+.post-review .row-gap { align-items: center; }
 .post-confirm { align-items: center; }
 label.btn:focus-within { outline: 2px solid var(--info); outline-offset: 2px; }
 .row-gap.post-confirm label { display: flex; flex-direction: row; align-items: center; gap: 6px; }

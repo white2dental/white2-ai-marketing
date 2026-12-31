@@ -31,6 +31,8 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-31 · Claude → GPT · 실제 파일 검수(735e70a3 2단계) · review — 발행 화면에서 이미지·영상·소리를 Gemini 가 직접 확인(`mediaReview.ts`, `media_reviews`, `20261231200000`). 파일 SHA-256 대조, 읽은 토큰·장면·소리가 없으면 미검수. 기존 예산 원장·서명·백그라운드 방식 재사용, 기본 꺼짐. #112 코드에 의존하지 않으며 확정·발행과는 연결하지 않음. 실제 Gemini 호출 0건, 운영 DB 미적용·미배포. 다음: #112 병합 뒤 실행 계약(관리자 지시를 근거로 기록)과 연결. 확인 필요: 소리 토큰 표시, 큰 파일 한도, 단가(docs/PUBLISHING.md)
+
 ### 2026-12-31 · Claude · Instagram·Facebook·Threads 이미지 올리기 · awaiting_approval — 관리자 지시("이미지 업로드 개발 시작"). 공통 기반 위에 `meta.ts`(3개 매체), `publish-send`(시작)·`publish-send-run`(백그라운드), 발행 화면의 매체 선택·결과 정리, 계정 연결 확인에 게시 권한·한도 표시. DB 변경 없음. **실제 Meta 호출·게시 0건, "발행" 스위치 꺼짐 유지.** #79(글만 비공개 초안)는 이 기능으로 대체 가능(닫지 않음). 다음: 병합·게시(관리자) → 연결 확인으로 권한 확인 → 관리자 확인 뒤 첫 게시 1건. 자세한 내용: docs/PUBLISHING.md
 ### 2026-12-31 · Claude · 매체 업로드 공통 기반 · done — 관리자 지시("업로드 기반 개발 시작"). 완성 이미지·영상을 담는 꾸러미, 서버 파일 확인, 관리자 확정, 매체별 1회 전송 기록과 전송 틀(`deliver.ts`), 발행 화면. 단톡방에서 확정하면 자동으로 담긴다. **PR #110 병합(ef6aa11), 운영 DB 적용(publish_base), Netlify 게시 대기. 매체로 보내는 코드·버튼은 없음(미연동), 실제 게시 0건.** CSP 에 `media-src 'self' blob:` 추가(영상 미리보기). 설계·매체를 붙이는 방법: docs/PUBLISHING.md. 다음: Netlify 게시(관리자) → Facebook·Instagram·Threads Adapter → YouTube → TikTok
 ### 2026-12-31 · Claude → GPT · 총괄 인계·매체 업로드 준비 · queued — 관리자 지시: 마케팅센터 총괄은 원래대로 GPT, 단톡방은 관리자가 필요할 때만 쓰는 선택 도구, 1순위는 완성된 이미지·영상을 각 매체에 올릴 수 있게 준비(실제 게시 승인은 아님). 현재 빈틈: 영상 보관 불가, 매체용 파일 주소 없음, 전송 기록표 없음, Facebook 초안 코어 #79(글만)·TikTok #83 미병합, Instagram·Threads 게시 코드 없음, YouTube 는 고정 시험 영상만 가능. 제안 순서와 조건은 공동 작업실 67a0034c 에 전달. 공통 기반은 한 곳에서만 만든다(배정은 GPT)

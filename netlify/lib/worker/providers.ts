@@ -32,6 +32,8 @@ export interface ProviderSuccess {
   requestId: string | null;
   /** 응답이 잘렸는지(최대 토큰 도달 등). 과금은 되었으나 결과가 불완전 */
   incomplete: boolean;
+  /** 공급사가 실제로 읽은 파일의 종류별 입력 토큰(IMAGE·VIDEO·AUDIO). 파일을 열어 봤다는 근거. 지금은 Google 만 돌려준다 */
+  mediaTokens?: Record<string, number>;
   stopReason: string | null;
 }
 
@@ -56,6 +58,8 @@ export interface ProviderRequest {
   prompt: string;
   maxOutputTokens: number;
   timeoutMs: number;
+  /** 함께 보낼 파일(base64). Google 만 지원한다. 다른 공급사는 mediaTokens 가 없으므로 파일을 본 것으로 인정되지 않는다 */
+  media?: { mime: string; data: string }[];
 }
 
 export interface Provider {
@@ -312,9 +316,9 @@ export class GoogleProvider implements Provider {
         headers: { 'x-goog-api-key': this.apiKey, 'content-type': 'application/json' },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: req.system }] },
-          contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
+          contents: [{ role: 'user', parts: [...(req.media ?? []).map((m) => ({ inlineData: { mimeType: m.mime, data: m.data } })), { text: req.prompt }] }],
           // 생각 토큰도 출력 요금이므로 낮게 둔다
-          generationConfig: { maxOutputTokens: req.maxOutputTokens, thinkingConfig: { thinkingLevel: 'low' } },
+          generationConfig: { maxOutputTokens: req.maxOutputTokens, thinkingConfig: { thinkingLevel: 'low' }, ...(req.media ? { responseMimeType: 'application/json' } : {}) },
         }),
       },
       req.timeoutMs,
@@ -350,7 +354,12 @@ export function parseGoogle(body: unknown, requestId: string | null): ProviderRe
   const text = (Array.isArray(c?.content?.parts) ? c.content.parts : [])
     .filter((p) => p?.thought !== true && typeof p?.text === 'string').map((p) => p.text as string).join('');
   if (!text.trim()) return fail('billed', 'EMPTY_RESPONSE', '응답 본문이 비어 있습니다.', 200, id, usage);
-  return { ok: true, text, usage, requestId: id, incomplete: stop === 'MAX_TOKENS', stopReason: stop };
+  const mediaTokens: Record<string, number> = {};
+  for (const d of Array.isArray(u?.promptTokensDetails) ? (u.promptTokensDetails as Array<{ modality?: unknown; tokenCount?: unknown } | null>) : []) {
+    const n = nonNegInt(d?.tokenCount);
+    if (n && ['IMAGE', 'VIDEO', 'AUDIO'].includes(String(d?.modality))) mediaTokens[String(d?.modality)] = (mediaTokens[String(d?.modality)] ?? 0) + n;
+  }
+  return { ok: true, text, usage, requestId: id, incomplete: stop === 'MAX_TOKENS', stopReason: stop, ...(Object.keys(mediaTokens).length ? { mediaTokens } : {}) };
 }
 
 /** 모의 공급사: 네트워크·비용 없음 */
