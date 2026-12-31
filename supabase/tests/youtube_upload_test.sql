@@ -33,6 +33,18 @@ do $$ declare f record; t text; r text; n int := 0; begin
   end loop;
 end $$;
 
+-- 운영 API 연결은 조건 없는 삭제·수정을 거부한다(safeupdate, SQLSTATE 21000). 로컬에는 그 확장이 없어 최종 함수 본문을 검사한다
+create function pg_temp.unscoped(body text) returns boolean language sql as $$
+  select exists (select 1 from regexp_split_to_table(regexp_replace(body, '--[^\n]*', '', 'g'), ';') q
+    where q ~* '\m(delete\s+from|update)\s+(only\s+)?\w+\.\w+' and q !~* '\mwhere\M') $$;
+do $$ declare bad text; begin
+  if not pg_temp.unscoped('begin if x then delete from private.t; end if; end') or not pg_temp.unscoped('update private.t set a = 1; -- where')
+    or pg_temp.unscoped('delete from private.t where a = 1; insert into private.t values (1) on conflict (a) do update set a = 2;') then raise exception 'FAIL unscoped check'; end if;
+  select string_agg(p.oid::regprocedure::text, ', ') into bad from pg_proc p
+    where p.pronamespace in ('public'::regnamespace, 'private'::regnamespace) and pg_temp.unscoped(p.prosrc);
+  if bad is not null then raise exception 'FAIL delete/update without where: %', bad; end if;
+end $$;
+
 -- 토큰: 관리자·살아 있는 세션·공식 채널·암호문만, 최대 1시간, 만료되면 삭제
 do $$ begin
   perform pg_temp.eq(pg_temp.grant_(2), 'FORBIDDEN', 'viewer grant');

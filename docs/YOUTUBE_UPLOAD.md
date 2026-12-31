@@ -1,13 +1,13 @@
 # YouTube 비공개 시험 업로드
 
-**상태: 구현됨 · 기본 잠김 · 실제 업로드 0회.** 운영 DB 적용과 서버 설정 전에는 동의도 업로드도 시작되지 않습니다.
+**상태: 운영 DB 적용됨 · 잠김 · 실제 비공개 업로드 1건 완료(2026-12-31, GPT 운영 시험).** 같은 영상은 다시 올릴 수 없고, 다시 올릴 필요도 없습니다.
 
 서버에 고정된 합성 영상 1개를 공식 채널 `UCb6Q3lR-8TW-d5q9PvKJ8Bw`(@white_e)에 **비공개로만** 올려 연결을 확인하는 기능입니다.
 공개·일부 공개·예약 게시, 구독자 알림, 임의 파일 업로드, 자동 실행은 없습니다.
 
 - 화면: 운영 설정(`/settings`) 맨 아래쪽 "YouTube 비공개 시험 업로드" (admin 이상)
 - 코드: `netlify/lib/youtube/upload.ts`(실행) · `oauth.ts`(동의) · `private-upload.ts`(전송 코어, #82 승인본 그대로) · `test-asset.ts`(영상)
-- DB: `supabase/migrations/20261231000200_youtube_upload.sql`
+- DB: `supabase/migrations/20261231000200_youtube_upload.sql`, 토큰 삭제 조건 수정 `20261231043801_youtube_upload_scoped_grant_cleanup.sql`(둘 다 운영 적용됨, 재적용 금지)
 
 ## 1. 흐름
 
@@ -53,7 +53,7 @@
 ## 5. 실제 시험 순서 (관리자 승인 뒤)
 
 1. PR 독립 검수·CI 통과 → 병합. **#82·#92 는 따로 병합하지 않습니다**(이 PR 에 승인 커밋이 들어 있음).
-2. 운영 DB 에 `20261231000200_youtube_upload.sql` 적용.
+2. 운영 DB 에 `20261231000200_youtube_upload.sql` 적용(완료).
 3. Google Cloud 동의 화면에 `youtube.upload` 권한을 추가하고, 시험 상태라면 공식 채널 계정이 시험 사용자인지 확인.
 4. Netlify 에 `YOUTUBE_PRIVATE_UPLOAD_ENABLED=true`(Functions 범위) 등록 후 배포·게시.
 5. `/settings` → "Google 에서 동의" → 채널 선택에서 **@white_e** 선택. 이전 실제 시도는 다른 채널 하나가 돌아와 거부됐습니다. @white_e 가 선택지에 없으면 그 Google 계정은 API 로 쓸 수 있는 채널 소유 계정이 아닐 수 있으므로 소유 계정으로 다시 합니다. 검증 값은 바꾸지 않습니다.
@@ -63,6 +63,6 @@
 
 ## 6. 확인되지 않은 것
 
-- 실제 Google 응답은 한 번도 확인하지 않았습니다. 특히 세션 주소 형식이 코어의 허용 규칙과 다르면 파일을 보내기 전에 `SESSION_URL_REJECTED` 로 멈추고 형식을 보여줍니다. 그때는 규칙을 검수받아 고칩니다.
+- 실제 Google 응답은 2026-12-31 1건으로만 확인했습니다. 업로드는 됐지만 운영의 조건 없는 삭제 금지(SQLSTATE 21000)로 첫 결과 기록이 실패했고, DB 수정 뒤 재조회로 `PRIVATE_VERIFIED` 가 기록됐습니다. 세션 주소 형식이 코어의 허용 규칙과 다르면 파일을 보내기 전에 `SESSION_URL_REJECTED` 로 멈추고 형식을 보여줍니다. 그때는 규칙을 검수받아 고칩니다.
 - `developers.google.com` 이 이 환경에서 막혀 재개 가능한 업로드의 상태 질의(`Content-Range: bytes */전체`, 308 의 `Range`)는 공식 문서 원문과 대조하지 못했습니다.
 - 코어의 시험 이름 "배포 함수와 화면 어디에서도 부르지 않는다"는 승인본을 그대로 두어 남아 있습니다. 지금은 `upload.ts` 를 통해 호출됩니다.
