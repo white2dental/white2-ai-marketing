@@ -11,7 +11,7 @@ import { expect, it } from 'vitest';
 import { handleReviewRun, startReview, type ReviewDeps } from '../../netlify/lib/publishing/mediaReview';
 import { checkMedia } from '../../netlify/lib/publishing/mediaStore';
 import { GoogleProvider } from '../../netlify/lib/worker/providers';
-import { e2eEnabled, pgRpc, sql } from './pgRpc';
+import { e2eEnabled, pgRpc, sql, sqlAsync } from './pgRpc';
 
 const SB = 'http://127.0.0.1:9', U = '00000000-0000-0000-0000-0000000000d7', NOW = '2026-12-31T00:00:00Z', SECRET = 'e'.repeat(40);
 const lit = (v: unknown): string => (v == null ? 'null' : `$s$${typeof v === 'object' ? JSON.stringify(v) : v}$s$`);
@@ -19,7 +19,7 @@ const as = (s: string) => sql(`select set_config('request.jwt.claim.sub', '${U}'
 const pw: any = e2eEnabled ? createRequire(import.meta.url)('playwright') : null;
 const KEYS = ['picture', 'text', 'sound', 'match', 'patient', 'medical_ad'];
 
-it.skipIf(!e2eEnabled)('담은 영상 → 검수하기 → 실제 파일 전달·근거 기록 → 고칠 점 표시 → 글을 고치면 미검수 → 다시 검수', async () => {
+it.skipIf(!e2eEnabled)('담은 영상 → 확정 → 검수하기 → 실제 파일 전달·근거 기록 → 고칠 점 표시 → 글을 고치면 미검수 → 다시 검수', async () => {
   sql(`insert into auth.users (id, email) values ('${U}', 'media@test.local');
     insert into public.admin_users (user_id, email, display_name, role, is_active) values ('${U}', 'media@test.local', '원장', 'owner', true) on conflict (user_id) do update set role = 'owner', is_active = true;
     update public.system_settings set value = value || '{"emergency_stop":false}' where key = 'automation.worker';
@@ -29,7 +29,8 @@ it.skipIf(!e2eEnabled)('담은 영상 → 검수하기 → 실제 파일 전달�
   const ff = (name: string, ...a: string[]) => { execFileSync('ffmpeg', ['-loglevel', 'error', ...a, join(dir, name)]); return readFileSync(join(dir, name)); };
   const video = ff('v.mp4', '-f', 'lavfi', '-i', 'testsrc=s=360x640:r=10:d=6', '-f', 'lavfi', '-i', 'sine=frequency=440:d=6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest');
   const image = ff('i.jpg', '-f', 'lavfi', '-i', 'color=blue:s=800x1000', '-frames:v', '1');
-  const storage = (async (u: string) => { const p = u.split('/publish-media/')[1]; return new Response(new Uint8Array(files.get(p)!), { headers: { etag: `"${p}"` } }); }) as unknown as typeof fetch;
+  let onLoad = () => {};
+  const storage = (async (u: string) => { onLoad(); const p = u.split('/publish-media/')[1]; return new Response(new Uint8Array(files.get(p)!), { headers: { etag: `"${p}"` } }); }) as unknown as typeof fetch;
   const store = { fetchFn: storage, supabaseUrl: SB, serviceKey: 'test' };
   const make = async (kind: 'video' | 'image', title: string, b: Buffer) => {
     const id = as(`select public.publish_save(null, '${kind}', '${title}', '새해 인사');`).trim(), path = `${id}/${randomUUID()}.${kind === 'video' ? 'mp4' : 'jpg'}`;
@@ -48,7 +49,7 @@ it.skipIf(!e2eEnabled)('담은 영상 → 검수하기 → 실제 파일 전달�
   const gemini = async (_u: string, i: RequestInit) => {
     const media = JSON.parse(i.body as string).contents[0].parts.filter((x: any) => x.inlineData).map((x: any) => x.inlineData), isVideo = media[0].mimeType === 'video/mp4';
     got.push(...media.map((m: any) => ({ mime: m.mimeType, sha: createHash('sha256').update(Buffer.from(m.data, 'base64')).digest('hex') })));
-    const text = JSON.stringify({ scenes: isVideo ? [{ at: 0, seen: '시험 화면이 시작됩니다' }, { at: 5, seen: '숫자가 5로 바뀝니다' }] : [{ at: 1, seen: '파란 바탕' }], heard: isVideo ? '일정한 음의 소리' : '',
+    const text = JSON.stringify({ scenes: isVideo ? [{ at: 0, to: 4, seen: '시험 화면이 시작됩니다' }, { at: 4, to: 6, seen: '숫자가 5로 바뀝니다' }] : [{ at: 1, seen: '파란 바탕' }], heard: isVideo ? '일정한 음의 소리' : '',
       checks: KEYS.map((key) => ({ key, result: key === 'text' && problem ? 'problem' : key === 'sound' && !isVideo ? 'none' : 'ok', at: key === 'text' && problem ? 5 : null, note: key === 'text' && problem ? '자막이 화면 밖으로 잘립니다. 글자를 줄여 주세요.' : '' })) });
     return Response.json({ candidates: [{ content: { parts: [{ text }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 2500, totalTokenCount: 2900,
       promptTokensDetails: opened ? (isVideo ? [{ modality: 'VIDEO', tokenCount: 1800 }, { modality: 'AUDIO', tokenCount: 190 }] : [{ modality: 'IMAGE', tokenCount: 1100 }]) : [{ modality: 'TEXT', tokenCount: 2500 }] } });
@@ -88,16 +89,32 @@ it.skipIf(!e2eEnabled)('담은 영상 → 검수하기 → 실제 파일 전달�
     const card = (title: string) => p.locator('section', { has: p.getByRole('heading', { name: title }) });
     const mine = card('새해 영상'), press = (c: any, name: string) => c.getByRole('button', { name, exact: true }).click();
 
-    // 스위치가 꺼져 있으면 부르지 않는다
+    const confirm = async (c: any) => { await c.getByRole('checkbox').last().check(); await press(c, '이대로 확정'); await c.getByText('확정됨').waitFor(); };
+
+    // 환자 정보 없음을 확인해 확정하기 전에는 누를 수 없고, 직접 요청해도 거부된다
     await mine.getByText(/^.?미검수$/).waitFor();
+    await mine.getByText(/확정하면 검수할 수 있습니다/).waitFor();
+    expect(await mine.getByRole('button', { name: '검수하기' }).count()).toBe(0);
+    sql(`update public.system_settings set value = value || '{"quality_review":true}' where key = 'automation.switches';`);
+    expect(await p.evaluate(async (id: string) => (await (await fetch('/api/media-review', { method: 'POST', body: JSON.stringify({ post_id: id }) })).json()).error, v)).toBe('NOT_CONFIRMED');
+    sql(`update public.system_settings set value = value || '{"quality_review":false}' where key = 'automation.switches';`);
+    await confirm(mine);
+
+    // 스위치가 꺼져 있으면 부르지 않는다
     await press(mine, '검수하기');
     await mine.getByText(/"품질 검수"가 꺼져 있습니다/).waitFor();
     expect(got).toEqual([]);
     sql(`update public.system_settings set value = value || '{"quality_review":true}' where key = 'automation.switches';`);
 
+    // 파일을 내려받는 사이 확정을 풀면 보내지 않는다. 같은 내용으로 다시 확정해도 앞선 요청은 이어지지 않는다
+    onLoad = () => { onLoad = () => {}; as(`select public.publish_close('${v}', 'draft'); select public.publish_confirm('${v}', true);`); };
+    await press(mine, '검수하기');
+    await mine.getByText(/확정이나 내용이 바뀌어 보내지 않았습니다/).waitFor();
+    expect(got).toEqual([]);
+
     // 파일을 연 근거가 없는 답은 검수가 아니다
     opened = false;
-    await press(mine, '검수하기');
+    await press(mine, '다시 검수하기');
     await mine.getByText(/실제로 열었다는 근거가 없어/).waitFor();
     opened = true;
 
@@ -115,19 +132,34 @@ it.skipIf(!e2eEnabled)('담은 영상 → 검수하기 → 실제 파일 전달�
     expect(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 
     // 글을 고치면 지난 검수가 되고, 다시 검수하면 지금 내용에 묶인다
+    await press(mine, '확정 풀고 고치기');
     await press(mine, '글 고치기');
     await mine.getByLabel(/^게시글/).fill('고친 새해 인사');
     await press(mine, '글 저장');
     await mine.getByText(/검수 뒤 내용이 바뀜/).waitFor();
     problem = false;
+    await confirm(mine);
     await press(mine, '다시 검수하기');
-    await mine.getByText(/문제 없음/).waitFor();
+    await mine.getByText(/AI가 찾은 문제 없음/).waitFor();
 
     // 이미지도 같은 방식으로
+    await confirm(card('새해 카드'));
     await press(card('새해 카드'), '검수하기');
-    await card('새해 카드').getByText(/문제 없음/).waitFor();
+    await card('새해 카드').getByText(/AI가 찾은 문제 없음/).waitFor();
     expect(got.at(-1)).toEqual({ mime: 'image/jpeg', sha: createHash('sha256').update(image).digest('hex') });
     expect(got).toHaveLength(4);
+
+    // 두 접속이 겹칠 때: 고치는 중이면 기다렸다가, 바뀐 것을 보고 내용을 내주지 않는다
+    const edit = (body: string) => `select public.publish_close('${v}', 'draft'); select public.publish_save('${v}', null, '새해 영상', '${body}'); select public.publish_confirm('${v}', true);`;
+    as(edit('겹침 전'));
+    const { id } = await pgRpc.call<{ id: string }>('svc_media_review_begin', { p_post_id: v, p_user: U });
+    const editing = sqlAsync(`begin; select set_config('request.jwt.claim.sub', '${U}', true); set local role authenticated; ${edit('겹침 뒤')} select pg_sleep(1.5); commit;`);
+    await new Promise((r) => setTimeout(r, 700));
+    const t0 = Date.now();
+    expect(await pgRpc.call('svc_media_review_take', { p_id: id })).toBeNull();
+    expect(Date.now() - t0).toBeGreaterThan(400);
+    await editing;
+    expect(sql(`select error_code from public.media_reviews where id = '${id}';`)).toBe('CHANGED');
   } finally {
     await browser.close();
     await vite.close();

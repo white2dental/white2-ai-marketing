@@ -15,6 +15,13 @@ begin
     jsonb_build_object('sha256', repeat('a', 64), 'width', 1080, 'height', 1920) || case p_mime when 'video/mp4' then '{"duration_ms":8000,"codec":"avc1"}'::jsonb else '{}' end);
   return p;
 end $$;
+-- 확정(관리자, 환자 정보 없음 확인). p_body 가 있으면 확정을 풀고 고친 뒤 다시 확정
+create function pg_temp.ok(p uuid, p_body text default null) returns void language plpgsql as $$
+begin
+  perform pg_temp.sub('00000000-0000-0000-0000-000000000001');
+  if p_body is not null then perform public.publish_close(p, 'draft'); perform public.publish_save(p, null, '검수 시험', p_body); end if;
+  perform public.publish_confirm(p, true);
+end $$;
 create function pg_temp.want(v jsonb, p text) returns void language plpgsql as $$ begin if v ->> 'error' is distinct from p then raise exception 'FAIL want % got %', p, v; end if; end $$;
 
 do $$ declare f regprocedure; begin
@@ -38,6 +45,16 @@ begin
   perform pg_temp.sw(true);
   begin perform public.svc_media_review_begin(p, w); raise exception 'FAIL viewer'; exception when insufficient_privilege then null; end;
   if public.media_review_get(p) is not null then raise exception 'FAIL empty'; end if;
+  -- 환자 정보 없음을 확인한 확정이 없으면 외부로 보낼 요청을 만들 수 없다
+  perform pg_temp.want(public.svc_media_review_begin(p, o), 'NOT_CONFIRMED');
+  perform pg_temp.ok(p);
+  update public.publish_posts set body = '문의 010-0000-0000' where publish_posts.id = p;
+  perform pg_temp.want(public.svc_media_review_begin(p, o), 'CHANGED');
+  update public.publish_posts set snapshot_sha256 = private.publish_snapshot(p) where publish_posts.id = p;
+  perform pg_temp.want(public.svc_media_review_begin(p, o), 'PERSONAL_DATA');
+  update public.publish_posts set body = '본문' where publish_posts.id = p;
+  update public.publish_posts set snapshot_sha256 = private.publish_snapshot(p) where publish_posts.id = p;
+  if exists (select 1 from public.media_reviews where post_id = p) then raise exception 'FAIL request without approval'; end if;
   i := (public.svc_media_review_begin(p, e) ->> 'id')::uuid;
   perform pg_temp.want(public.svc_media_review_begin(p, e), 'IN_PROGRESS');
   v := public.svc_media_review_take(i);
@@ -67,11 +84,27 @@ begin
   perform pg_temp.want(public.svc_media_review_begin(p, e), 'ALREADY_REVIEWED');
 
   -- 글이 바뀌면 지난 검수가 되고 다시 검수할 수 있다. 시작 전에 또 바뀌면 부르지 않는다
-  perform public.publish_save(p, null, '검수 시험', '고친 글');
+  perform pg_temp.ok(p, '고친 글');
   if (public.media_review_get(p) ->> 'current')::boolean then raise exception 'FAIL stale'; end if;
   i := (public.svc_media_review_begin(p, o) ->> 'id')::uuid;
-  perform public.publish_save(p, null, '검수 시험', '또 고친 글');
+  perform pg_temp.ok(p, '또 고친 글');
   if public.svc_media_review_take(i) is not null or public.media_review_get(p) ->> 'error' <> 'CHANGED' then raise exception 'FAIL changed'; end if;
+
+  -- 파일을 읽는 사이 확정이 풀리거나 내용이 바뀌면 호출 직전에 막힌다. 같은 글로 되돌려 다시 확정해도 새 확정이다
+  for s, v in values ('NOT_CONFIRMED', '1'::jsonb), ('CHANGED', '2') loop
+    i := (public.svc_media_review_begin(p, o) ->> 'id')::uuid;
+    perform public.svc_media_review_take(i);
+    if s = 'CHANGED' then
+      perform pg_temp.ok(p, '다른 글');
+      perform pg_temp.want(public.svc_media_review_reserve(i, 5000), 'CHANGED');
+      perform pg_temp.ok(p, '또 고친 글');
+      update public.publish_posts set confirmed_at = now() + interval '1 second' where publish_posts.id = p;
+    else perform public.publish_close(p, 'draft'); end if;
+    perform pg_temp.want(public.svc_media_review_reserve(i, 5000), s);
+    if exists (select 1 from public.budget_reservations where request_key = 'media:' || i) then raise exception 'FAIL reserved'; end if;
+    perform public.svc_media_review_finish(i, null, null, null, null, s, null);
+    if s = 'NOT_CONFIRMED' then perform public.publish_confirm(p, true); end if;
+  end loop;
 
   -- 파일을 읽은 근거가 없거나 다른 파일이거나 정산되지 않으면 완료가 아니다. 비용 기록은 남는다
   for s, v in values ('NOT_OPENED', jsonb_set(ok, '{evidence,tokens}', '{}')), ('NOT_OPENED', jsonb_set(ok, '{evidence,tokens}', '{"IMAGE":5}')),

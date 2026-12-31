@@ -1,11 +1,13 @@
 -- 실제 파일 검수: 업로드 꾸러미의 이미지·영상·소리를 다른 AI 가 직접 열어 보고 남기는 기록 (docs/PUBLISHING.md)
 -- 결과는 검수한 그 내용(글 + 파일 SHA-256)에만 묶인다. 글이나 파일이 바뀌면 "지난 내용의 검수"가 된다.
+-- 파일과 글이 Google 로 나가므로, 관리자가 환자 사진·정보가 없음을 확인해 확정한 꾸러미만 대상이다. 확정이 풀리거나 내용이 달라지면 보내지 않는다.
 -- 파일을 실제로 읽었다는 근거(매체별 입력 토큰)가 없으면 완료로 남길 수 없다. 확정·발행과는 아직 연결하지 않았다.
 -- 켜고 끄기: automation.switches.quality_review(기본 꺼짐). 비용은 기존 예산 원장·한도(budget.limits, 플랫폼 월 한도)를 그대로 쓴다.
 create table public.media_reviews (
   id uuid primary key default gen_random_uuid(),
   post_id uuid not null references public.publish_posts (id) on delete cascade,
   snapshot_sha256 text not null check (snapshot_sha256 ~ '^[0-9a-f]{64}$'),
+  approved_at timestamptz not null,           -- 근거가 된 확정(환자 정보 없음 확인)의 시각
   files jsonb not null,                       -- 검수 대상 [{sha256, mime, duration_ms}] (순서대로)
   agent_id uuid not null references public.ai_agents (id),
   model_code text,
@@ -14,7 +16,7 @@ create table public.media_reviews (
   -- pass: 문제 없음 / fix: 고칠 점 있음 / human: 환자정보·의료광고 위험이라 사람이 판단
   verdict text check (verdict in ('pass', 'fix', 'human')),
   checks jsonb,                               -- [{key, result, at, note}]
-  evidence jsonb,                             -- {scenes: [{at, seen}], heard, tokens: {IMAGE|VIDEO|AUDIO: n}}
+  evidence jsonb,                             -- {scenes: [{at, to, seen}], heard, tokens: {IMAGE|VIDEO|AUDIO: n}}
   error_code text,
   requested_by uuid not null references public.admin_users (user_id),
   created_at timestamptz not null default clock_timestamp(),
@@ -32,6 +34,14 @@ alter table public.media_reviews enable row level security;
 revoke all on public.media_reviews from public, anon, authenticated, service_role;
 grant select on public.media_reviews to authenticated;
 create policy media_reviews_select on public.media_reviews for select to authenticated using ((select private.is_admin()));
+
+-- 외부로 보내도 되는 꾸러미인지: 환자 정보 없음을 확인한 확정이 살아 있고, 내용이 확정한 그대로이며, 글에 개인정보 형태가 없다. 문제 없으면 null
+create function private.media_review_block(p public.publish_posts) returns text
+language sql stable security definer set search_path = '' as $$
+  select case when p.status is distinct from 'confirmed' then 'NOT_CONFIRMED'
+              when p.snapshot_sha256 is distinct from private.publish_snapshot(p.id) or not private.publish_source_ok(p) then 'CHANGED'
+              when private.devloop_sensitive(p.title || ' ' || p.body) is not null then 'PERSONAL_DATA' end
+$$;
 
 -- 화면: 꾸러미의 가장 최근 검수. current = 지금 내용 그대로를 검수한 것인지
 create function private.media_review_get(p_post_id uuid) returns jsonb
@@ -52,7 +62,7 @@ language sql stable security invoker set search_path = '' as $$ select private.m
 -- 서버: 검수 요청을 만든다. 할 수 없으면 {error}
 create function public.svc_media_review_begin(p_post_id uuid, p_user uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare p public.publish_posts; a public.ai_agents; v_sha text; v_files jsonb; v_id uuid;
+declare p public.publish_posts; a public.ai_agents; v_block text; v_files jsonb; v_id uuid;
 begin
   perform private.publish_require_user(p_user, 'editor');
   if (select value -> 'quality_review' from public.system_settings where key = 'automation.switches') is distinct from 'true'::jsonb then
@@ -60,9 +70,8 @@ begin
   end if;
   select * into p from public.publish_posts where id = p_post_id for update;
   if not found or p.status = 'cancelled' then return jsonb_build_object('error', 'CHANGED'); end if;
-  if not exists (select 1 from public.publish_media where post_id = p.id) or exists (select 1 from public.publish_media where post_id = p.id and check_status <> 'verified') then
-    return jsonb_build_object('error', 'FILES_NOT_VERIFIED');
-  end if;
+  v_block := private.media_review_block(p);
+  if v_block is not null then return jsonb_build_object('error', v_block); end if;
   -- 검수자: 파일을 볼 수 있는 Gemini. 이 콘텐츠를 만든 AI 면 거부한다
   select * into a from public.ai_agents where code = 'gemini-main';
   if not found then return jsonb_build_object('error', 'MODEL_NOT_CONFIGURED'); end if;
@@ -74,26 +83,26 @@ begin
   update public.media_reviews set status = 'failed', error_code = 'STALLED', updated_at = now(), finished_at = now()
    where post_id = p.id and status in ('queued', 'running') and updated_at < now() - interval '15 minutes';
   if exists (select 1 from public.media_reviews where post_id = p.id and status in ('queued', 'running')) then return jsonb_build_object('error', 'IN_PROGRESS'); end if;
-  v_sha := private.publish_snapshot(p.id);
   -- 같은 내용을 두 번 검수해 비용을 쓰지 않는다
-  if exists (select 1 from public.media_reviews where post_id = p.id and status = 'done' and snapshot_sha256 = v_sha) then return jsonb_build_object('error', 'ALREADY_REVIEWED'); end if;
+  if exists (select 1 from public.media_reviews where post_id = p.id and status = 'done' and snapshot_sha256 = p.snapshot_sha256) then return jsonb_build_object('error', 'ALREADY_REVIEWED'); end if;
   select jsonb_agg(jsonb_build_object('sha256', sha256, 'mime', mime_type, 'duration_ms', duration_ms) order by position) into v_files from public.publish_media where post_id = p.id;
-  insert into public.media_reviews (post_id, snapshot_sha256, files, agent_id, requested_by) values (p.id, v_sha, v_files, a.id, p_user) returning id into v_id;
+  insert into public.media_reviews (post_id, snapshot_sha256, approved_at, files, agent_id, requested_by) values (p.id, p.snapshot_sha256, p.confirmed_at, v_files, a.id, p_user) returning id into v_id;
   insert into public.audit_logs (actor_type, actor_user_id, action, entity_table, entity_id, details)
-  values ('user', p_user, 'media_review.request', 'media_reviews', v_id::text, jsonb_build_object('post_id', p.id, 'snapshot', v_sha));
+  values ('user', p_user, 'media_review.request', 'media_reviews', v_id::text, jsonb_build_object('post_id', p.id, 'snapshot', p.snapshot_sha256));
   return jsonb_build_object('id', v_id);
 end;
 $$;
 
--- 서버: 한 번만 시작한다. 이미 시작했거나 그사이 내용이 바뀌었으면 null
+-- 서버: 한 번만 시작한다. 이미 시작했거나 그사이 확정이 풀렸거나 내용이 바뀌었으면 null.
+-- 편집·확정과 같은 꾸러미 행 잠금을 먼저 잡아, 비교한 내용과 돌려주는 내용이 항상 같다
 create function public.svc_media_review_take(p_id uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare r public.media_reviews; p public.publish_posts;
 begin
+  select * into p from public.publish_posts where id = (select post_id from public.media_reviews where id = p_id) for update;
   update public.media_reviews set status = 'running', updated_at = now() where id = p_id and status = 'queued' returning * into r;
   if not found then return null; end if;
-  select * into p from public.publish_posts where id = r.post_id;
-  if p.status = 'cancelled' or private.publish_snapshot(p.id) is distinct from r.snapshot_sha256 then
+  if private.media_review_block(p) is not null or p.snapshot_sha256 <> r.snapshot_sha256 or p.confirmed_at <> r.approved_at then
     update public.media_reviews set status = 'failed', error_code = 'CHANGED', updated_at = now(), finished_at = now() where id = r.id;
     return null;
   end if;
@@ -103,16 +112,17 @@ begin
 end;
 $$;
 
--- 서버: 호출 직전 1회. 예산을 잡고 곧바로 "보냄"으로 기록한다. 검수 1건에 호출은 1번뿐이다(request_key 고유)
+-- 서버: 호출 직전 1회. 확정과 내용이 그대로인지 다시 보고, 예산을 잡고 곧바로 "보냄"으로 기록한다. 검수 1건에 호출은 1번뿐이다(request_key 고유)
 create function public.svc_media_review_reserve(p_id uuid, p_input_tokens int) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
   c_out constant int := 4000;
   v_rate numeric := coalesce((private.auto_setting('budget.limits') ->> 'usd_krw_rate')::numeric, 0);
-  r public.media_reviews; a public.ai_agents; m public.ai_models; v_platform text; v_usd numeric; v_krw numeric; v_deny text; v_id uuid;
+  r public.media_reviews; p public.publish_posts; a public.ai_agents; m public.ai_models; v_platform text; v_usd numeric; v_krw numeric; v_deny text; v_id uuid;
 begin
   perform pg_advisory_xact_lock(hashtext('w2.budget'));
   perform private.auto_expire_reservations();
+  select * into p from public.publish_posts where id = (select post_id from public.media_reviews where id = p_id) for update;
   select * into r from public.media_reviews where id = p_id for update;
   if not found or r.status <> 'running' or r.reservation_id is not null then return jsonb_build_object('ok', false, 'error', 'NOT_RUNNING'); end if;
   select * into a from public.ai_agents where id = r.agent_id;
@@ -122,6 +132,8 @@ begin
   v_krw := ceil(v_usd * v_rate);
   v_deny := case
     when (select value -> 'quality_review' from public.system_settings where key = 'automation.switches') is distinct from 'true'::jsonb then 'SWITCH_OFF'
+    when private.media_review_block(p) is not null then private.media_review_block(p)
+    when p.snapshot_sha256 <> r.snapshot_sha256 or p.confirmed_at <> r.approved_at then 'CHANGED'
     when coalesce((private.auto_setting('automation.worker') ->> 'emergency_stop')::boolean, true) then 'EMERGENCY_STOP'
     when m.id is null or coalesce((m.pricing ->> 'input_usd')::numeric, 0) <= 0 or coalesce((m.pricing ->> 'output_usd')::numeric, 0) <= 0 then 'MODEL_NOT_CONFIGURED'
     when p_input_tokens is null or p_input_tokens < 1 then 'INPUT_TOO_LARGE'
@@ -170,7 +182,7 @@ begin
 end;
 $$;
 
-revoke all on function private.media_review_get(uuid), public.media_review_get(uuid), public.svc_media_review_begin(uuid, uuid), public.svc_media_review_take(uuid),
+revoke all on function private.media_review_block(public.publish_posts), private.media_review_get(uuid), public.media_review_get(uuid), public.svc_media_review_begin(uuid, uuid), public.svc_media_review_take(uuid),
   public.svc_media_review_reserve(uuid, int), public.svc_media_review_finish(uuid, text, int, int, text, text, jsonb) from public, anon, authenticated, service_role;
 grant execute on function private.media_review_get(uuid), public.media_review_get(uuid) to authenticated;
 grant execute on function public.svc_media_review_begin(uuid, uuid), public.svc_media_review_take(uuid),

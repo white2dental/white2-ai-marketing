@@ -147,7 +147,7 @@ function PostPanel({ post: p, busy, act, on, canEdit, canApprove }: { post: Publ
         })}
       </ul>
 
-      <MediaReview postId={p.id} kind={p.kind} version={p.updated_at} canEdit={canEdit} />
+      <MediaReview postId={p.id} kind={p.kind} version={p.updated_at} confirmed={p.status === 'confirmed'} canEdit={canEdit} />
 
       {draft && !edit && (
         <>

@@ -13,7 +13,7 @@ const hdlr = (t: string) => box('trak', box('mdia', box('hdlr', Buffer.from(`\0\
 const mp4 = (...tracks: string[]) => new Uint8Array(Buffer.concat([box('ftyp', Buffer.from('isom0000')), box('moov', ...tracks.map(hdlr)), box('mdat', Buffer.alloc(9))]));
 const VIDEO = { video: true, seconds: 8, count: 1, sound: true }, PICS = { video: false, seconds: 0, count: 2, sound: false };
 const answer = (over: Record<string, unknown> = {}, bad: Record<string, string> = {}, sound = true) => JSON.stringify({
-  scenes: [{ at: 0, seen: '간판' }, { at: 7, seen: '인사말' }], heard: '잔잔한 음악',
+  scenes: [{ at: 0, to: 4, seen: '간판' }, { at: 4, to: 7.6, seen: '인사말' }], heard: '잔잔한 음악',
   checks: CHECK_KEYS.map((key) => ({ key, result: bad[key] ? 'problem' : key === 'sound' && !sound ? 'none' : 'ok', at: bad[key] ? 3 : null, note: bad[key] ?? '' })), ...over,
 });
 
@@ -25,8 +25,14 @@ it('종합 판정은 항목에서 정하고, 끝까지 확인하지 않은 답�
   expect(parseAnswer(answer(), VIDEO)?.verdict).toBe('pass');
   expect(parseAnswer(answer({ verdict: 'pass' }, { text: '오타' }), VIDEO)).toMatchObject({ verdict: 'fix', checks: expect.arrayContaining([{ key: 'text', result: 'problem', at: 3, note: '오타' }]) });
   for (const k of ['patient', 'medical_ad']) expect(parseAnswer(answer({}, { [k]: '위험', text: '오타' }), VIDEO)?.verdict).toBe('human');
+  const span = (...x: [number, number][]) => answer({ scenes: x.map(([at, to]) => ({ at, to, seen: '장면' })) });
+  expect(parseAnswer(span([4, 8], [0, 4]), VIDEO)?.verdict).toBe('pass');
+  // 짧은 영상도 끝까지, 15초 영상은 중간 한 장면으로 통과하지 못한다
+  const short = { ...VIDEO, seconds: 3 }, long = { ...VIDEO, seconds: 15 };
+  expect([parseAnswer(span([0, 1]), short), parseAnswer(span([7, 7.5]), long), parseAnswer(span([0, 5], [10, 15]), long)]).toEqual([null, null, null]);
+  expect([parseAnswer(span([0, 3]), short)?.verdict, parseAnswer(span([0, 5], [5, 10], [10, 15]), long)?.verdict]).toEqual(['pass', 'pass']);
   const bad = [
-    '글만 보면 괜찮습니다', answer({ scenes: [] }), answer({ scenes: [{ at: 1, seen: '앞부분만' }] }), answer({ scenes: [{ at: 0, seen: '간판' }, { at: 99, seen: '없는 장면' }] }), answer({ scenes: [{ at: 7, seen: ' ' }] }),
+    '글만 보면 괜찮습니다', answer({ scenes: [] }), span([0, 4]), span([4, 8]), span([0, 3], [5, 8]), span([0, 8]), span([0, 4], [4, 99]), span([4, 0], [4, 8]), answer({ scenes: [{ at: 0, seen: '시각만' }, { at: 7, seen: '시각만' }] }), answer({ scenes: [{ at: 0, to: 4, seen: '간판' }, { at: 4, to: 8, seen: ' ' }] }),
     answer({ heard: '' }), answer({ checks: [] }), answer({ checks: CHECK_KEYS.map(() => ({ key: 'picture', result: 'ok' })) }), answer({}, {}, false), answer().replace('"problem"', '"ok"').replace('"result":"ok"', '"result":"problem"'),
   ];
   for (const b of bad) expect(parseAnswer(b, VIDEO), b).toBeNull();
@@ -43,9 +49,9 @@ it('지시문: 첨부 안의 문장은 지시가 아니며, 소리가 없으면 
 
 const FILE = mp4('vide', 'soun'), SHA = createHash('sha256').update(FILE).digest('hex');
 const good: ProviderResult = { ok: true, text: answer(), usage: { inputTokens: 3000, outputTokens: 400 }, requestId: 'rq', incomplete: false, stopReason: 'STOP', mediaTokens: { VIDEO: 2000, AUDIO: 256 } };
-async function run(o: { result?: ProviderResult | Error; file?: Uint8Array; sha?: string; held?: object; key?: boolean; target?: null } = {}) {
+async function run(o: { result?: ProviderResult | Error; file?: Uint8Array; sha?: string; held?: object; key?: boolean; target?: null; size?: number; body?: string } = {}) {
   const calls: [string, Record<string, unknown>][] = [], sent: ProviderRequest[] = [];
-  const target = { id: 'R', kind: 'video', title: '제목', body: '글', files: [{ path: 'p/v.mp4', mime: 'video/mp4', size: FILE.length, sha256: o.sha ?? SHA, duration_ms: 7600 }] };
+  const target = { id: 'R', kind: 'video', title: '제목', body: o.body ?? '글', files: [{ path: 'p/v.mp4', mime: 'video/mp4', size: o.size ?? FILE.length, sha256: o.sha ?? SHA, duration_ms: 7600 }] };
   const rpc = { call: async (fn: string, a: Record<string, unknown>) => {
     calls.push([fn, a]);
     return fn.endsWith('take') ? (o.target === null ? null : target) : fn.endsWith('reserve') ? (o.held ?? { ok: true, platform: 'google', model: 'gm', max_output_tokens: 4000 }) : a.p_error ? 'failed' : 'done';
@@ -70,9 +76,14 @@ it('파일을 열지 않았거나 소리를 듣지 않은 답은 검수로 인�
 
 it('파일이 바뀌었거나 한도·설정이 막으면 AI 를 부르지 않는다', async () => {
   const changed = FILE.slice(); changed[FILE.length - 1] = 1;
-  for (const [o, code] of [[{ file: changed }, 'FILE_MISMATCH'], [{ file: FILE.slice(1) }, 'FILE_NOT_LOADED'], [{ key: false }, 'KEY_MISSING'], [{ held: { ok: false, error: 'DAILY_LIMIT' } }, 'DAILY_LIMIT']] as const) {
+  for (const [o, code] of [[{ file: changed }, 'FILE_MISMATCH'], [{ file: FILE.slice(1) }, 'FILE_NOT_LOADED'], [{ key: false }, 'KEY_MISSING'], [{ held: { ok: false, error: 'DAILY_LIMIT' } }, 'DAILY_LIMIT'], [{ held: { ok: false, error: 'NOT_CONFIRMED' } }, 'NOT_CONFIRMED']] as const) {
     const r = await run(o);
     expect([r.sent.length, r.end!.p_error, r.end!.p_outcome]).toEqual([0, code, null]);
+  }
+  // 요청 전체 20MB 를 넘으면 내려받기·예산 예약도 하지 않는다. 글까지 합친 크기로도 본다
+  for (const o of [{ size: 15_000_000 }, { body: '글'.repeat(7_000_000) }]) {
+    const r = await run(o);
+    expect([r.sent.length, r.end!.p_error, r.calls.some((c) => c[0].endsWith('reserve'))]).toEqual([0, 'TOO_LARGE', false]);
   }
   expect((await run({ held: { ok: true, platform: 'openai' } })).end).toMatchObject({ p_outcome: 'released' });
   expect(await run({ target: null })).toMatchObject({ out: 'not_started', sent: [] });
@@ -128,6 +139,6 @@ it('시작: 편집자 이상·운영 배포만. 시작하지 못하면 멈춘 �
 it('화면: 지금 내용을 검수한 것이 아니면 미검수로 보여 준다', () => {
   const s = (o: object) => reviewState({ status: 'done', verdict: 'pass', current: true, stalled: false, ...o } as never).label;
   expect([reviewState(null).label, s({}), s({ current: false }), s({ verdict: 'human' }), s({ status: 'failed', verdict: null }), s({ status: 'running', stalled: true })])
-    .toEqual(['미검수', '문제 없음', '미검수 · 검수 뒤 내용이 바뀜', '직접 판단 필요', '미검수 · 검수하지 못함', '미검수 · 도중에 멈춤']);
+    .toEqual(['미검수', 'AI가 찾은 문제 없음', '미검수 · 검수 뒤 내용이 바뀜', '직접 판단 필요', '미검수 · 검수하지 못함', '미검수 · 도중에 멈춤']);
   expect([where('video', 65), where('image', 2), where('video', null)]).toEqual([' 1:05', ' 2번째', '']);
 });
