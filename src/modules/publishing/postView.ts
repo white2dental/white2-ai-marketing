@@ -13,6 +13,7 @@ const SEND_CODE: Record<string, string> = {
   STALLED: '도중에 멈췄습니다', NO_ANSWER: '매체의 답을 받지 못했습니다', NO_ID: '매체가 게시물 번호를 주지 않았습니다', PREPARE_FAILED: '준비하지 못했습니다', NOT_RECORDED: '기록하지 못해 멈췄습니다',
   START_FAILED: '시작하지 못했습니다', UNSUPPORTED: '이 매체에는 올릴 수 없는 형식입니다', MEDIA_FETCH_FAILED: '매체가 파일을 가져가지 못했습니다', MEDIA_NOT_READY: '매체의 파일 처리가 끝나지 않았습니다',
   MEDIA_REJECTED: '매체가 파일을 받아 주지 않았습니다', PROCESSING_TIMEOUT: '매체의 파일 처리가 너무 오래 걸립니다',
+  MEDIA_ERROR: '매체가 처리 오류를 표시했지만 나중에 올라갈 수도 있습니다',
   STILL_PROCESSING: '매체가 아직 영상을 처리하고 있습니다. 잠시 뒤 다시 확인해 주세요',
 };
 export const sendCode = (code: string) => `${SEND_CODE[code] ?? snsCodeLabel(code)} (${code})`;

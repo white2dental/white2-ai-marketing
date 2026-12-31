@@ -209,7 +209,7 @@ function SendPanel({ post: p, busy, act, on }: { post: PublishPost; busy: boolea
     <>
       {unclear(p).map((d) => (
         <div key={d.id} className="alert alert-warning">
-          <div>{CHANNEL_NAME[d.channel]}에 올라갔는지 확실하지 않습니다. 먼저 “매체에서 다시 확인”을 눌러 주세요. {canDeny(d) ? '그래도 알 수 없으면 매체를 직접 열어 확인한 뒤 정리해 주세요.' : '매체가 실패나 만료(인스타그램은 24시간)를 알려 주기 전에는 두 번 올라가지 않도록 다시 올리기를 막아 둡니다.'}</div>
+          <div>{CHANNEL_NAME[d.channel]}에 올라갔는지 확실하지 않습니다. 먼저 “매체에서 다시 확인”을 눌러 주세요. {canDeny(d) ? '그래도 알 수 없으면 매체를 직접 열어 확인한 뒤 정리해 주세요.' : d.channel === 'facebook' ? '페이스북 릴스는 실패를 확정할 방법이 없어 두 번 올라가지 않도록 다시 올리기를 막아 둡니다. 꼭 다시 올려야 하면 페이지에 없는 것을 직접 확인한 뒤 새로 담아 주세요.' : '매체가 실패나 만료(24시간)를 알려 주기 전에는 두 번 올라가지 않도록 다시 올리기를 막아 둡니다.'}</div>
           <div className="row-gap">
             <button className="btn btn-sm" disabled={busy} onClick={() => void act(() => recheckDelivery(d.id))}>매체에서 다시 확인</button>
             {d.status === 'uncertain' && (

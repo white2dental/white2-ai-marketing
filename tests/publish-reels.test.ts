@@ -92,14 +92,29 @@ it('페이스북 릴스: 준비 실패는 안 보냄, 공개 요청 뒤에는 �
     return r;
   };
   const ok = () => Response.json({ success: true });
+  const as = (o: Record<string, unknown>) => Response.json({ id: '900', from: { id: FB }, permalink_url: '/reel/900/', status: { video_status: 'ready', uploading_phase: { status: 'complete' }, publishing_phase: { status: 'complete', publish_status: 'published' } }, ...o });
   expect((await after(lost, () => video('published'))).out).toMatchObject({ status: 'published' });
   expect((await after(lost, () => video(null))).out).toMatchObject({ status: 'uncertain', error: 'NO_ANSWER' });
-  expect((await after(() => err(200, 403), () => video(null))).out).toMatchObject({ status: 'rejected', error: 'PERMISSION_DENIED' });
+  // 아래는 모두 공개 요청 뒤의 응답이다. 게시됨이 확인되지 않으면 어떤 표시가 있어도 재전송이 풀리는 상태(rejected·not_sent)가 되지 않는다
+  const inner = (o: Record<string, unknown>) => () => video(null, o);
+  expect((await inner({ video_status: 'error' })().json()).status).toMatchObject({ video_status: 'error', publishing_phase: { status: 'not_started' } });
+  const unsure: [() => Response, () => Response, string][] = [
+    [() => err(200, 403), () => video(null), 'NO_ANSWER'], [lost, inner({ video_status: 'error' }), 'MEDIA_ERROR'], [ok, inner({ video_status: 'expired' }), 'MEDIA_ERROR'],
+    [ok, inner({ processing_phase: { status: 'error' } }), 'MEDIA_ERROR'], [ok, inner({ uploading_phase: { status: 'error' } }), 'MEDIA_ERROR'], [ok, () => video('error'), 'MEDIA_ERROR'],
+    [ok, () => video('published', { video_status: 'error' }), 'MEDIA_ERROR'], [ok, () => video('published', { processing_phase: { status: 'error' } }), 'MEDIA_ERROR'],
+    [ok, () => as({ id: '901' }), 'STILL_PROCESSING'], [ok, () => as({ from: { id: '1' } }), 'STILL_PROCESSING'],
+  ];
+  for (const [answer, then, error] of unsure) expect((await after(answer, then)).out).toEqual({ status: 'uncertain', permalink: null, error });
+  // 주인 정보가 없으면 올라간 사실만 기록하고 공개 확인은 하지 않는다
+  const nameless = await after(ok, () => as({ from: undefined }));
+  expect([nameless.out.status, nameless.args('svc_publish_checked')!.p_state]).toEqual(['published', 'unknown']);
+  // 일시 오류 뒤 정상 게시
+  let n = 0;
+  expect((await after(ok, () => (n++ < 2 ? video(null, { video_status: 'error' }) : video('published')))).out).toMatchObject({ status: 'published', error: null });
   expect((await after(() => err(200, 403), () => video('published'))).out).toMatchObject({ status: 'published' });
   // 거부라고 답했어도 공개 처리가 시작됐으면 거부로 보지 않는다
   expect((await after(() => err(200, 403), () => video(null, { publishing_phase: { status: 'in_progress' } }))).out).toMatchObject({ status: 'uncertain' });
   expect((await after(() => err(200, 403), lost)).out).toMatchObject({ status: 'uncertain' });
-  expect((await after(ok, () => video('error'))).out).toMatchObject({ status: 'rejected', error: 'MEDIA_REJECTED' });
   // 초안·예약 상태는 공개가 아니다
   const slow = await after(ok, () => video('draft'));
   expect(slow.out).toMatchObject({ status: 'uncertain', error: 'STILL_PROCESSING' });
@@ -124,7 +139,10 @@ it('재조회(인스타그램): 비슷한 게시물을 찾아 짐작하지 않�
 it('재조회(페이스북): 우리 페이지의 공개 영상·게시물만 공개로 본다', async () => {
   expect(await check('facebook', { ref: '900' }, { 'GET /900': () => video('published') })).toMatchObject({ published: true, state: 'public', permalink: 'https://www.facebook.com/reel/900/' });
   expect(await check('facebook', { ref: '900' }, { 'GET /900': () => video(null) })).toEqual({ published: false, state: 'processing' });
-  expect(await check('facebook', { ref: '900' }, { 'GET /900': () => video('error') })).toEqual({ published: false, state: 'not_public' });
+  expect(await check('facebook', { ref: '900' }, { 'GET /900': () => video('error') })).toEqual({ published: false, state: 'unknown' });
+  expect(await check('facebook', { ref: '900' }, { 'GET /900': () => video('published', { video_status: 'error' }) })).toEqual({ published: false, state: 'unknown' });
+  expect(await check('facebook', { ref: '901' }, { 'GET /901': () => video('published') })).toEqual({ published: false, state: 'unknown' });
+  expect(await check('facebook', { ref: '900' }, { 'GET /900': () => Response.json({ id: '900', status: { video_status: 'ready', publishing_phase: { publish_status: 'published' } } }) })).toMatchObject({ published: true, state: 'unknown', external_id: '900' });
   expect(await check('facebook', { ref: '900' }, { 'GET /900': () => err(100) })).toEqual({ published: false, state: 'unknown' });
   expect(await check('facebook', { ref: '900' }, { 'GET /900': () => Response.json({ id: '900', from: { id: '1' }, status: { video_status: 'ready', publishing_phase: { publish_status: 'published' } } }) })).toEqual({ published: false, state: 'unknown' });
   expect(await check('facebook', { kind: 'image', ref: null, external_id: `${FB}_9` }, { [`GET /${FB}_9`]: () => Response.json({ id: `${FB}_9`, is_published: true, permalink_url: 'https://f.test/9' }) })).toMatchObject({ state: 'public' });

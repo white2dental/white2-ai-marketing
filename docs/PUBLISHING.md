@@ -41,7 +41,7 @@
 | `unknown` | 읽지 못했거나 게시물 번호를 몰라 공개 여부를 확인하지 못함 |
 
 - 공개 요청 **직전에** 매체 쪽 번호(`provider_ref`: 컨테이너·영상 번호)를 남겨, 답을 못 받아도 같은 번호로 결과를 다시 읽는다. Facebook 이미지 게시물은 미리 받는 번호가 없어 사람이 확인한다
-- **"올라가지 않음"(재전송 허용)은 매체가 실패를 분명히 알려 준 뒤에만 된다**: 매체 번호가 있는 전송은 `public_state = not_public` 이어야 하고, 읽지 못함·처리 중은 시간이 지나도 근거가 되지 않는다. 화면과 DB(행 잠금 안에서 판정)가 같은 기준이다. Instagram·Threads 는 컨테이너가 24시간 뒤 `EXPIRED` 가 되므로 그때 풀린다. 매체 번호가 없는 Facebook 이미지만 사람이 확인해 정리한다
+- **"올라가지 않음"(재전송 허용)은 매체가 실패를 분명히 알려 준 뒤에만 된다**: 매체 번호가 있는 전송은 `public_state = not_public` 이어야 하고, 읽지 못함·처리 중은 시간이 지나도 근거가 되지 않는다. 화면과 DB(행 잠금 안에서 판정)가 같은 기준이다. Instagram·Threads 는 컨테이너가 24시간 뒤 `EXPIRED` 가 되므로 그때 풀린다. **Facebook 릴스는 오류가 최종이라는 공식 근거를 찾지 못해, 공개 요청 뒤에는 같은 꾸러미의 재전송이 풀리지 않는다**(게시됨이 확인되면 정리되고, 꼭 필요하면 사람이 페이지를 확인한 뒤 새로 담는다). 매체 번호가 없는 Facebook 이미지만 사람이 확인해 정리한다
 - 재조회에 실패해도 앞서 확인한 상태(처리 중 등)를 지우지 않는다. 재조회만으로 재전송이 풀리는 경우는 없다
 - Instagram·Threads 컨테이너는 게시물 번호를 알려주지 않는다. 답을 못 받았는데 컨테이너가 `PUBLISHED` 면 **올라간 사실만** 기록한다(`container:번호`, 공개 확인·주소 없음). 글이나 시각이 비슷한 게시물을 찾아 짐작하지 않는다
 
@@ -76,10 +76,12 @@
 | 매체 | 공개 전 준비 | 공개 요청 |
 |---|---|---|
 | Instagram | `media` 컨테이너(`media_type=REELS`, `video_url`, `share_to_feed=true`) → `FINISHED` 대기 | `media_publish` 1회 |
-| Facebook | `video_reels` `upload_phase=start` → `rupload.facebook.com/video-upload` 에 `file_url` 전달 → 업로드 완료 대기 | `video_reels` `upload_phase=finish`, `video_state=PUBLISHED` 1회 → `publish_status=published` 까지 상태만 읽음(최대 4분, 넘으면 `STILL_PROCESSING`) |
+| Facebook | `video_reels` `upload_phase=start` → `rupload.facebook.com/video-upload` 에 `file_url` 전달 → 업로드 완료 대기 | `video_reels` `upload_phase=finish`, `video_state=PUBLISHED` 1회 → `publish_status=published` 까지 상태만 읽음(최대 4분). 확인되지 않으면 거부·오류·대기 표시가 있어도 결과 모름 |
 
 - 규격 검사(DB): Instagram 3초~15분·너비 1920 이하, Facebook 3~90초·세로 9:16·540x960 이상. 프레임 수·음원 규격·비트레이트는 검사하지 않는다
 - 표지(썸네일) 지정, 음원 검수는 없다
+
+- Facebook 영상의 주인(`from`)은 상태와 따로 읽는다. 없으면 올라간 사실만 기록하고 공개 확인은 하지 않으며, 다른 계정이면 결과 모름이다. 게시됨과 오류가 함께 오면 게시됨으로 보지 않는다
 
 ## 6. 다음 단계(작업 735e70a3 후속)
 1. **교체본 정리**: 같은 캠페인의 새 판이 `public` 으로 확인된 뒤에만 이전 판을 정리. 공식 문서의 검색 요약상 Instagram 은 `DELETE /{media-id}`(새 권한 `instagram_manage_contents`)뿐이라 **되돌릴 수 없다**. Facebook 은 게시물의 `is_published` 수정이 있으나 게시된 글을 숨기는 데 쓸 수 있는지 확인되지 않았다. 권한 추가와 영구 삭제는 관리자 경계이므로 이번에는 넣지 않았다

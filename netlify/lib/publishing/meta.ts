@@ -146,19 +146,30 @@ function containerAdapter(channel: 'instagram' | 'threads', d: MetaDeps): Adapte
   };
 }
 
-/** 릴스 처리 상태. 공개 여부는 publishing_phase.publish_status 로만 판단한다 */
-async function reel(d: MetaDeps, token: string, id: string): Promise<{ uploaded: boolean; published: boolean; failed: boolean; idle: boolean; permalink: string | null; owned: boolean }> {
-  const r = await get(d.fetchFn, `${FB}/${id}`, 'id,status,permalink_url,from', token, AbortSignal.timeout(8000));
+/**
+ * 릴스 처리 상태(공식 문서의 id·status 만 사용). 번호가 다르면 읽지 못한 것으로 본다.
+ * published: 게시됨이고 어느 단계에도 오류가 없음 / error: 오류 표시가 있음(게시됨과 함께 와도) / pending: 그 밖
+ * 오류가 최종이라는 공식 근거를 찾지 못했으므로, 공개 요청 뒤의 error 는 "올라가지 않음"의 증거로 쓰지 않는다.
+ */
+async function reel(d: MetaDeps, token: string, id: string): Promise<{ uploaded: boolean; state: 'published' | 'error' | 'pending' }> {
+  const r = await get(d.fetchFn, `${FB}/${id}`, 'id,status', token, AbortSignal.timeout(8000));
   const s = r.status as Record<string, Json> | undefined, phase = (k: string) => s?.[`${k}_phase`];
-  const all = String(s?.video_status ?? ''), path = r.permalink_url;
-  if (!all) throw new ApiFailure('BAD_RESPONSE');
+  const all = String(s?.video_status ?? '');
+  if (r.id !== id || !all) throw new ApiFailure('BAD_RESPONSE');
+  const bad = ['error', 'upload_failed', 'expired'].includes(all) || ['uploading', 'processing', 'publishing'].some((k) => phase(k)?.status === 'error') || phase('publishing')?.publish_status === 'error';
   return {
     uploaded: phase('uploading')?.status === 'complete' || ['upload_complete', 'processing', 'ready'].includes(all),
-    published: phase('publishing')?.publish_status === 'published',
-    failed: ['error', 'upload_failed', 'expired'].includes(all) || ['uploading', 'processing', 'publishing'].some((k) => phase(k)?.status === 'error') || phase('publishing')?.publish_status === 'error',
-    idle: phase('publishing')?.status === 'not_started',
+    state: bad ? 'error' : phase('publishing')?.publish_status === 'published' ? 'published' : 'pending',
+  };
+}
+/** 영상의 주인과 주소. from 이 항상 온다는 근거가 없어 상태와 따로 읽는다 */
+async function reelOwner(d: MetaDeps, token: string, id: string): Promise<{ owner: 'ours' | 'other' | 'unknown'; permalink: string | null }> {
+  const r = await get(d.fetchFn, `${FB}/${id}`, 'id,from,permalink_url', token, AbortSignal.timeout(8000)).catch(() => null);
+  if (!r || r.id !== id) return { owner: 'unknown', permalink: null };
+  const from = (r.from as Json | undefined)?.id, path = r.permalink_url;
+  return {
+    owner: from === undefined ? 'unknown' : from === TARGET.facebook ? 'ours' : 'other',
     permalink: typeof path !== 'string' ? null : path.startsWith('/') ? `https://www.facebook.com${path}` : path,
-    owned: r.id === id && (r.from as Json | undefined)?.id === TARGET.facebook,
   };
 }
 
@@ -179,7 +190,7 @@ function facebookAdapter(d: MetaDeps): Adapter<Page> {
         if (up.success !== true) throw new Rejected('MEDIA_FETCH_FAILED');
         for (const ms of [...WAITS, null]) {
           const v = await reel(d, token, video).catch(() => null);
-          if (v?.failed) throw new Rejected('MEDIA_REJECTED');
+          if (v?.state === 'error') throw new Rejected('MEDIA_REJECTED'); // 공개 요청 전이라 안 보낸 것이 확실하다
           if (v?.uploaded) return { token, photos: [], video };
           if (ms !== null) await d.pause(ms);
         }
@@ -197,8 +208,11 @@ function facebookAdapter(d: MetaDeps): Adapter<Page> {
       try {
         if (t.kind === 'video') {
           const v = await reel(d, token, id);
-          if (!v.owned) return { published: known, state: 'unknown' };
-          return v.published ? { published: true, state: 'public', external_id: id, permalink: v.permalink } : { published: known, state: v.failed ? 'not_public' : 'processing' };
+          if (v.state !== 'published') return { published: known, state: v.state === 'pending' ? 'processing' : 'unknown' };
+          const o = await reelOwner(d, token, id);
+          if (o.owner === 'other') return { published: known, state: 'unknown' };
+          // 번호는 우리 페이지에서 시작한 업로드의 것이다. 다만 공식 계정의 게시물이라는 확인(from)이 있어야 공개 확인으로 본다
+          return { published: true, state: o.owner === 'ours' ? 'public' : 'unknown', external_id: id, permalink: o.permalink };
         }
         const r = await get(d.fetchFn, `${FB}/${id}`, 'id,is_published,permalink_url', token, AbortSignal.timeout(8000));
         if (r.id !== id || typeof r.is_published !== 'boolean') return { published: known, state: 'unknown' };
@@ -209,21 +223,23 @@ function facebookAdapter(d: MetaDeps): Adapter<Page> {
     },
     publish: async (post, { token, photos, video }) => {
       if (video) {
-        let refused: string | null = null, answered = false;
+        let answered = false, trouble = false;
         try {
           answered = (await call(d, `${page}/video_reels`, auth(token), { video_id: video, upload_phase: 'finish', video_state: 'PUBLISHED', ...(post.body ? { description: post.body } : {}) })).success === true;
-        } catch (e) {
-          if (e instanceof PostFailure && e.refused) refused = e.code;
+        } catch {
+          // 거부·오류 응답이어도 올라갔을 수 있다. 아래에서 상태만 읽는다
         }
-        // 공개는 처리가 끝난 뒤 이뤄지고, 답이 없어도 올라갔을 수 있다. 다시 요청하지 않고 같은 영상의 상태만 읽는다
+        // 다시 요청하지 않고 같은 영상의 상태만 읽는다. 게시됨이 확인되지 않으면 거부·오류·대기 표시가 있어도 결과 모름이다(재전송 차단)
         for (const ms of answered ? [...WAITS.slice(0, -1), null] : [5000, 5000, 5000, null]) {
           const v = await reel(d, token, video).catch(() => null);
-          if (v?.published) return { external_id: video, permalink: v.permalink };
-          if (v?.failed) throw new Rejected('MEDIA_REJECTED');
+          if (v) trouble = v.state === 'error';
+          if (v?.state === 'published') {
+            const o = await reelOwner(d, token, video);
+            if (o.owner !== 'other') return { external_id: video, permalink: o.permalink };
+          }
           if (ms !== null) await d.pause(ms);
-          else if (v?.idle && refused) throw new Rejected(refused);
         }
-        throw new Unsure(answered ? 'STILL_PROCESSING' : 'NO_ANSWER');
+        throw new Unsure(trouble ? 'MEDIA_ERROR' : answered ? 'STILL_PROCESSING' : 'NO_ANSWER');
       }
       const media = Object.fromEntries(photos.map((id, i) => [`attached_media[${i}]`, JSON.stringify({ media_fbid: id })]));
       try {
