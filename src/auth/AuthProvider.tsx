@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { requireSupabase } from '../lib/supabase';
 import { toDataError } from '../services/errors';
 import type { AdminProfile } from '../types/settings';
 import { AuthContext, type AuthState, type AuthStatus } from './AuthContext';
+import { checkLiveSession } from './liveSession';
 
 async function loadProfile(): Promise<{ status: AuthStatus; profile: AdminProfile | null; error: string | null }> {
   const { data, error } = await requireSupabase().rpc('get_my_admin_profile');
@@ -23,7 +24,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<AdminProfile | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const applySession = useCallback(async (next: Session | null) => {
+  // An older profile request must never overwrite a newer sign-out or sign-in.
+  const generation = useRef(0);
+  const applySession = useCallback(async function apply(next: Session | null, retry = true) {
+    const request = ++generation.current;
     setSession(next);
     if (!next) {
       setProfile(null);
@@ -32,7 +36,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     setStatus('loading');
+    setProfile(null);
+    setError(null);
+    const sb = requireSupabase();
+    // PostgREST can accept an unexpired JWT even after Auth has revoked its session.
+    // Verify the exact session with Auth before showing the owner/admin console.
+    const live = await checkLiveSession(next.user.id, () => sb.auth.getUser(next.access_token));
+    if (request !== generation.current) return;
+    if (live === 'invalid') {
+      const current = await sb.auth.getSession();
+      if (request !== generation.current) return;
+      if (current.data.session && current.data.session.access_token !== next.access_token) {
+        // A refresh or new sign-in took place during the check. Do not clear it.
+        if (retry) await apply(current.data.session, false);
+        else {
+          setError('로그인 세션이 변경되었습니다. 다시 확인하십시오.');
+          setStatus('error');
+        }
+        return;
+      }
+      await sb.auth.signOut({ scope: 'local' }).catch(() => null);
+      if (request !== generation.current) return;
+      setSession(null);
+      setStatus('signed_out');
+      return;
+    }
+    if (live !== 'valid') {
+      setError('로그인 서버에서 세션을 확인하지 못했습니다. 다시 확인하십시오.');
+      setStatus('error');
+      return;
+    }
     const r = await loadProfile();
+    if (request !== generation.current) return;
     setProfile(r.profile);
     setError(r.error);
     setStatus(r.status);
@@ -53,11 +88,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'USER_UPDATED') {
         // onAuthStateChange 콜백 안에서 supabase 호출을 await 하면 교착될 수 있어 지연 실행
-        setTimeout(() => void applySession(next), 0);
+        setTimeout(() => { if (active) void applySession(next); }, 0);
       }
     });
     return () => {
       active = false;
+      generation.current++;
       sub.subscription.unsubscribe();
     };
   }, [applySession]);
