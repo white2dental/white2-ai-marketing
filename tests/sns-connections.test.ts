@@ -56,14 +56,75 @@ const check = async (channel: SnsChannel, overrides: Routes = {}) => {
   return { r, calls: m.calls };
 };
 it('기존 운영 키에 맞고 미설정이면 호출하지 않음', async () => {
-  expect(SNS_ENV).toEqual({ instagram: ['META_UNIFIED_ACCESS_TOKEN'], facebook: ['FACEBOOK_PAGE_ACCESS_TOKEN'], threads: ['THREADS_ACCESS_TOKEN'], ads: ['META_UNIFIED_ACCESS_TOKEN'] });
+  expect(SNS_ENV).toEqual({ instagram: ['META_UNIFIED_ACCESS_TOKEN'], facebook: ['FACEBOOK_PAGE_ACCESS_TOKEN'], threads: ['THREADS_ACCESS_TOKEN'], ads: ['META_ADS_READ_ACCESS_TOKEN'] });
+  vi.stubEnv('META_ADS_READ_ACCESS_TOKEN', '');
   for (const c of SNS_CHANNELS) {
-    vi.stubEnv(SNS_ENV[c][0], '');
+    // 광고는 전용 토큰과 기존 통합 토큰이 모두 없어야 미설정
+    const name = c === 'ads' ? 'META_UNIFIED_ACCESS_TOKEN' : SNS_ENV[c][0];
+    vi.stubEnv(name, '');
     const { r, calls } = await check(c);
     expect(r.status).toBe('not_configured');
     expect(calls).toHaveLength(0);
-    vi.stubEnv(SNS_ENV[c][0], SECRET);
+    vi.stubEnv(name, SECRET);
   }
+});
+describe('광고 전용 토큰 분리', () => {
+  const ADS = 'virtual-ads-token', UNIFIED = 'virtual-unified-token';
+  const used = async (c: SnsChannel, overrides: Routes = {}) => {
+    const s = mockMeta(overrides);
+    const r = await checkSnsConnection(c, s.fetchFn);
+    for (const t of [ADS, UNIFIED, SECRET]) {
+      expect(JSON.stringify(r)).not.toContain(t);
+      for (const k of s.calls) expect(k.url.href).not.toContain(t);
+    }
+    return { r, auth: s.calls.map(k => k.auth), paths: s.calls.map(k => k.url.pathname) };
+  };
+  beforeEach(() => {
+    vi.stubEnv('META_UNIFIED_ACCESS_TOKEN', UNIFIED);
+    vi.stubEnv('META_ADS_READ_ACCESS_TOKEN', ADS);
+  });
+  it('설정하면 광고만 전용 토큰, 나머지 세 채널의 토큰·대상은 그대로', async () => {
+    const ads = await used('ads');
+    expect(ads.r.code).toBe('READ_VERIFIED');
+    expect(ads.auth).toEqual(['Bearer ' + ADS]);
+    expect(ads.paths).toEqual(['/v27.0/act_' + AD]);
+    const three: [SnsChannel, string, number][] = [['instagram', UNIFIED, 1], ['facebook', SECRET, 2], ['threads', SECRET, 2]];
+    for (const [c, token, n] of three) {
+      const before = await used(c);
+      expect(before.r.code).toBe('READ_VERIFIED');
+      expect(before.auth).toEqual(Array(n).fill('Bearer ' + token));
+      vi.stubEnv('META_ADS_READ_ACCESS_TOKEN', '');
+      expect(await used(c)).toEqual(before);
+      vi.stubEnv('META_ADS_READ_ACCESS_TOKEN', ADS);
+    }
+  });
+  it('없거나 공백이면 기존 통합 토큰 사용', async () => {
+    for (const v of [undefined, '', '  ']) {
+      vi.stubEnv('META_ADS_READ_ACCESS_TOKEN', v);
+      const { r, auth } = await used('ads');
+      expect(r.code).toBe('READ_VERIFIED');
+      expect(auth).toEqual(['Bearer ' + UNIFIED]);
+    }
+  });
+  it('거부·만료·통신 실패에도 통합 토큰으로 재시도하지 않음', async () => {
+    const denied: [() => Response, string][] = [
+      [() => j(403, { error: { code: 200, message: ADS } }), 'PERMISSION_DENIED'],
+      [() => j(400, { error: { code: 190, error_subcode: 463 } }), 'TOKEN_EXPIRED'],
+      [() => { throw new Error(ADS); }, 'API_UNREACHABLE'],
+    ];
+    for (const [route, code] of denied) {
+      const { r, auth } = await used('ads', { ['/act_' + AD]: route });
+      expect(r).toMatchObject({ status: 'failed', code, account: null });
+      expect(auth).toEqual(['Bearer ' + ADS]);
+    }
+  });
+  it('통합 토큰 없이 전용 토큰만 있으면 광고만 설정됨, 전용 토큰은 Instagram에 쓰이지 않음', async () => {
+    vi.stubEnv('META_UNIFIED_ACCESS_TOKEN', '');
+    expect((await used('ads')).r.code).toBe('READ_VERIFIED');
+    const ig = await used('instagram');
+    expect(ig.r.status).toBe('not_configured');
+    expect(ig.auth).toEqual([]);
+  });
 });
 it('네 채널 승인 대상 읽기만, 계정과 기존 게시물·광고 상태 구분', async () => {
   for (const c of SNS_CHANNELS) {
@@ -136,6 +197,7 @@ it('서버 엔드포인트는 관리자 이상, GET은 설정 확인만, 잘못�
 });
 it('서버 변수 이름은 브라우저 번들에 하드코딩하지 않음', () => {
   const src = ['src/modules/publishing/SnsConnectionsPage.tsx', 'src/modules/publishing/snsLogic.ts', 'src/services/snsConnectionService.ts'].map(f => readFileSync(f, 'utf8')).join('');
+  expect(src).not.toContain('META_UNIFIED_ACCESS_TOKEN');
   for (const name of Object.values(SNS_ENV).flat()) expect(src).not.toContain(name);
 });
 
