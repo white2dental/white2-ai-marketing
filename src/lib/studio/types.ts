@@ -25,7 +25,7 @@ export type Stage =
   | 'rejected'
   | 'cancelled'
   | 'withdrawn';
-export type TemplateId = 'cover' | 'headline' | 'offer' | 'list' | 'closing';
+export type TemplateId = 'cover' | 'headline' | 'offer' | 'list' | 'closing' | 'postcard';
 export type DeliveryFormat = 'png' | 'jpg' | 'svg' | 'pdf' | 'json';
 
 export interface Format {
@@ -53,6 +53,8 @@ export interface LayoutDoc {
   format: Format;
   brand: { primary: string; accent: string; ink?: string; paper?: string; logo_asset_id?: string | null; name?: string };
   pages: LayoutPage[];
+  /** 자동 제작에서 AI 가 고른 색·배치 이름(기록용. 그리기에는 brand·template 만 쓴다) */
+  style?: { design: string; layout: string };
 }
 
 export interface StudioBrief {

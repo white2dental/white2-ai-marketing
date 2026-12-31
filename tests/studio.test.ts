@@ -138,7 +138,7 @@ describe('렌더러: 한글 텍스트 합성·안전', () => {
   });
   it('모든 비율·템플릿 조합이 해당 크기의 SVG 를 만든다', () => {
     for (const f of Object.values(RATIO_PRESETS)) {
-      for (const t of ['cover', 'headline', 'offer', 'list', 'closing'] as const) {
+      for (const t of ['cover', 'headline', 'offer', 'list', 'closing', 'postcard'] as const) {
         const d = newDoc(f, 1, '화이트이치과');
         d.pages[0] = { template: t, texts: { eyebrow: '연말 이벤트', headline: '올해 잇몸 관리, 아직이라면', body: '정기 검진으로 잇몸 건강을 지키세요', price: '스케일링 19,000원', cta: '예약 문의' }, items: ['검진', '스케일링'] };
         const svg = renderPage(d, 0).svg;

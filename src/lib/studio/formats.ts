@@ -147,6 +147,7 @@ export const TEMPLATE_LABELS: Record<TemplateId, string> = {
   offer: '가격·조건 강조',
   list: '항목 나열',
   closing: '마무리(브랜드·문의)',
+  postcard: '엽서(가운데 정렬·테두리)',
 };
 
 export const DELIVERY_LABELS: Record<DeliveryFormat, string> = {

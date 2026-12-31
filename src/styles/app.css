@@ -416,6 +416,16 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
 .bubble-final .bubble { border-radius: 14px; background: #fffffff2; }
 .room-made { margin-top: 8px; padding: 12px 14px; border: 1px solid #edf0ee; border-radius: 14px; }
 .room-made .row-gap { align-items: center; }
+.room-made .row-gap { flex-wrap: wrap; }
+.room-draft { margin: 12px 0; }
+.room-draft-pages { display: flex; gap: 10px; overflow-x: auto; }
+.room-draft-pages .studio-preview { flex: none; width: min(340px, 100%); }
+.room-draft-pages .studio-preview:not(:only-child) { width: 240px; }
+.room-draft summary { margin-top: 10px; cursor: pointer; font-size: 14px; }
+.room-edits { margin: 8px 0 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.room-target { display: flex; gap: 6px; margin: 0 28px 8px; }
+.room-target button { padding: 6px 12px; font: inherit; font-size: 14px; color: inherit; background: none; border: 1px solid #dfe4e1; border-radius: 999px; cursor: pointer; }
+.room-target button[aria-pressed="true"] { background: #e6f1ed; border-color: #0c6b56; color: #0c6b56; font-weight: 600; }
 .room-form { display: flex; gap: 8px; align-items: center; margin: 0 28px 22px; padding: 8px 8px 8px 18px; border: 1.5px solid #dfe4e1; border-radius: 20px; }
 .room-form:focus-within { border-color: #0c6b56; }
 .room-form textarea { flex: 1; min-width: 0; resize: none; font: inherit; font-size: 15px; padding: 4px 0; border: 0; outline: 0; background: none; }
