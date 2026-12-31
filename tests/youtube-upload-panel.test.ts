@@ -13,7 +13,7 @@ beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGloba
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); assign.mockReset(); });
 
 const SHA = 'a'.repeat(64), GOOGLE = 'https://accounts.google.com/o/oauth2/v2/auth?x=1';
-const base = { ok: true, configured: true, enabled: true, asset: { sha256: SHA, bytes: 19732, label: '합성', valid: true }, grant: { expires_at: '2027-01-01T00:00:00Z' }, uploads: [] as object[] };
+const base = { ok: true, configured: true, enabled: true, asset: { sha256: SHA, bytes: 19732, label: '합성', valid: true }, grant: { expires_at: '2027-01-01T00:00:00Z' }, grant_stored: true, uploads: [] as object[] };
 const row = { id: 'r1', status: 'uncertain', code: 'NO_RESPONSE', video_id: null, created_at: '2026-12-31T00:00:00Z', updated_at: '2026-12-31T00:00:00Z', can_recheck: true };
 interface Node { props: { disabled?: boolean; children: unknown; onClick: () => void; onChange: (e: unknown) => void } }
 
@@ -70,6 +70,13 @@ it('동의 버튼은 업로드 용도로 시작하고 Google 로만 이동한다
   expect(p.posts).toEqual([['/api/youtube-oauth/start', { purpose: 'upload' }]]);
   expect(assign.mock.calls).toEqual([[GOOGLE]]);
   expect(youtubeReturnCode('?youtube_oauth=UPLOAD_GRANT_SAVED')).toBeNull();
+});
+
+it('저장된 권한 삭제: 만료·잠김이어도 암호문이 남아 있으면 제공한다', async () => {
+  const p = await show({ ...base, enabled: false, grant: null }, () => Response.json({ ok: true }));
+  await p.click('저장된 권한 삭제');
+  expect(p.posts).toEqual([['/api/youtube-upload', { action: 'forget' }]]);
+  expect((await show({ ...base, grant: null, grant_stored: false })).button('저장된 권한 삭제')).toBeUndefined();
 });
 
 it('불확실 기록은 재조회만 제공하고, 비공개가 아니면 조치를 안내한다', async () => {

@@ -24,7 +24,7 @@ do $$ declare f record; t text; r text; n int := 0; begin
     if has_function_privilege('anon', f.oid, 'execute') or has_function_privilege('authenticated', f.oid, 'execute')
       or has_function_privilege('service_role', f.oid, 'execute') <> (f.nspname = 'public') then raise exception 'FAIL privilege %', f.proname; end if;
   end loop;
-  perform pg_temp.eq(n::text, '11', 'function count');
+  perform pg_temp.eq(n::text, '12', 'function count');
   foreach t in array array['private.youtube_upload_grant', 'private.youtube_uploads'] loop
     foreach r in array array['anon', 'authenticated', 'service_role'] loop
       if has_table_privilege(r, t, 'select,insert,update,delete') then raise exception 'FAIL table % %', t, r; end if;
@@ -61,7 +61,7 @@ do $$ declare a text; b text; s jsonb; begin
   b := pg_temp.begin_();
   if b = 'DUPLICATE' then raise exception 'FAIL stale start'; end if;
   perform pg_temp.eq(public.svc_youtube_upload_session(a::uuid, 'v1.aa.bb.cc')::text, 'false', 'late session');
-  perform pg_temp.eq(public.svc_youtube_upload_finish(a::uuid, 'uploaded_private', 'X', 'AbCdEfGhI_1')::text, 'false', 'late finish');
+  perform pg_temp.eq(public.svc_youtube_upload_finish(a::uuid, 'uploaded_private', 'X', 'AbCdEfGhI_1'), null, 'late finish');
   -- 보내는 중
   begin perform public.svc_youtube_upload_session(b::uuid, 'https://www.googleapis.com/x'); raise exception 'FAIL raw session'; exception when check_violation then null; end;
   perform pg_temp.eq(public.svc_youtube_upload_session(b::uuid, 'v1.dd.ee.ff')::text, 'true', 'session');
@@ -71,26 +71,34 @@ do $$ declare a text; b text; s jsonb; begin
   begin perform public.svc_youtube_upload_finish(b::uuid, 'uploaded_private', 'X', null); raise exception 'FAIL no video id'; exception when check_violation then null; end;
   begin perform public.svc_youtube_upload_finish(b::uuid, 'public', 'X', null); raise exception 'FAIL bad status'; exception when raise_exception then
     if sqlerrm like 'FAIL%' then raise; end if; end;
-  perform pg_temp.eq(public.svc_youtube_upload_finish(b::uuid, 'uncertain', 'NO_RESPONSE', null)::text, 'true', 'finish');
-  perform pg_temp.eq(public.svc_youtube_upload_finish(b::uuid, 'not_sent', 'X', null)::text, 'false', 'finish once');
-  -- 불확실: 시간이 지나도 새로 올릴 수 없다
+  -- 세션이 저장된 뒤의 not_sent 는 uncertain 으로만 기록된다
+  perform pg_temp.eq(public.svc_youtube_upload_finish(b::uuid, 'not_sent', 'SESSION_NOT_SAVED', null), 'uncertain', 'finish');
+  perform pg_temp.eq(public.svc_youtube_upload_finish(b::uuid, 'uncertain', 'X', null), null, 'finish once');
+  -- 불확실: 재조회·시간 경과·직접 갱신 어느 것으로도 재업로드가 열리지 않는다
+  perform pg_temp.age(b);
   perform pg_temp.eq(pg_temp.recheck_(b, 2), 'FORBIDDEN', 'viewer recheck');
   perform pg_temp.eq(pg_temp.recheck_(b), 'v1.dd.ee.ff', 'recheck');
-  perform pg_temp.eq(pg_temp.resolve_(b, 'not_sent', 'INCOMPLETE_CONFIRMED'), 'uncertain/UPLOAD_INCOMPLETE', 'not released within 3 minutes');
-  perform pg_temp.age(b);
+  perform pg_temp.eq(pg_temp.resolve_(b, 'not_sent', 'X'), 'INVALID_INPUT', 'recheck cannot release');
+  perform pg_temp.eq(pg_temp.resolve_(b, null, 'X'), 'INVALID_INPUT', 'null status');
+  perform pg_temp.eq(pg_temp.resolve_(b, 'uncertain', 'UPLOAD_INCOMPLETE', null, 2), 'FORBIDDEN', 'viewer resolve');
+  perform pg_temp.eq(pg_temp.resolve_(b, 'uncertain', 'UPLOAD_INCOMPLETE'), 'uncertain/UPLOAD_INCOMPLETE', 'still uncertain');
+  begin update private.youtube_uploads set status = 'not_sent', session_enc = null where id = b::uuid; raise exception 'FAIL released';
+  exception when check_violation then null; end;
   perform pg_temp.eq(pg_temp.begin_(), 'DUPLICATE', 'uncertain blocks');
-  perform pg_temp.eq(pg_temp.resolve_(b, 'not_sent', 'INCOMPLETE_CONFIRMED', null, 2), 'FORBIDDEN', 'viewer resolve');
-  perform pg_temp.eq(pg_temp.resolve_(b, 'not_sent', 'INCOMPLETE_CONFIRMED'), 'not_sent/INCOMPLETE_CONFIRMED', 'released');
-  if (select session_enc from private.youtube_uploads where id = b::uuid) is not null then raise exception 'FAIL session kept'; end if;
-  -- 영상 ID 를 아는 기록은 풀리지 않고, 확인되면 완료 + 토큰 삭제 + 재업로드 차단
+  perform pg_temp.eq(pg_temp.recheck_(b), 'v1.dd.ee.ff', 'session kept');
+  -- 토큰 삭제: 관리자만, 만료분 포함, 원장은 그대로. 다시 동의하면 이어서 조회
   perform pg_temp.grant_();
-  a := pg_temp.begin_();
-  perform public.svc_youtube_upload_session(a::uuid, 'v1.aa.bb.cc');
-  perform public.svc_youtube_upload_finish(a::uuid, 'uncertain', 'NOT_PRIVATE', 'AbCdEfGhI_1');
-  perform pg_temp.age(a);
-  perform pg_temp.eq(pg_temp.resolve_(a, 'not_sent', 'X'), 'uncertain/UPLOAD_INCOMPLETE', 'known video stays');
+  update private.youtube_upload_grant set expires_at = now() - interval '1 second';
   s := public.svc_youtube_upload_status();
-  if s::text ~ 'v1\.' or s -> 'grant' = 'null'::jsonb or not s @> jsonb_build_object('uploads', jsonb_build_array(jsonb_build_object('id', a, 'status', 'uncertain', 'can_recheck', true))) then raise exception 'FAIL status %', s; end if;
+  if s -> 'grant' <> 'null'::jsonb or (s ->> 'grant_stored') <> 'true' then raise exception 'FAIL expired status %', s; end if;
+  perform pg_temp.eq(public.svc_youtube_grant_delete('00000000-0000-0000-0000-000000000002', '20000000-0000-0000-0000-000000000002') ->> 'error', 'FORBIDDEN', 'viewer delete');
+  perform pg_temp.eq(public.svc_youtube_grant_delete('00000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001') ->> 'ok', 'true', 'delete');
+  if exists (select 1 from private.youtube_upload_grant) then raise exception 'FAIL grant not deleted'; end if;
+  perform pg_temp.eq(pg_temp.recheck_(b), 'v1.dd.ee.ff', 'ledger kept');
+  perform pg_temp.grant_();
+  a := b;
+  s := public.svc_youtube_upload_status();
+  if s::text ~ 'v1\.' or s -> 'grant' = 'null'::jsonb or (s ->> 'grant_stored') <> 'true' or not s @> jsonb_build_object('uploads', jsonb_build_array(jsonb_build_object('id', a, 'status', 'uncertain', 'can_recheck', true))) then raise exception 'FAIL status %', s; end if;
   perform pg_temp.eq(pg_temp.resolve_(a, 'uploaded_private', 'PRIVATE_VERIFIED', 'AbCdEfGhI_1'), 'uploaded_private/PRIVATE_VERIFIED', 'verified');
   if exists (select 1 from private.youtube_upload_grant) then raise exception 'FAIL grant kept'; end if;
   perform pg_temp.eq(pg_temp.begin_(), 'DUPLICATE', 'done blocks');

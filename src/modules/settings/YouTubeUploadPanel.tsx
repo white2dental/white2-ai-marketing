@@ -6,7 +6,7 @@ import { Panel } from '../../components/ui/Panel';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { startYouTubeAuth } from '../../services/youtubeService';
-import { fetchUploadState, recheckUpload, requestPrivateUpload, type UploadOutcome, type UploadRecord, type UploadState } from '../../services/youtubeUploadService';
+import { fetchUploadState, forgetUploadGrant, recheckUpload, requestPrivateUpload, type UploadOutcome, type UploadRecord, type UploadState } from '../../services/youtubeUploadService';
 
 const STATUS: Record<UploadRecord['status'], [BadgeTone, string]> = {
   starting: ['info', '시작 중'], sending: ['info', '전송 중'], not_sent: ['neutral', '업로드 안 됨'],
@@ -57,6 +57,14 @@ function UploadPanel({ refresh }: { refresh: number }) {
     setBusy(false);
   }
 
+  async function forget() {
+    setBusy(true);
+    setError(null);
+    await forgetUploadGrant().catch(fail);
+    await load();
+    setBusy(false);
+  }
+
   async function consent() {
     setBusy(true);
     setError(null);
@@ -88,8 +96,9 @@ function UploadPanel({ refresh }: { refresh: number }) {
           <p>
             <b>1. 업로드 권한 동의</b>{' '}
             <button className="btn btn-sm" disabled={busy || !ready} onClick={() => void consent()}>Google 에서 동의</button>{' '}
+            {state.grant_stored && <><button className="btn btn-sm btn-danger" disabled={busy} onClick={() => void forget()}>저장된 권한 삭제</button>{' '}</>}
             <span className="muted small">
-              {state.grant ? `${fmtDateTime(state.grant.expires_at)} 까지 유효합니다.` : '채널 읽기와 영상 업로드 권한을 요청합니다. 계정 선택 화면에서 개인 채널이 아니라 @white_e 채널을 고르십시오. 다른 채널이면 거부되고 권한은 저장되지 않습니다. 권한은 암호화해 최대 1시간만 보관합니다.'}
+              {state.grant ? `${fmtDateTime(state.grant.expires_at)} 까지 유효합니다.` : '채널 읽기와 영상 업로드 권한을 요청합니다. 계정 선택 화면에서 개인 채널이 아니라 @white_e 채널을 고르십시오. 다른 채널이면 거부되고 권한은 저장되지 않습니다. 권한은 암호화해 저장하고 최대 1시간만 쓸 수 있습니다. 시험이 끝나면 삭제하십시오.'}
             </span>
           </p>
           <p>

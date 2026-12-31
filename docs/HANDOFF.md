@@ -29,6 +29,7 @@
 7. Authentication 설정에서 Leaked Password Protection 활성화 (플랜에서 제공 시)
 
 ## 작업 기록
+### 2026-12-31 · Claude · PR #94 GPT 1차 검수 반영 · review — ① 세션 저장 뒤에는 308·불완전 Range 여도 `uncertain` 유지, `not_sent` 복귀를 DB 제약으로 차단 ② 저장 토큰 삭제 경로(`forget`, 관리자·잠금 중에도 가능)와 만료/물리 삭제 구분, 종료 절차 문서화. 승인 코어 무변경, 실제 Google 호출·운영 DB·배포 변경 없음
 ### 2026-12-31 · Claude · YouTube 비공개 시험 업로드 구현(#82·#92 통합 포함) · review — 관리자 긴급 지시. #92 승인 커밋(2a8d3c3, #82 89db200 포함)을 최신 main(941db66)에 병합 커밋으로 통합(코어·시험 blob 동일, 충돌은 문서 2개뿐이며 양쪽 기록 보존). 그 위에 업로드 동의(`youtube.upload`+`youtube.readonly`, 공식 채널 ID 정확 일치만), 토큰·세션 주소 암호화 저장, 업로드 원장(중복 거부·uncertain·같은 세션 재조회), 서버 고정 합성 MP4 1개, 운영 설정 화면 패널을 추가. 새 마이그레이션 `20261231000200_youtube_upload.sql`, 새 서버 설정 `YOUTUBE_PRIVATE_UPLOAD_ENABLED`(기본 잠김). 비공개만, 공개·예약·알림 없음. #84 통계·#88 진단 유지. **실제 Google 호출·업로드 0회, 운영 DB·배포 변경 없음.** #82·#92 를 따로 병합하지 말 것. 다음: 독립 검수 → docs/YOUTUBE_UPLOAD.md 5절 순서
 ### 2026-12-31 · Claude · PR #84 최신 main 통합 · review — 관리자가 병합을 승인했으나 #88 이 먼저 병합되어 이 기록 파일이 충돌함. 양쪽 기록을 모두 보존하고 코드는 두 쪽 그대로 합침. 97005e9 는 Claude 검수·CI 통과. 새 SHA 의 CI 통과 후 병합. 실제 YouTube 통계 호출 0회(미연동)
 ### 2026-12-31 · GPT · PR #84 API 키 제한 안내 보완 · review — Google 공식 키 제한 및 Netlify 송신 IP 문서 대조 후, 기존 정책상 허용되지 않은 무조건적인 제한 해제 안내를 문서·UI에서 제거. KEY_RESTRICTED 화면 회귀 추가. 실제 키·권한·네트워크·DB·배포·API 호출 변경 없음. 새 SHA 정식 CI 및 독립 검수 필요(로컬 전체 check/build 미실행). 기존 작업/검수 이력 보존.

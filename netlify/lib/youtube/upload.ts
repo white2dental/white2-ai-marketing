@@ -11,7 +11,7 @@ import { OFFICIAL_CHANNEL_ID, SITE_ORIGIN, TOKEN_AAD, adminSession, checkChannel
 import { UPLOAD_ENDPOINT, isSessionUrl, uploadPrivateVideo, type UploadGrant } from './private-upload.ts';
 import { openSecret, sealSecret } from './secret-box.ts';
 import { TEST_ASSET, loadTestAsset } from './test-asset.ts';
-import type { Actor, Outcome, UploadStore } from './upload-store.ts';
+import type { Actor, Outcome, RecheckOutcome, UploadStore } from './upload-store.ts';
 
 export interface UploadDeps { store: UploadStore | null; fetchFn?: typeof fetch }
 
@@ -21,10 +21,10 @@ const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 /** 코어의 제한(120초)은 함수 실행 한도보다 길다. 끊기기 전에 결과를 기록할 시간을 남긴다 */
 const CALL_TIMEOUT_MS = 15_000;
 const sessionAad = (id: string) => `upload-session:${id}`;
-const uncertain = (code: string, video_id: string | null = null): Outcome => ({ status: 'uncertain', code, video_id });
+const uncertain = (code: string, video_id: string | null = null): RecheckOutcome => ({ status: 'uncertain', code, video_id });
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
 
-/** GET 상태 / POST { action: 'upload', asset_sha256, confirm: true } / POST { action: 'recheck', upload_id } */
+/** GET 상태 / POST { action: 'upload', asset_sha256, confirm: true } / POST { action: 'recheck', upload_id } / POST { action: 'forget' } 저장 토큰 삭제 */
 export async function handleUpload(req: Request, { store, fetchFn = fetch }: UploadDeps): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'POST') return json(405, { ok: false, error: 'method_not_allowed' });
   const login = bearer(req);
@@ -36,19 +36,25 @@ export async function handleUpload(req: Request, { store, fetchFn = fetch }: Upl
   const google = client();
   if (req.method === 'GET') {
     const base = { ok: true, configured: !!google && !!store, enabled: uploadEnabled(), asset: { ...TEST_ASSET, valid: loadTestAsset() !== null } };
-    if (!google || !store) return json(200, { ...base, grant: null, uploads: [] });
+    if (!google || !store) return json(200, { ...base, grant: null, grant_stored: false, uploads: [] });
     try {
       const s = await store.status();
-      return json(200, { ...base, grant: s.grant, uploads: s.uploads });
+      return json(200, { ...base, grant: s.grant, grant_stored: s.grant_stored, uploads: s.uploads });
     } catch {
       return json(502, { ok: false, error: 'UPLOAD_STORE_UNREACHABLE' });
     }
   }
 
-  if (!google || !store) return json(503, { ok: false, error: 'NOT_CONFIGURED' });
+  if (!store) return json(503, { ok: false, error: 'NOT_CONFIGURED' });
   if (new URL(req.url).origin !== SITE_ORIGIN) return json(409, { ok: false, error: 'WRONG_HOST' });
   const body = obj(await req.json().catch(() => null));
   try {
+    // 잠겼거나 OAuth 설정을 뺀 뒤에도 토큰은 지울 수 있다. Google 은 부르지 않는다
+    if (body.action === 'forget') {
+      const r = await store.deleteGrant(actor);
+      return r.ok ? json(200, { ok: true }) : json(409, { ok: false, error: r.error });
+    }
+    if (!google) return json(503, { ok: false, error: 'NOT_CONFIGURED' });
     if (body.action === 'upload' && body.confirm === true && body.asset_sha256 === TEST_ASSET.sha256) {
       if (!uploadEnabled()) return json(503, { ok: false, error: 'UPLOAD_LOCKED' });
       return await upload(actor, store, google.secret, fetchFn);
@@ -103,8 +109,8 @@ async function upload(actor: Actor, store: UploadStore, secret: string, fetchFn:
   const outcome: Outcome = {
     status: r.status === 'blocked' ? 'not_sent' : r.status, code: r.code, video_id: 'video_id' in r ? r.video_id : null,
   };
-  const recorded = await store.finish(id, outcome).catch(() => false);
-  return json(200, { ok: true, upload_id: id, ...outcome, recorded, ...(r.code === 'SESSION_URL_REJECTED' && { session_shape: shape }) });
+  const recorded = await store.finish(id, outcome).catch(() => null);
+  return json(200, { ok: true, upload_id: id, ...outcome, ...(recorded && { status: recorded }), recorded: recorded !== null, ...(r.code === 'SESSION_URL_REJECTED' && { session_shape: shape }) });
 }
 
 interface SessionShape { host: string; same_path: boolean; params: string[] }
@@ -128,7 +134,7 @@ async function recheck(actor: Actor, store: UploadStore, secret: string, fetchFn
   if (grant instanceof Response) return grant;
 
   const authorization = `Bearer ${grant.accessToken}`;
-  let outcome: Outcome;
+  let outcome: RecheckOutcome;
   if (target.video_id) {
     outcome = await readVideo(target.video_id, authorization, fetchFn);
   } else {
@@ -141,18 +147,14 @@ async function recheck(actor: Actor, store: UploadStore, secret: string, fetchFn
 }
 
 /** 재개 가능한 업로드의 상태 질의: 본문 없는 PUT + Content-Range: bytes 별표/전체. 파일 바이트를 보내지 않는다 */
-async function readSession(url: string, total: number, authorization: string, fetchFn: typeof fetch): Promise<Outcome> {
+async function readSession(url: string, total: number, authorization: string, fetchFn: typeof fetch): Promise<RecheckOutcome> {
   try {
     const res = await fetchFn(url, {
       method: 'PUT', redirect: 'manual', signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       headers: { authorization, 'content-range': `bytes */${total}` },
     });
-    if (res.status === 308) {
-      const range = res.headers.get('range');
-      const last = range === null ? -1 : Number(/^bytes=0-(\d{1,12})$/.exec(range)?.[1] ?? NaN);
-      // 일부만 받은 세션은 나머지를 보내지 않는 한 영상이 되지 않는다. 세션 주소를 지우므로 이후에도 보낼 수 없다
-      return last < total - 1 ? { status: 'not_sent', code: 'INCOMPLETE_CONFIRMED', video_id: null } : uncertain('UPLOAD_INCOMPLETE');
-    }
+    // 받은 범위가 모자라도 앞서 보낸 전체 PUT 이 끝내 완료되지 않는다는 근거는 아니다. 계속 불확실로 둔다
+    if (res.status === 308) return uncertain('UPLOAD_INCOMPLETE');
     if (res.status === 200 || res.status === 201) return judge(await res.json());
     if (res.status === 404 || res.status === 410) return uncertain('SESSION_GONE');
     return uncertain('CHECK_REJECTED');
@@ -161,7 +163,7 @@ async function readSession(url: string, total: number, authorization: string, fe
   }
 }
 
-async function readVideo(videoId: string, authorization: string, fetchFn: typeof fetch): Promise<Outcome> {
+async function readVideo(videoId: string, authorization: string, fetchFn: typeof fetch): Promise<RecheckOutcome> {
   try {
     const res = await fetchFn(`${VIDEOS_URL}?${new URLSearchParams({ part: 'snippet,status', id: videoId })}`, {
       redirect: 'error', signal: AbortSignal.timeout(CALL_TIMEOUT_MS), headers: { authorization },
@@ -176,7 +178,7 @@ async function readVideo(videoId: string, authorization: string, fetchFn: typeof
 }
 
 /** 코어의 응답 확인과 같은 기준(코어는 승인본 그대로 두려고 내보내지 않음). tests/youtube-upload.test.ts 가 두 판정을 대조한다 */
-function judge(body: unknown): Outcome {
+function judge(body: unknown): RecheckOutcome {
   const v = obj(body), snippet = obj(v.snippet), status = obj(v.status);
   const id = typeof v.id === 'string' && VIDEO_ID_RE.test(v.id) ? v.id : null;
   if (!id || v.error) return uncertain('BAD_RESPONSE', id);

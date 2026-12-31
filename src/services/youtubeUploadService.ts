@@ -6,7 +6,7 @@ export interface UploadRecord {
 }
 export interface UploadState {
   configured: boolean; enabled: boolean; asset: { sha256: string; bytes: number; label: string; valid: boolean };
-  grant: { expires_at: string } | null; uploads: UploadRecord[];
+  grant: { expires_at: string } | null; grant_stored: boolean; uploads: UploadRecord[];
 }
 export interface UploadOutcome {
   status: UploadRecord['status']; code: string; video_id: string | null; recorded: boolean;
@@ -46,3 +46,5 @@ export const requestPrivateUpload = async (sha256: string) =>
   (await call({ method: 'POST', body: JSON.stringify({ action: 'upload', asset_sha256: sha256, confirm: true }) })) as unknown as UploadOutcome;
 export const recheckUpload = async (id: string) =>
   (await call({ method: 'POST', body: JSON.stringify({ action: 'recheck', upload_id: id }) })) as unknown as UploadOutcome;
+/** 저장된 업로드 권한(암호문) 삭제. 업로드 기록은 남는다 */
+export const forgetUploadGrant = async (): Promise<void> => { await call({ method: 'POST', body: JSON.stringify({ action: 'forget' }) }); };

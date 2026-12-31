@@ -25,7 +25,9 @@ create table private.youtube_uploads (
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now(),
   check ((status in ('sending', 'uncertain')) = (session_enc is not null)),
-  check (status <> 'uploaded_private' or video_id is not null)
+  check (status <> 'uploaded_private' or video_id is not null),
+  -- 세션이 저장된 뒤에는 파일이 갔을 수 있다. 어떤 경로로도 "보내지 않음"(재업로드 가능)으로 돌아가지 못한다
+  check (status <> 'not_sent' or session_at is null)
 );
 create index youtube_uploads_by_idx on private.youtube_uploads (requested_by);
 -- 중복 방지: 보내지 않은 것이 확실한 기록만 다시 시작할 수 있다. 동시 요청도 하나만 들어간다
@@ -57,6 +59,16 @@ begin
   delete from private.youtube_upload_grant where expires_at <= now(); -- 쓸 수 없는 토큰은 남겨 두지 않는다
   select token_enc into v_enc from private.youtube_upload_grant where expires_at > now() + make_interval(secs => p_min_seconds);
   return v_enc;
+end $$;
+
+-- 시험을 마치거나 잠글 때 관리자가 저장된 토큰을 지운다(만료돼 남아 있는 암호문 포함). 업로드 원장은 건드리지 않는다
+create function public.svc_youtube_grant_delete(p_user uuid, p_session uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not private.tiktok_actor_ok(p_user, p_session, 'admin') then return jsonb_build_object('ok', false, 'error', 'FORBIDDEN'); end if;
+  delete from private.youtube_upload_grant;
+  if found then perform private.youtube_audit(p_user, 'youtube.upload_grant_delete', null, '{}'::jsonb); end if;
+  return jsonb_build_object('ok', true);
 end $$;
 
 create function public.svc_youtube_upload_begin(p_user uuid, p_session uuid, p_sha256 text, p_bytes integer) returns jsonb
@@ -94,14 +106,16 @@ begin
   perform private.youtube_audit(p_actor, p_action, p_id::text, jsonb_build_object('status', p_status, 'code', p_code, 'video_id', p_video_id));
 end $$;
 
-create function public.svc_youtube_upload_finish(p_id uuid, p_status text, p_code text, p_video_id text) returns boolean
+-- 실제로 기록된 상태를 돌려준다(기록하지 못하면 null). 세션 저장 응답만 유실된 경우의 not_sent 도 uncertain 으로 남긴다
+create function public.svc_youtube_upload_finish(p_id uuid, p_status text, p_code text, p_video_id text) returns text
 language plpgsql security definer set search_path = '' as $$
-declare u private.youtube_uploads;
+declare u private.youtube_uploads; v_status text := p_status;
 begin
   select * into u from private.youtube_uploads where id = p_id and status in ('starting', 'sending') for update;
-  if not found then return false; end if;
-  perform private.youtube_upload_set(p_id, p_status, p_code, p_video_id, u.requested_by, 'youtube.upload_finish');
-  return true;
+  if not found then return null; end if;
+  if v_status = 'not_sent' and u.session_at is not null then v_status := 'uncertain'; end if;
+  perform private.youtube_upload_set(p_id, v_status, p_code, p_video_id, u.requested_by, 'youtube.upload_finish');
+  return v_status;
 end $$;
 
 -- 재조회 대상: 불확실, 또는 보내는 중에 서버가 끊긴 지 3분이 지난 기록(함수 실행 한도보다 길다)
@@ -122,17 +136,15 @@ end $$;
 
 create function public.svc_youtube_upload_resolve(p_user uuid, p_session uuid, p_id uuid, p_status text, p_code text, p_video_id text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare u private.youtube_uploads; v_status text := p_status; v_code text := p_code;
+declare u private.youtube_uploads;
 begin
   if not private.tiktok_actor_ok(p_user, p_session, 'admin') then return jsonb_build_object('ok', false, 'error', 'FORBIDDEN'); end if;
   select * into u from private.youtube_uploads where id = p_id for update;
   if not found or not private.youtube_can_recheck(u) then return jsonb_build_object('ok', false, 'error', 'NOT_RECHECKABLE'); end if;
-  -- "보내지 않음"으로 풀면 다시 올릴 수 있게 되므로, 전송이 아직 도착 중일 수 있는 3분 안이거나 영상 ID 가 있으면 풀지 않는다
-  if v_status = 'not_sent' and (u.session_at > now() - interval '3 minutes' or u.video_id is not null) then
-    v_status := 'uncertain'; v_code := 'UPLOAD_INCOMPLETE';
-  end if;
-  perform private.youtube_upload_set(p_id, v_status, v_code, p_video_id, p_user, 'youtube.upload_recheck');
-  return jsonb_build_object('ok', true, 'status', v_status, 'code', v_code, 'video_id', coalesce(p_video_id, u.video_id));
+  -- 재조회로는 재업로드를 허용할 수 없다: 확인됨 또는 계속 불확실뿐
+  if p_status is null or p_status not in ('uncertain', 'uploaded_private') then return jsonb_build_object('ok', false, 'error', 'INVALID_INPUT'); end if;
+  perform private.youtube_upload_set(p_id, p_status, p_code, p_video_id, p_user, 'youtube.upload_recheck');
+  return jsonb_build_object('ok', true, 'status', p_status, 'code', p_code, 'video_id', coalesce(p_video_id, u.video_id));
 end $$;
 
 -- 화면용. 토큰·세션 주소는 암호문도 반환하지 않는다
@@ -140,6 +152,7 @@ create function public.svc_youtube_upload_status() returns jsonb
 language sql stable security definer set search_path = '' as $$
   select jsonb_build_object(
     'grant', (select jsonb_build_object('expires_at', g.expires_at) from private.youtube_upload_grant g where g.expires_at > now()),
+    'grant_stored', exists (select 1 from private.youtube_upload_grant), -- 만료됐지만 아직 지우지 않은 암호문 포함
     'uploads', coalesce((select jsonb_agg(jsonb_build_object('id', u.id, 'status', u.status, 'code', u.code, 'video_id', u.video_id,
         'created_at', u.created_at, 'updated_at', u.updated_at, 'can_recheck', private.youtube_can_recheck(u)) order by u.created_at desc)
       from (select * from private.youtube_uploads order by created_at desc limit 5) u), '[]'::jsonb));
@@ -150,13 +163,13 @@ alter table private.youtube_uploads enable row level security;
 revoke all on table private.youtube_upload_grant, private.youtube_uploads from public, anon, authenticated, service_role;
 revoke all on function private.youtube_audit(uuid, text, text, jsonb), private.youtube_can_recheck(private.youtube_uploads),
   private.youtube_upload_set(uuid, text, text, text, uuid, text),
-  public.svc_youtube_grant_save(uuid, uuid, text, text, integer), public.svc_youtube_grant_get(integer),
+  public.svc_youtube_grant_save(uuid, uuid, text, text, integer), public.svc_youtube_grant_get(integer), public.svc_youtube_grant_delete(uuid, uuid),
   public.svc_youtube_upload_begin(uuid, uuid, text, integer), public.svc_youtube_upload_session(uuid, text),
   public.svc_youtube_upload_finish(uuid, text, text, text), public.svc_youtube_upload_recheck(uuid, uuid, uuid),
   public.svc_youtube_upload_resolve(uuid, uuid, uuid, text, text, text), public.svc_youtube_upload_status()
   from public, anon, authenticated, service_role;
 grant execute on function
-  public.svc_youtube_grant_save(uuid, uuid, text, text, integer), public.svc_youtube_grant_get(integer),
+  public.svc_youtube_grant_save(uuid, uuid, text, text, integer), public.svc_youtube_grant_get(integer), public.svc_youtube_grant_delete(uuid, uuid),
   public.svc_youtube_upload_begin(uuid, uuid, text, integer), public.svc_youtube_upload_session(uuid, text),
   public.svc_youtube_upload_finish(uuid, text, text, text), public.svc_youtube_upload_recheck(uuid, uuid, uuid),
   public.svc_youtube_upload_resolve(uuid, uuid, uuid, text, text, text), public.svc_youtube_upload_status()

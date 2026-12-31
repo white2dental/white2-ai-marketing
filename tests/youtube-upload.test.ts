@@ -42,16 +42,17 @@ function world() {
   injected.states = { issue: async (h) => { states.add(h); }, consume: async (h) => states.delete(h) };
   // DB 함수의 계약만 흉내 낸다. 실제 SQL 은 supabase/tests/youtube_upload_test.sql
   injected.uploads = {
-    status: vi.fn(async () => ({ grant: w.tokenEnc ? { expires_at: '2027-01-01T00:00:00Z' } : null, uploads: [] as UploadRow[] })),
+    status: vi.fn(async () => ({ grant: w.tokenEnc ? { expires_at: '2027-01-01T00:00:00Z' } : null, grant_stored: !!w.tokenEnc, uploads: [] as UploadRow[] })),
     saveGrant: vi.fn(async (_a, _c, enc) => { w.tokenEnc = enc; return { ok: true as const }; }),
     grant: vi.fn(async () => w.tokenEnc),
+    deleteGrant: vi.fn(async () => { w.tokenEnc = null; return { ok: true as const }; }),
     begin: vi.fn(async () => {
       if (w.row && w.row.status !== 'not_sent') return { ok: false as const, error: 'DUPLICATE' };
       w.row = { status: 'starting', code: 'STARTING', video_id: null, sessionEnc: null };
       return { ok: true as const, id: ID };
     }),
     saveSession: vi.fn(async (_id, enc) => { w.order.push('save'); w.row = { status: 'sending', code: 'SENDING', video_id: null, sessionEnc: enc }; return true; }),
-    finish: vi.fn(async (_id, o) => { w.row = { ...o, sessionEnc: w.row!.sessionEnc }; return true; }),
+    finish: vi.fn(async (_id, o) => { w.row = { ...o, sessionEnc: w.row!.sessionEnc }; return o.status; }),
     recheck: vi.fn(async () => (w.row?.status === 'uncertain'
       ? { ok: true as const, session_enc: w.row.sessionEnc!, bytes: TEST_ASSET.bytes, video_id: w.row.video_id } : { ok: false as const, error: 'NOT_RECHECKABLE' })),
     resolve: vi.fn(async (_a, _id, o) => { w.resolved.push(o); w.row = { ...o, sessionEnc: w.row!.sessionEnc }; return { ok: true as const, ...o }; }),
@@ -275,8 +276,8 @@ const unsure = (w: ReturnType<typeof world>, video_id: string | null = null) => 
 };
 it.each<[string, Reply, Outcome]>([
   ['완료됨', () => j(201, video()), { status: 'uploaded_private', code: 'PRIVATE_VERIFIED', video_id: VIDEO }],
-  ['아무것도 못 받음', () => new Response(null, { status: 308 }), { status: 'not_sent', code: 'INCOMPLETE_CONFIRMED', video_id: null }],
-  ['일부만 받음', () => new Response(null, { status: 308, headers: { range: 'bytes=0-99' } }), { status: 'not_sent', code: 'INCOMPLETE_CONFIRMED', video_id: null }],
+  ['아무것도 못 받음', () => new Response(null, { status: 308 }), { status: 'uncertain', code: 'UPLOAD_INCOMPLETE', video_id: null }],
+  ['일부만 받음', () => new Response(null, { status: 308, headers: { range: 'bytes=0-99' } }), { status: 'uncertain', code: 'UPLOAD_INCOMPLETE', video_id: null }],
   ['모두 받고 처리 중', () => new Response(null, { status: 308, headers: { range: `bytes=0-${TEST_ASSET.bytes - 1}` } }), { status: 'uncertain', code: 'UPLOAD_INCOMPLETE', video_id: null }],
   ['알 수 없는 범위', () => new Response(null, { status: 308, headers: { range: RAW } }), { status: 'uncertain', code: 'UPLOAD_INCOMPLETE', video_id: null }],
   ['세션 만료', () => j(404, { error: RAW }), { status: 'uncertain', code: 'SESSION_GONE', video_id: null }],
@@ -291,6 +292,11 @@ it.each<[string, Reply, Outcome]>([
   const q = w.google().at(-1)!;
   expect(q).toMatchObject({ url: SESSION, init: { redirect: 'manual', headers: { 'content-range': `bytes */${TEST_ASSET.bytes}` } } });
   expect(q.init.body).toBeUndefined();
+  // 확인 결과가 무엇이든 새 업로드는 열리지 않는다
+  vi.stubEnv('YOUTUBE_PRIVATE_UPLOAD_ENABLED', 'true');
+  w.order.length = 0;
+  expect(await read(await post(UPLOAD))).toMatchObject({ http: 409, error: 'DUPLICATE' });
+  expect(w.order).toEqual([]);
 });
 
 it('영상 ID 를 아는 불확실 기록은 그 영상을 읽어 확인한다', async () => {
@@ -327,6 +333,34 @@ it.each<[string, object]>([
   expect(pick(await read(await post(RECHECK)))).toEqual(core);
 });
 
+it('세션 저장 응답만 유실되면 DB 가 돌려준 uncertain 을 그대로 알린다', async () => {
+  const w = world(); w.grant();
+  injected.uploads!.saveSession = async () => { throw new Error(RAW); };
+  injected.uploads!.finish = async () => 'uncertain';
+  expect(await read(await post(UPLOAD))).toMatchObject({ status: 'uncertain', code: 'SESSION_NOT_SAVED', recorded: true });
+  expect(w.order).toEqual(['POST']);
+});
+
+it('저장 토큰 삭제: 잠김·OAuth 미설정이어도 되고, 원장은 남으며 Google 을 부르지 않는다', async () => {
+  const w = world(); unsure(w);
+  vi.stubEnv('YOUTUBE_PRIVATE_UPLOAD_ENABLED', '');
+  vi.stubEnv('YOUTUBE_OAUTH_CLIENT_SECRET', '');
+  w.role = 'editor';
+  expect(await read(await post({ action: 'forget' }))).toMatchObject({ http: 403 });
+  expect(w.tokenEnc).not.toBeNull();
+  w.role = 'admin';
+  expect(await read(await post({ action: 'forget' }))).toEqual({ status: 200, http: 200, ok: true });
+  expect(injected.uploads!.deleteGrant).toHaveBeenCalledExactlyOnceWith(ACTOR);
+  expect(w.tokenEnc).toBeNull();
+  expect(w.row!.status).toBe('uncertain');
+  expect(w.google()).toHaveLength(0);
+  // 다시 동의하면 같은 기록을 재조회할 수 있다
+  vi.stubEnv('YOUTUBE_OAUTH_CLIENT_SECRET', SECRET);
+  expect(await read(await post(RECHECK))).toMatchObject({ http: 409, error: 'CONSENT_REQUIRED' });
+  w.grant();
+  expect(await read(await post(RECHECK))).toMatchObject({ http: 200, status: 'uploaded_private' });
+});
+
 // ---- 상태·경로·DB 계약 ----
 it('상태 조회: 잠금·설정·자산만 알려주고 Google 을 부르지 않는다', async () => {
   const w = world(); w.grant();
@@ -347,9 +381,8 @@ it('저장소가 보내는 함수·인자 이름은 마이그레이션과 같고
   const sent: Record<string, string[]> = {};
   vi.stubGlobal('fetch', async (url: string, i: RequestInit) => { sent[url.split('/rpc/')[1]] = Object.keys(JSON.parse(String(i.body)) as object).sort(); return j(200, 'true'); });
   const s = uploadStore()!, o: Outcome = { status: 'uncertain', code: 'X', video_id: null };
-  await s.status(); await s.saveGrant(ACTOR, 'c', 'e', 1); await s.grant(1); await s.begin(ACTOR, 'h', 1); await s.recheck(ACTOR, ID); await s.resolve(ACTOR, ID, o);
+  await s.status(); await s.saveGrant(ACTOR, 'c', 'e', 1); await s.grant(1); await s.begin(ACTOR, 'h', 1); await s.recheck(ACTOR, ID); await s.resolve(ACTOR, ID, { ...o, status: 'uncertain' }); await s.deleteGrant(ACTOR); await s.finish(ID, o);
   expect(await s.saveSession(ID, 'e')).toBe(false);
-  expect(await s.finish(ID, o)).toBe(false);
   const sql = readFileSync('supabase/migrations/20261231000200_youtube_upload.sql', 'utf8');
   const defined = Object.fromEntries([...sql.matchAll(/create function public\.(\w+)\(([^)]*)\)/g)].map((m) => [m[1], [...m[2].matchAll(/(p_\w+)/g)].map((x) => x[1]).sort()]));
   expect(sent).toEqual(defined);
