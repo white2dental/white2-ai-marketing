@@ -35,12 +35,17 @@ function UploadPanel({ refresh }: { refresh: number }) {
   const [result, setResult] = useState<UploadOutcome | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
+  const { refreshProfile } = useAuth();
+  // 서버에서 끝난 로그인 때문에 거부됐다면 다시 로그인하게 한다(살아 있으면 화면은 그대로다)
+  const fail = useCallback((e: unknown) => {
+    setError(e instanceof Error ? e.message : String(e));
+    void refreshProfile();
+  }, [refreshProfile]);
 
   const load = useCallback(() => fetchUploadState().then(setState, (e: unknown) => {
     setState(null);
     fail(e);
-  }), []);
+  }), [fail]);
   useEffect(() => { void load(); }, [load, refresh]);
 
   async function run(action: () => Promise<UploadOutcome>) {

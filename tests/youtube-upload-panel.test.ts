@@ -8,9 +8,10 @@ import { YouTubeUploadPanel } from '../src/modules/settings/YouTubeUploadPanel';
 import { youtubeReturnCode } from '../src/modules/settings/youtubeResult';
 
 vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => ({ auth: { getSession: async () => ({ data: { session: { access_token: 'now' } } }) } }) }));
+const refreshProfile = vi.fn(async () => {});
 const assign = vi.fn();
 beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('window', { location: { assign } }); vi.spyOn(console, 'error').mockImplementation(() => {}); });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); assign.mockReset(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); assign.mockReset(); refreshProfile.mockClear(); });
 
 const SHA = 'a'.repeat(64), GOOGLE = 'https://accounts.google.com/o/oauth2/v2/auth?x=1';
 const base = { ok: true, configured: true, enabled: true, asset: { sha256: SHA, bytes: 19732, label: '합성', valid: true }, grant: { expires_at: '2027-01-01T00:00:00Z' }, grant_stored: true, uploads: [] as object[] };
@@ -25,7 +26,7 @@ async function show(state: object, reply: () => Response = () => Response.json({
     return reply();
   });
   vi.stubGlobal('fetch', fetchFn);
-  const value = { profile: { role, role_rank: ROLE_RANK[role], is_active: true } } as unknown as AuthState;
+  const value = { profile: { role, role_rank: ROLE_RANK[role], is_active: true }, refreshProfile } as unknown as AuthState;
   const box: { r?: { root: { findAllByType: (t: string) => Node[] }; toJSON: () => unknown } } = {};
   await act(async () => { box.r = create(h(AuthContext.Provider, { value }, h(YouTubeUploadPanel, { refresh: 0 }))); });
   const button = (label: string) => box.r!.root.findAllByType('button').find((b) => b.props.children === label);
