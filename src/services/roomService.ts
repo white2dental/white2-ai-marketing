@@ -50,10 +50,18 @@ export async function isRoomLive(): Promise<boolean> {
   return (data as { value: { enabled?: unknown } }[])[0]?.value.enabled === true;
 }
 
-/** 관리자 말 저장 → 회의 대기. 진행은 runRoom 이 서버에 맡긴다 */
-export async function sendToRoom(body: string, roomId: string | null): Promise<string> {
-  const { data, error } = await requireSupabase().rpc('room_send', { p_body: body, p_room_id: roomId });
+/** 보낸 순간의 설정이 화면에 보인 모드와 다르다. 회의는 만들어지지 않았다 */
+export class RoomModeChanged extends DataError {
+  constructor() {
+    super('invalid', '그사이 실제 회의 설정이 바뀌어 보내지 않았습니다. 안내를 확인하고 다시 보내 주십시오.');
+  }
+}
+
+/** 관리자 말 저장 → 회의 대기. live 는 화면이 보여준 모드로, 서버 설정과 다르면 거부된다. 진행은 runRoom 이 서버에 맡긴다 */
+export async function sendToRoom(body: string, live: boolean, roomId: string | null): Promise<string> {
+  const { data, error } = await requireSupabase().rpc('room_send', { p_body: body, p_live: live, p_room_id: roomId });
   if (error?.message.includes('personal data')) throw new DataError('invalid', '전화번호·주민등록번호·비밀키 형태는 보낼 수 없습니다. 환자 정보는 적지 마십시오.');
+  if (error?.message.includes('room mode changed')) throw new RoomModeChanged();
   if (error?.message.includes('room is full')) throw new DataError('invalid', '이 방의 회의가 50회를 넘었습니다. 새 방에서 이어가십시오.');
   if (error) throw toDataError(error);
   return data as string;

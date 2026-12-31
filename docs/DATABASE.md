@@ -42,7 +42,7 @@ notifications · system_settings ─ setting_history · integration_connections 
 | | `ai_agents` | 에이전트 역할·기본 모델·상태·heartbeat | admin 이상 |
 | 공동 작업 큐 | `work_tasks` | 작업, 상태, 우선순위, 배정 에이전트, 입력/출력, 재시도, 잠금 | 조회만 (쓰기는 `collab_*` 함수, editor/admin) |
 | | `task_messages` | 에이전트·관리자 간 지시/결과/피드백/질문/답변 | 조회만 (쓰기는 함수) |
-| | `ai_rooms`, `ai_room_messages` | AI 단톡방 대화방·발언(1단계 모의만). `lease` 는 브라우저에 비노출 | 조회만 (쓰기는 `room_send`·`room_stop`, 서버는 `svc_room_*`) |
+| | `ai_rooms`, `ai_room_messages` | AI 단톡방 대화방·발언(기본 모의, 켜면 실제). `lease` 는 브라우저에 비노출 | 조회만 (쓰기는 `room_send`·`room_stop`, 서버는 `svc_room_*`) |
 | 실행 기록 | `task_runs` | 시도별 실행 상태·소요·오류·로그 | 조회만 (서버 기록) |
 | 콘텐츠 | `contents` | 유형, 상태, 채널, 출처 시스템(internal/white2-column) | editor 이상 |
 | | `content_versions` | 버전별 본문(jsonb)·작성 주체 | editor 이상 |

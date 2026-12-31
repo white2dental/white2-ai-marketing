@@ -11,13 +11,13 @@ import { buildRoomPrompt, handleRoomRun, mockSpeak, PLAN, runMeeting, type RoomM
 import type { Rpc } from '../netlify/lib/worker/engine';
 import { GoogleProvider, parseGoogle, type Provider, type ProviderResult } from '../netlify/lib/worker/providers';
 
-const db = vi.hoisted(() => ({ rooms: [] as object[], messages: [] as object[], live: false, error: null as object | null, rpc: vi.fn() }));
+const db = vi.hoisted(() => ({ rooms: [] as object[], messages: [] as object[], live: false, error: null as object | null, modeError: null as object | null, rpc: vi.fn() }));
 vi.mock('../src/lib/supabase', () => ({
   requireSupabase: () => ({
     auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) },
     rpc: db.rpc,
     from: (t: string) => {
-      const r = Promise.resolve({ data: t === 'ai_rooms' ? db.rooms : t === 'system_settings' ? [{ value: { enabled: db.live } }] : db.messages, error: db.error });
+      const r = Promise.resolve({ data: t === 'ai_rooms' ? db.rooms : t === 'system_settings' ? [{ value: { enabled: db.live } }] : db.messages, error: (t === 'system_settings' && db.modeError) || db.error });
       const q = Object.assign(r, { select: () => q, eq: () => q, order: () => q, limit: () => q });
       return q;
     },
@@ -44,7 +44,7 @@ beforeEach(() => {
   vi.stubEnv('SUPABASE_URL', 'https://fake.supabase.test');
   vi.stubEnv('SUPABASE_ANON_KEY', 'anon');
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  Object.assign(db, { rooms: [], messages: [], live: false, error: null });
+  Object.assign(db, { rooms: [], messages: [], live: false, error: null, modeError: null });
   db.rpc.mockReset();
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -218,7 +218,7 @@ it('화면: 실제 회의가 켜지면 비용을 알리고, 멈춘 이유를 알
   db.rooms = [room({ status: 'failed', is_live: true, turn: 1, speaking: 'gemini', error_code: 'KEY_MISSING' })];
   const t = await open('editor');
   const s = text(t);
-  for (const x of ['발언마다 비용이 발생', 'Gemini 차례에서', '키가 등록되지 않았습니다']) expect(s).toContain(x);
+  for (const x of ['비용이 발생', '이어하기를 누르면 대화가 외부 AI로 전송', 'Gemini 차례에서', '키가 등록되지 않았습니다']) expect(s).toContain(x);
   expect(s).not.toContain('미연동');
   t.unmount();
 });
@@ -246,7 +246,7 @@ it('화면: Enter 로 1번만 보내고 서버에 진행을 맡긴다. 한글 �
   await key({ shiftKey: true });
   expect(db.rpc).not.toHaveBeenCalled();
   await key({});
-  expect(db.rpc.mock.calls).toEqual([['room_send', { p_body: '새 안건', p_room_id: null }]]);
+  expect(db.rpc.mock.calls).toEqual([['room_send', { p_body: '새 안건', p_live: false, p_room_id: null }]]);
   expect(fetchFn).toHaveBeenCalledExactlyOnceWith('/api/ai-room-run', expect.objectContaining({ method: 'POST', body: JSON.stringify({ room_id: ID }) }));
   t.unmount();
 });
@@ -265,4 +265,34 @@ it('화면: 개인정보 거부와 DB 미적용을 알기 쉽게 알린다', asy
   const m = await open('editor');
   expect(text(m)).toContain('아직 적용되지 않았습니다');
   m.unmount();
+});
+it('화면: 모드를 확인하지 못하면 보낼 수 없고, 다시 확인하면 풀린다', async () => {
+  db.modeError = { code: '500', message: 'x' };
+  const t = await open('editor', '/collaboration/room');
+  await act(async () => t.root.findAllByType('textarea')[0].props.onChange({ target: { value: '안건' } }));
+  expect(text(t)).toContain('확인하지 못해 보낼 수 없습니다');
+  expect(button(t, '회의 시작')!.props.disabled).toBe(true);
+  await act(async () => t.root.findAllByType('form')[0].props.onSubmit({ preventDefault() {} }));
+  expect(db.rpc).not.toHaveBeenCalled();
+  db.modeError = null;
+  await act(async () => button(t, '다시 확인')!.props.onClick());
+  expect(button(t, '회의 시작')!.props.disabled).toBe(false);
+  t.unmount();
+});
+it('화면: 모의로 본 뒤 실제로 바뀌었으면 시작하지 않고, 비용 안내를 보여준 뒤 다시 보내게 한다', async () => {
+  const fetchFn = vi.fn(async () => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetchFn);
+  const t = await open('editor', '/collaboration/room');
+  await act(async () => t.root.findAllByType('textarea')[0].props.onChange({ target: { value: '안건' } }));
+  db.live = true;
+  db.rpc.mockResolvedValueOnce({ data: null, error: { code: '55000', message: 'room mode changed' } }).mockResolvedValue({ data: ID, error: null });
+  const submit = () => act(async () => t.root.findAllByType('form')[0].props.onSubmit({ preventDefault() {} }));
+  await submit();
+  expect(fetchFn).not.toHaveBeenCalled();
+  expect(t.root.findAllByType('textarea')[0].props.value).toBe('안건');
+  expect(text(t)).toContain('최대 4번');
+  await submit();
+  expect(db.rpc.mock.calls.map((c) => c[1].p_live)).toEqual([false, true]);
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  t.unmount();
 });

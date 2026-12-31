@@ -81,7 +81,8 @@ where p.code = 'google' on conflict (code) do nothing;
 
 -- 관리자(editor 이상)가 말하면 새 회의가 대기 상태가 된다. 방이 없으면 만든다.
 -- 회의 중에 말하면 진행 중이던 회의를 멈추고(진행권 회수) 그 의견까지 넣어 다시 시작한다
-create function private.room_send(p_body text, p_room_id uuid default null)
+-- p_live 는 화면이 사용자에게 보여준 모드다. 그사이 설정이 바뀌었으면 아무것도 만들지 않고 거부한다(모르는 사이 유료 호출 방지)
+create function private.room_send(p_body text, p_live boolean, p_room_id uuid default null)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare
   v_uid uuid := private.collab_require('editor');
@@ -95,6 +96,7 @@ begin
   if private.devloop_sensitive(v_body) is not null then
     raise exception 'personal data or secret detected' using errcode = '22023';
   end if;
+  if p_live is distinct from v_live then raise exception 'room mode changed' using errcode = '55000'; end if;
   if p_room_id is null then
     insert into public.ai_rooms (title, speaking, is_live, created_by)
     values (left(regexp_replace(v_body, '\s+', ' ', 'g'), 60), 'gpt', v_live, v_uid) returning * into r;
@@ -126,8 +128,8 @@ end;
 $$;
 
 -- 브라우저가 부르는 입구(권한 상승 없음). 실제 처리와 역할 검사는 private 함수가 한다
-create function public.room_send(p_body text, p_room_id uuid default null)
-returns uuid language sql security invoker set search_path = '' as $$ select private.room_send(p_body, p_room_id) $$;
+create function public.room_send(p_body text, p_live boolean, p_room_id uuid default null)
+returns uuid language sql security invoker set search_path = '' as $$ select private.room_send(p_body, p_live, p_room_id) $$;
 create function public.room_stop(p_room_id uuid)
 returns boolean language sql security invoker set search_path = '' as $$ select private.room_stop(p_room_id) $$;
 
@@ -258,11 +260,11 @@ begin
 end;
 $$;
 
-revoke all on function private.room_send(text, uuid), private.room_stop(uuid), public.room_send(text, uuid), public.room_stop(uuid), public.svc_room_begin(uuid),
+revoke all on function private.room_send(text, boolean, uuid), private.room_stop(uuid), public.room_send(text, boolean, uuid), public.room_stop(uuid), public.svc_room_begin(uuid),
   public.svc_room_say(uuid, uuid, int, text, text, text, text), public.svc_room_fail(uuid, uuid, text),
   public.svc_room_reserve(uuid, uuid, int, text, int), public.svc_room_settle(uuid, text, int, int, text, text)
   from public, anon, authenticated, service_role;
-grant execute on function private.room_send(text, uuid), private.room_stop(uuid), public.room_send(text, uuid), public.room_stop(uuid) to authenticated;
+grant execute on function private.room_send(text, boolean, uuid), private.room_stop(uuid), public.room_send(text, boolean, uuid), public.room_stop(uuid) to authenticated;
 grant execute on function public.svc_room_begin(uuid), public.svc_room_say(uuid, uuid, int, text, text, text, text),
   public.svc_room_fail(uuid, uuid, text), public.svc_room_reserve(uuid, uuid, int, text, int),
   public.svc_room_settle(uuid, text, int, int, text, text) to service_role;

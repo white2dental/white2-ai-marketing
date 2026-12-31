@@ -6,7 +6,9 @@ import { Badge } from '../../components/ui/Badge';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
-import { isRoomLive, listRoomMessages, listRooms, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
+import { listRoomMessages, listRooms, RoomModeChanged, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
+import { RoomModeNote } from './RoomModeNote';
+import { useRoomMode } from './useRoomMode';
 
 const WHO: Record<RoomSpeaker, { name: string; role: string }> = {
   owner: { name: '관리자', role: '의견' },
@@ -42,7 +44,8 @@ export function RoomPage() {
   const canTalk = hasMinRole(profile, ROLE_RANK.editor);
   const [params, setParams] = useSearchParams();
   const roomId = params.get('id');
-  const [liveMode, setLiveMode] = useState<boolean | null>(null);
+  const { mode, recheck } = useRoomMode();
+  const modeKnown = mode === 'live' || mode === 'mock';
   const [rooms, setRooms] = useState<Room[] | null>(null);
   const [loaded, setLoaded] = useState<{ id: string; list: RoomMessage[] } | null>(null);
   const [checkedAt, setCheckedAt] = useState(0);
@@ -56,8 +59,6 @@ export function RoomPage() {
   const room = rooms?.find((r) => r.id === roomId) ?? null;
   const live = room?.status === 'queued' || room?.status === 'running';
   const messages = loaded && loaded.id === roomId ? loaded.list : [];
-
-  useEffect(() => { isRoomLive().then(setLiveMode, () => setLiveMode(null)); }, []);
 
   // 회의 중에는 1.5초마다, 아니면 필요할 때만 다시 읽는다
   useEffect(() => {
@@ -95,6 +96,7 @@ export function RoomPage() {
       await fn();
     } catch (e) {
       setError(roomErrorText(e));
+      if (e instanceof RoomModeChanged) recheck();
     } finally {
       setBusy(false);
       setTick((t) => t + 1);
@@ -103,9 +105,9 @@ export function RoomPage() {
 
   const send = () => {
     const body = draft.trim();
-    if (!body || busy) return;
+    if (!body || busy || !modeKnown) return;
     void act(async () => {
-      const id = await sendToRoom(body, roomId);
+      const id = await sendToRoom(body, mode === 'live', roomId);
       setDraft('');
       setParams({ id });
       await runRoom(id);
@@ -128,8 +130,7 @@ export function RoomPage() {
         </div>
         <Link className="btn" to="/collaboration">작업 기록</Link>
       </div>
-      {liveMode === true && <p className="room-note" role="note"><b>실제 AI 회의</b> 발언마다 비용이 발생하고, 정한 한도에 닿으면 멈춥니다.</p>}
-      {liveMode === false && <p className="room-note" role="note"><b>모의 회의</b> 실제 AI는 <b>미연동</b>입니다. 지금 나오는 답은 시험 문장이며 비용이 없습니다.</p>}
+      <RoomModeNote mode={mode} onRecheck={recheck} />
       {(loadError || error) && <div className="alert alert-error" role="alert">{loadError ?? error}</div>}
 
       <div className="room">
@@ -146,6 +147,10 @@ export function RoomPage() {
               {room && canTalk && live && <button className="btn" disabled={busy} onClick={() => void act(() => stopRoom(room.id))}>회의 중지</button>}
             </div>
           </header>
+
+          {room?.is_live && canTalk && isStuck(room, checkedAt) && (
+            <p className="room-note small room-resume" role="note"><b>실제 AI 회의</b>입니다. 이어하기를 누르면 대화가 외부 AI로 전송되고 남은 발언마다 비용이 발생합니다.</p>
+          )}
 
           <div className="room-log" ref={logRef}>
             {!roomId && <p className="muted">무엇을 할지 한 줄로 적어 주세요. 예: 1월 임플란트 상담 안내 카드뉴스 방향을 정해줘</p>}
@@ -179,7 +184,7 @@ export function RoomPage() {
             <form className="room-form" onSubmit={(e) => { e.preventDefault(); send(); }}>
               <textarea aria-label="할 말" rows={2} maxLength={2000} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey}
                 placeholder={live ? '끼어들어 의견을 보태면 그 의견을 넣어 다시 회의합니다' : roomId ? '의견을 보태거나 새로 지시하세요. 환자 정보는 적지 마십시오.' : '안건을 적어 주세요. 환자 정보는 적지 마십시오.'} />
-              <button className="btn btn-primary" disabled={busy || !draft.trim()}>{roomId ? '보내기' : '회의 시작'}</button>
+              <button className="btn btn-primary" disabled={busy || !modeKnown || !draft.trim()}>{roomId ? '보내기' : '회의 시작'}</button>
             </form>
           ) : <p className="muted small room-form">편집자 이상만 말할 수 있습니다.</p>}
         </section>

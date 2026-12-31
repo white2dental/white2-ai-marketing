@@ -11,14 +11,17 @@ import { MODULES } from '../src/modules/registry';
 
 const m = vi.hoisted(() => ({ rpc: vi.fn(), go: vi.fn() }));
 vi.mock('react-router-dom', async (orig) => ({ ...(await orig<typeof import('react-router-dom')>()), useNavigate: () => m.go }));
-vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => ({ rpc: m.rpc, auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) } }) }));
+vi.mock('../src/lib/supabase', () => ({ requireSupabase: () => ({ rpc: m.rpc, from: () => { const q = Object.assign(Promise.resolve(setting()), { select: () => q, eq: () => q, limit: () => q }); return q; }, auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) } }) }));
 
 const task = (id: string, status: string) => ({ id, title: `작업-${id}`, status, updated_at: '2026-12-31T00:00:00Z', assigned_agent_name: null });
+const setting = () => (live === null ? { data: null, error: { message: 'x' } } : { data: [{ value: { enabled: live } }], error: null });
+let live: boolean | null = false;
 let tasks: object[] = [];
 let sent: object = { data: 'ROOM', error: null };
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(console, 'error').mockImplementation(() => {});
+  live = false;
   tasks = [];
   sent = { data: 'ROOM', error: null };
   m.go.mockReset();
@@ -49,7 +52,7 @@ it('첫 화면: 지시 1건이 단톡방 회의 1건이 된다. 시작 요청이
   const t = await open('editor');
   await act(async () => t.root.findByType('textarea').props.onChange({ target: { value: ' 새 지시 ' } }));
   await act(async () => t.root.findByType('form').props.onSubmit({ preventDefault() {} }));
-  expect(m.rpc.mock.calls.filter((c) => c[0] === 'room_send')).toEqual([['room_send', { p_body: '새 지시', p_room_id: null }]]);
+  expect(m.rpc.mock.calls.filter((c) => c[0] === 'room_send')).toEqual([['room_send', { p_body: '새 지시', p_live: false, p_room_id: null }]]);
   expect(fetchFn).toHaveBeenCalledTimes(1);
   expect(m.go).toHaveBeenCalledExactlyOnceWith('/collaboration/room?id=ROOM');
 });
@@ -62,6 +65,33 @@ it('첫 화면: 단톡방 DB 가 없으면 이유를 알리고 적은 말을 남
   expect(t.root.findByType('textarea').props.value).toBe('지시');
   expect(m.go).not.toHaveBeenCalled();
   expect((await open('viewer')).root.findAllByType('textarea')).toHaveLength(0);
+});
+it('첫 화면: 실제 회의면 비용을 알리고 그 모드로 보낸다. 모드가 바뀌었거나 확인이 안 되면 시작하지 않는다', async () => {
+  const fetchFn = vi.fn(async () => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetchFn);
+  const submit = async (t: Awaited<ReturnType<typeof open>>) => {
+    await act(async () => t.root.findByType('textarea').props.onChange({ target: { value: '지시' } }));
+    await act(async () => t.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+  };
+  const sends = () => m.rpc.mock.calls.filter((c) => c[0] === 'room_send').map((c) => c[1].p_live);
+  live = null;
+  const failed = await open('editor');
+  await submit(failed);
+  expect(text(failed)).toContain('확인하지 못해 보낼 수 없습니다');
+  expect(sends()).toEqual([]);
+  live = false;
+  const t = await open('editor');
+  expect(text(t)).toContain('비용이 없습니다');
+  live = true;
+  sent = { data: null, error: { code: '55000', message: 'room mode changed' } };
+  await submit(t);
+  expect(text(t)).toContain('최대 4번');
+  expect(m.go).not.toHaveBeenCalled();
+  expect(fetchFn).not.toHaveBeenCalled();
+  sent = { data: 'ROOM', error: null };
+  await submit(t);
+  expect(sends()).toEqual([false, true]);
+  expect(m.go).toHaveBeenCalledTimes(1);
 });
 it('메뉴: 모든 화면에 갈 수 있고 이름은 "AI 마케팅 운영센터"다', async () => {
   const box: { t?: ReturnType<typeof create> } = {};

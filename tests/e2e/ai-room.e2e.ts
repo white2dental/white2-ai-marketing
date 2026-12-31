@@ -9,18 +9,18 @@ const as = (q: string) => sql(`set role authenticated; do $$ begin perform set_c
 
 it.skipIf(!e2eEnabled)('지시 → 회의 4발언 → 결론, 동시 실행 1회만, 중지 후 새 회의', async () => {
   sql(`insert into auth.users (id, email) values ('${U}', 'room-e2e@test.local'); insert into public.admin_users (user_id, email, role, is_active) values ('${U}', 'room-e2e@test.local', 'editor', true);`);
-  const id = as("select public.room_send('1월 안건');");
+  const id = as("select public.room_send('1월 안건', false);");
   const both = await Promise.all([1, 2, 3].map(() => runMeeting(id, { rpc: pgRpc, speak: mockSpeak })));
   expect(both.sort()).toEqual(['done', 'not_started', 'not_started']);
   expect(as(`select string_agg(turn || speaker || is_mock, ',' order by turn) from public.ai_room_messages where room_id = '${id}';`))
     .toBe('0ownerfalse,1gpttrue,2geminitrue,3claudetrue,4gpttrue');
 
-  as(`select public.room_send('이어서', '${id}');`);
+  as(`select public.room_send('이어서', false, '${id}');`);
   const stopped = await runMeeting(id, { rpc: pgRpc, speak: async (s, m) => { if (s.speaker === 'claude') as(`select public.room_stop('${id}');`); return mockSpeak(s, m); } });
   expect(stopped).toBe('stopped');
   expect(as(`select status || round || turn from public.ai_rooms where id = '${id}';`)).toBe('stopped22');
 
-  as(`select public.room_send('다시', '${id}');`);
+  as(`select public.room_send('다시', false, '${id}');`);
   let once = true;
   const flaky = async (...a: Parameters<typeof mockSpeak>) => { if (a[0].speaker === 'gemini' && once) { once = false; throw new Error('x'); } return mockSpeak(...a); };
   expect(await runMeeting(id, { rpc: pgRpc, speak: flaky })).toBe('failed');
@@ -47,15 +47,15 @@ it.skipIf(!e2eEnabled)('실제 회의(가짜 AI): 4번 호출·정산되고, 회
     },
   });
   const go = (id: string) => runMeeting(id, { rpc: pgRpc, speak: mockSpeak, provider });
-  const id = as("select public.room_send('실제 안건');");
+  const id = as("select public.room_send('실제 안건', true);");
   expect(await go(id)).toBe('done');
   expect(asked).toEqual(['openai:room-e2e', 'google:gemini-3.8-flash', 'anthropic:room-e2e', 'openai:room-e2e']);
   expect(as(`select string_agg(turn || speaker || is_mock, ',' order by turn) from public.ai_room_messages where room_id = '${id}';`))
     .toBe('0ownerfalse,1gptfalse,2geminifalse,3claudefalse,4gptfalse');
   expect(sql(`select count(*) || status from public.budget_reservations where result_ref = 'room:${id}:1' and usage_id is not null and acked_at is not null group by status;`)).toBe('4committed');
 
-  as(`select public.room_send('이어서', '${id}');`);
-  onAsk = (name) => { if (name === 'google') { onAsk = () => {}; as(`select public.room_send('이 의견도 넣어줘', '${id}');`); } };
+  as(`select public.room_send('이어서', true, '${id}');`);
+  onAsk = (name) => { if (name === 'google') { onAsk = () => {}; as(`select public.room_send('이 의견도 넣어줘', true, '${id}');`); } };
   expect(await go(id)).toBe('stopped');
   expect(await go(id)).toBe('done');
   expect(as(`select string_agg(round || speaker, ',' order by round, turn) from public.ai_room_messages where room_id = '${id}' and round > 1;`))

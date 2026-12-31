@@ -6,10 +6,12 @@ import { AiLogo, type AiName } from '../../components/ui/AiLogo';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { listCollabTasks } from '../../services/collabService';
-import { roomErrorText, runRoom, sendToRoom } from '../../services/roomService';
+import { RoomModeChanged, roomErrorText, runRoom, sendToRoom } from '../../services/roomService';
 import type { CollabTaskRow, TaskStatus } from '../../types/collab';
 import { TASK_STATUS_LABELS } from '../collaboration/collabLogic';
+import { RoomModeNote } from '../collaboration/RoomModeNote';
 import { useAsyncData } from '../collaboration/useAsyncData';
+import { useRoomMode } from '../collaboration/useRoomMode';
 
 const NEEDS_ME: TaskStatus[] = ['awaiting_approval', 'failed', 'on_hold'];
 const WORKING: TaskStatus[] = ['in_progress', 'review', 'assigned', 'queued'];
@@ -26,22 +28,25 @@ export function HomePage() {
   const navigate = useNavigate();
   const load = useCallback(() => listCollabTasks({ includeTest: false, statuses: [...NEEDS_ME, ...WORKING] }), []);
   const { data, error } = useAsyncData(load);
+  const { mode, recheck } = useRoomMode();
+  const modeKnown = mode === 'live' || mode === 'mock';
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
 
   async function start(e: FormEvent) {
     e.preventDefault();
-    if (!draft.trim() || busy) return;
+    if (!draft.trim() || busy || !modeKnown) return;
     setBusy(true);
     setSendError(null);
     try {
-      const id = await sendToRoom(draft.trim(), null);
+      const id = await sendToRoom(draft.trim(), mode === 'live', null);
       // 시작 요청이 실패해도 방은 이미 있으므로 방으로 이동한다(방에서 이어하기 가능)
       await runRoom(id).catch(() => undefined);
       navigate(`/collaboration/room?id=${id}`);
     } catch (err) {
       setSendError(roomErrorText(err));
+      if (err instanceof RoomModeChanged) recheck();
       setBusy(false);
     }
   }
@@ -56,8 +61,9 @@ export function HomePage() {
               placeholder="예: 1월 스케일링 안내를 쇼츠로 만들어줘. 환자 정보는 적지 마십시오." />
             <div className="hero-foot">
               <span className="hero-ais"><AiLogo ai="gpt" /><AiLogo ai="gemini" /><AiLogo ai="claude" /><span className="muted small">셋이 단톡방에서 회의합니다</span></span>
-              <button className="btn-round" aria-label="회의 시작" disabled={busy || !draft.trim()}><Icon name="send" /></button>
+              <button className="btn-round" aria-label="회의 시작" disabled={busy || !modeKnown || !draft.trim()}><Icon name="send" /></button>
             </div>
+            <RoomModeNote mode={mode} onRecheck={recheck} />
           </form>
         ) : <p>편집자 이상만 지시할 수 있습니다.</p>}
         {sendError && <div className="alert alert-error" role="alert">{sendError}</div>}
