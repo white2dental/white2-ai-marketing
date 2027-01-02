@@ -61,9 +61,9 @@ const FILE_ERROR: Record<string, string> = {
 };
 export const fileError = (code: string | null) => FILE_ERROR[code ?? ''] ?? '쓸 수 없는 파일입니다';
 
-/** 검수를 통과했는데 승인한 매체가 아직 기록에 없으면 서버가 이어서 올리는 중일 수 있다. 30초만 기다린다 */
+/** 검수를 통과했는데 승인한 매체의 전송 기록이 검수 뒤로 아직 없으면(예전 기록은 세지 않는다) 서버가 이어서 올리는 중일 수 있다. 30초만 기다린다 */
 export const followUp = (p: PublishPost, r: { verdict: string | null; current: boolean; at: string } | null, now = Date.now()) =>
-  p.status === 'confirmed' && r?.verdict === 'pass' && r.current && now - Date.parse(r.at) < 30_000 && !!p.approved_channels?.some((c) => !latest(p, c));
+  p.status === 'confirmed' && r?.verdict === 'pass' && r.current && now - Date.parse(r.at) < 30_000 && !!p.approved_channels?.some((c) => !(Date.parse(latest(p, c)?.started_at ?? '') >= Date.parse(r.at)));
 
 /** i 번째를 한 칸 앞으로 */
 export const moveUp = (ids: string[], i: number) => (i < 1 ? ids : [...ids.slice(0, i - 1), ids[i], ids[i - 1], ...ids.slice(i + 1)]);

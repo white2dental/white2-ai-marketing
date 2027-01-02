@@ -16,7 +16,7 @@ create trigger publish_deliveries_reviewed before insert on public.publish_deliv
 
 -- 서버: 방금 통과한 검수가, 확정할 때 관리자가 올리기까지 승인한 것이면 보낼 대상을 준다. 아니면 null.
 -- 검수를 시작한 그 확정일 때만 이어진다. 그사이 풀고 다시 확정했으면 새 확정의 승인은 새로 누른 것이라 여기서 쓰지 않는다.
--- 실제 선점은 아래 svc_publish_claim_approved 가 매체마다 한다
+-- 실제 선점은 아래 svc_publish_claim_automatic 이 매체마다 한다
 create function public.svc_publish_approved(p_review_id uuid) returns jsonb
 language sql stable security definer set search_path = '' as $$
   select jsonb_build_object('post_id', p.id, 'confirm_id', p.confirm_id, 'user_id', p.confirmed_by, 'channels', to_jsonb(p.approved_channels))
@@ -25,19 +25,19 @@ language sql stable security definer set search_path = '' as $$
      and r.approved_at = p.confirmed_at and r.snapshot_sha256 = p.snapshot_sha256 and p.confirm_id is not null and p.approved_channels is not null
 $$;
 
--- 검수 통과로 자동 시작한 전송. 사람이 화면에서 누른 전송과 달리 공개 직전까지 "품질 검수"도 켜져 있어야 한다
+-- 검수 통과에 이어 자동으로 시작한 전송. 사람이 화면에서 누른 전송과 달리 공개 직전까지 "품질 검수"도 켜져 있어야 한다
 alter table public.publish_deliveries add column automatic boolean not null default false;
 
--- 서버: 자동 전송의 선점. 스위치 행을 잠가 끄는 것과 겹치지 않게 하고, 나머지(확정 번호·승인 매체·발행 스위치·확정한 사람의 지금 권한·중복)는 기존 선점이 본다
-create function public.svc_publish_claim_approved(p_review_id uuid, p_channel text) returns jsonb
+-- 서버: 자동 전송의 선점(검수 통과 직후, 또는 전에 통과한 내용을 확정하면서 이어서 올릴 때). 스위치 행을 잠가 끄는 것과 겹치지 않게 하고,
+-- 나머지(확정 번호·승인 매체·발행 스위치·그 사람의 지금 권한·중복)는 기존 선점이 본다
+create function public.svc_publish_claim_automatic(p_post_id uuid, p_channel text, p_user uuid, p_confirm_id uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare v_on jsonb; t jsonb; v jsonb;
+declare v_on jsonb; v jsonb;
 begin
+  if p_confirm_id is null then raise exception 'content changed: no confirm id' using errcode = '55000'; end if;
   select value -> 'quality_review' into v_on from public.system_settings where key = 'automation.switches' for share;
   if v_on is distinct from 'true'::jsonb then raise exception 'review is off' using errcode = '55000'; end if;
-  t := public.svc_publish_approved(p_review_id);
-  if t is null then raise exception 'not approved' using errcode = '55000'; end if;
-  v := public.svc_publish_claim((t ->> 'post_id')::uuid, p_channel, (t ->> 'user_id')::uuid, (t ->> 'confirm_id')::uuid, true);
+  v := public.svc_publish_claim(p_post_id, p_channel, p_user, p_confirm_id, true);
   update public.publish_deliveries set automatic = true where id = (v ->> 'delivery_id')::uuid;
   return v;
 end;
@@ -56,5 +56,5 @@ begin
 end;
 $$;
 
-revoke all on function private.publish_require_review(), public.svc_publish_approved(uuid), public.svc_publish_claim_approved(uuid, text) from public, anon, authenticated, service_role;
-grant execute on function public.svc_publish_approved(uuid), public.svc_publish_claim_approved(uuid, text) to service_role;
+revoke all on function private.publish_require_review(), public.svc_publish_approved(uuid), public.svc_publish_claim_automatic(uuid, text, uuid, uuid) from public, anon, authenticated, service_role;
+grant execute on function public.svc_publish_approved(uuid), public.svc_publish_claim_automatic(uuid, text, uuid, uuid) to service_role;

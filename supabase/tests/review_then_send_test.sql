@@ -6,6 +6,9 @@ create function pg_temp.review(p_post uuid, p_status text, p_verdict text) retur
   insert into public.media_reviews (post_id, snapshot_sha256, approved_at, files, agent_id, status, verdict, checks, evidence, error_code, requested_by)
   select p.id, p.snapshot_sha256, p.confirmed_at, '[]', a.id, p_status, p_verdict, case when p_status = 'done' then '[]'::jsonb end, case when p_status = 'done' then '{}'::jsonb end, case when p_status = 'failed' then 'X' end, p.created_by
     from public.publish_posts p, public.ai_agents a where p.id = p_post and a.code = 'gemini-main' returning id $$;
+-- 서버(sendApproved)와 같은 순서: 승인된 대상을 읽고 그 값으로 자동 선점
+create function pg_temp.auto(p_review uuid) returns jsonb language sql as $$
+  select public.svc_publish_claim_automatic((t ->> 'post_id')::uuid, 'facebook', (t ->> 'user_id')::uuid, (t ->> 'confirm_id')::uuid) from public.svc_publish_approved(p_review) t $$;
 create function pg_temp.denied(p uuid, p_like text) returns void language plpgsql as $$
 begin
   perform public.svc_publish_claim(p, 'facebook', '00000000-0000-0000-0000-000000000001', (select confirm_id from public.publish_posts where id = p), true);
@@ -16,7 +19,7 @@ do $$
 declare o constant uuid := '00000000-0000-0000-0000-000000000001'; p uuid; f text; m uuid; r uuid; r2 uuid; v jsonb; c uuid; d uuid;
 begin
   if has_function_privilege('anon', 'public.svc_publish_approved(uuid)', 'execute') or has_function_privilege('authenticated', 'public.svc_publish_approved(uuid)', 'execute') or not has_function_privilege('service_role', 'public.svc_publish_approved(uuid)', 'execute') then raise exception 'FAIL grant'; end if;
-  if has_function_privilege('authenticated', 'public.svc_publish_claim_approved(uuid, text)', 'execute') or has_function_privilege('anon', 'public.svc_publish_claim_approved(uuid, text)', 'execute') then raise exception 'FAIL claim grant'; end if;
+  if has_function_privilege('authenticated', 'public.svc_publish_claim_automatic(uuid, text, uuid, uuid)', 'execute') or has_function_privilege('anon', 'public.svc_publish_claim_automatic(uuid, text, uuid, uuid)', 'execute') then raise exception 'FAIL claim grant'; end if;
   perform set_config('request.jwt.claim.sub', o::text, true);
   p := public.publish_save(null, 'image', '검수 뒤 올리기', '처음 글');
   f := p || '/' || gen_random_uuid() || '.jpg';
@@ -63,22 +66,22 @@ begin
   update public.system_settings set value = value || '{"publishing":true}' where key = 'automation.switches';
   update public.publish_posts set confirmed_by = '00000000-0000-0000-0000-000000000004' where id = p; -- 지금은 admin 이 아닌 사람
   begin
-    perform public.svc_publish_claim_approved(r2, 'facebook');
+    perform pg_temp.auto(r2);
     raise exception 'FAIL demoted';
   exception when insufficient_privilege then null; end;
   update public.publish_posts set confirmed_by = o where id = p;
   -- 자동 전송은 검수가 도는 사이 "품질 검수"를 꺼도 시작하지 않는다
   update public.system_settings set value = value || '{"quality_review":false}' where key = 'automation.switches';
   begin
-    perform public.svc_publish_claim_approved(r2, 'facebook');
+    perform pg_temp.auto(r2);
     raise exception 'FAIL review off';
   exception when others then if sqlerrm <> 'review is off' then raise; end if; end;
   if exists (select 1 from public.publish_deliveries where post_id = p) then raise exception 'FAIL claimed'; end if;
   update public.system_settings set value = value || '{"quality_review":true}' where key = 'automation.switches';
   -- 선점한 뒤 어느 스위치를 꺼도 공개 직전에 멈추고, 보내지 않은 것으로 남는다
   foreach f in array array['quality_review', 'publishing'] loop
-    d := (public.svc_publish_claim_approved(r2, 'facebook') ->> 'delivery_id')::uuid;
-    if public.svc_publish_claim_approved(r2, 'facebook') <> '{"blocked":"preparing"}' then raise exception 'FAIL twice'; end if;
+    d := (pg_temp.auto(r2) ->> 'delivery_id')::uuid;
+    if pg_temp.auto(r2) <> '{"blocked":"preparing"}' then raise exception 'FAIL twice'; end if;
     update public.system_settings set value = value || jsonb_build_object(f, false) where key = 'automation.switches';
     begin
       perform public.svc_publish_sending(d, null);

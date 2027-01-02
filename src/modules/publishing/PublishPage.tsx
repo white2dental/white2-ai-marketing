@@ -15,8 +15,8 @@ import { canDeny, canSend, CHANNEL_NAME, channelState, fileError, followUp, inPr
 type Act = (fn: () => Promise<void>) => Promise<boolean>;
 
 /** 한 매체가 안 되어도 나머지는 올린다 */
-async function sendAll(id: string, channels: PostChannel[], confirmId: string | null | undefined, approved: (c: PostChannel) => boolean): Promise<void> {
-  const r = await Promise.allSettled(channels.map((c) => sendPost(id, c, confirmId, approved(c))));
+async function sendAll(id: string, channels: PostChannel[], confirmId: string | null | undefined, approved: (c: PostChannel) => boolean, automatic = false): Promise<void> {
+  const r = await Promise.allSettled(channels.map((c) => sendPost(id, c, confirmId, approved(c), automatic)));
   const bad = r.flatMap((x, i) => (x.status === 'rejected' ? [`${CHANNEL_NAME[channels[i]]}: ${x.reason instanceof Error ? x.reason.message : String(x.reason)}`] : []));
   if (bad.length) throw new DataError('invalid', bad.join(' / '));
 }
@@ -204,7 +204,7 @@ function ConfirmRow({ post: p, busy, act, on }: { post: PublishPost; busy: boole
       ))}
       <button className="btn btn-primary" disabled={busy || !safe} onClick={() => void act(async () => { const confirmed = await confirmPost(p.id, safe, goNow, p.updated_at);
         // 같은 내용을 전에 검수했으면 다시 부르지 않고 그 결과로 올린다(통과가 아니면 서버가 거부)
-        if (goNow.length && !await startMediaReview(p.id)) await sendAll(p.id, goNow, confirmed, () => true);
+        if (goNow.length && !await startMediaReview(p.id)) await sendAll(p.id, goNow, confirmed, () => true, true);
       })}>{goNow.length ? '확정하고 검수 통과하면 공개로 올리기' : '이대로 확정'}</button>
       {goNow.length > 0 && <span className="small muted">글과 파일이 구글 Gemini로 전송되고 비용이 듭니다. 고칠 점이 나오면 올리지 않습니다.</span>}
     </div>

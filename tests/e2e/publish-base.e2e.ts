@@ -236,9 +236,11 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     await cx.unroute('**/api/publish-send');
     reader = reels;
     const runs: Promise<string>[] = [];
+    let onSend = () => {};
     await cx.route('**/api/publish-send', async (r: any) => {
       const fetchFn = (async (u: string, i: RequestInit) => {
         if (u.includes('get_my_admin_profile')) return admin(u);
+        onSend();
         runs.push(runSend(new Request(u, i), { send: { rpc: pgRpc, url: async (x) => `https://s.test/${x}` }, secret, now: Date.now(), fetchFn: reels, pause: async () => {} }));
         return new Response(null, { status: 202 });
       }) as typeof fetch;
@@ -250,7 +252,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
       update public.system_settings set value = '{"usd_krw_rate":1500,"daily_krw":3000,"per_task_krw":500,"per_call_max_krw":220}' where key = 'budget.limits';
       update public.system_settings set value = '{"total":10000,"by_platform":{"google":10000}}' where key = 'budget.monthly_krw';`);
     // 가짜 Gemini(첫 답은 고칠 점 있음) + 실제 검수·이어서 올리기 코드
-    let reviews = 0, onGemini = () => {}, onLaunch = () => {};
+    let reviews = 0, onGemini = () => {}, onLaunch = () => {}, onCached = () => {};
     const review = (on: boolean) => sql(`update public.system_settings set value = value || '{"quality_review":${on}}' where key = 'automation.switches';`);
     const gemini = (async () => {
       onGemini();
@@ -272,7 +274,9 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
         return new Response(null, { status: 202 });
       }) as typeof fetch;
       const res = await startReview(new Request('https://site.test/api/media-review', { method: 'POST', headers: { authorization: 'Bearer u' }, body: r.request().postData() }), { rpc: pgRpc, secret, fetchFn, now: Date.now, deployContext: 'production', keySet: true });
-      return r.fulfill({ status: res.status, json: await res.json() });
+      const out = await res.json();
+      if (out.error === 'ALREADY_REVIEWED') onCached();
+      return r.fulfill({ status: res.status, json: out });
     });
     await p.setViewportSize({ width: 1280, height: 900 });
     await p.reload();
@@ -321,6 +325,29 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     await edit('새해 릴스 나');
     expect((await Promise.all(after)).at(-1)).toBe('done pass → instagram started, facebook review is off');
     expect([await Promise.all(runs), pub.length]).toEqual([['instagram not_sent NOT_RECORDED'], 0]);
+    runs.length = 0;
+    // 전에 통과한 같은 내용을 다시 확정하면 새로 검수하지 않고 이어서 올린다. 이 길도 그사이 "품질 검수"를 끄면 공개하지 않는다
+    const again2 = async () => {
+      review(true);
+      await p.reload();
+      await reel.getByRole('button', { name: '확정 풀고 고치기' }).click();
+      await goBoth();
+      await confirmGo();
+    };
+    const spent = reviews;
+    onCached = () => { onCached = () => {}; review(false); };
+    await again2();
+    await p.getByText(/"품질 검수"가 꺼져 있어 이어서 올리지 않았습니다/).waitFor();
+    expect([reviews, runs.length, pub.length]).toEqual([spent, 0, 0]);
+    onSend = () => { onSend = () => {}; review(false); };
+    await again2();
+    // 두 매체는 동시에 시작하므로 끄기 전에 하나 또는 둘이 선점된다. 선점된 것은 모두 공개 전에 멈춘다
+    await expect.poll(() => runs.length, { timeout: 15_000 }).toBeGreaterThan(0);
+    await p.waitForLoadState('networkidle');
+    const stopped = await Promise.all(runs);
+    expect(stopped.length).toBeGreaterThan(0);
+    for (const x of stopped) expect(x).toMatch(/not_sent NOT_RECORDED$/);
+    expect([reviews, pub.length, sql(`select count(*) from public.publish_deliveries d join public.publish_posts x on x.id = d.post_id where x.title = '릴스 시험' and d.status <> 'not_sent';`)]).toEqual([spent, 0, '0']);
     runs.length = 0;
     review(true);
     await p.reload();

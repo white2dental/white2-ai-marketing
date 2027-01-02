@@ -66,17 +66,18 @@ export async function publishSwitches(): Promise<PublishSwitches> {
 }
 
 const SEND_ERROR: Record<string, string> = {
-  NOT_REVIEWED: '지금 내용이 실제 파일 검수를 통과하지 않아 올릴 수 없습니다.', SWITCH_OFF: '업로드 스위치가 꺼져 있습니다.', NOT_CONFIGURED: '이 매체의 계정 토큰이나 서버 설정이 없습니다.', NOT_PRODUCTION: '운영 사이트에서만 올릴 수 있습니다.',
+  NOT_REVIEWED: '지금 내용이 실제 파일 검수를 통과하지 않아 올릴 수 없습니다.', REVIEW_OFF: '설정의 "품질 검수"가 꺼져 있어 이어서 올리지 않았습니다.', SWITCH_OFF: '업로드 스위치가 꺼져 있습니다.', NOT_CONFIGURED: '이 매체의 계정 토큰이나 서버 설정이 없습니다.', NOT_PRODUCTION: '운영 사이트에서만 올릴 수 있습니다.',
   CHANGED: '그사이 내용이나 상태가 바뀌었습니다. 새로고침한 뒤 다시 해 주세요.', START_FAILED: '올리기를 시작하지 못했습니다. 올라간 것은 없습니다.', ALREADY_SENT: '이미 올렸거나 올리는 중입니다.',
 };
 /**
  * 매체 1곳에 올리기 시작한다. confirmId 는 화면에서 본(또는 방금 한) 확정의 번호로, 그사이 다시 확정됐으면 서버가 거부한다.
+ * automatic: 확정하면서 이어서 올리는 요청. 사람이 따로 누른 것이 아니므로 공개 직전까지 "품질 검수"도 켜져 있어야 한다.
  * approved: 확정할 때 이미 승인한 매체라 다시 묻지 않은 요청. 결과는 목록의 전송 기록에 남는다
  */
-export async function sendPost(postId: string, channel: PostChannel, confirmId: string | null | undefined, approved: boolean): Promise<void> {
+export async function sendPost(postId: string, channel: PostChannel, confirmId: string | null | undefined, approved: boolean, automatic = false): Promise<void> {
   const token = (await requireSupabase().auth.getSession()).data.session?.access_token;
   if (!token) throw new DataError('forbidden', '로그인이 필요합니다.');
-  const res = await fetch('/api/publish-send', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ post_id: postId, channel, confirm_id: confirmId, approved }) })
+  const res = await fetch('/api/publish-send', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ post_id: postId, channel, confirm_id: confirmId, approved, automatic }) })
     .catch(() => { throw new DataError('network', '응답을 받지 못했습니다. 이미 시작됐을 수 있으니 아래 상태를 먼저 확인해 주세요.'); });
   if (res.ok) return;
   const b = (await res.json().catch(() => null)) as { error?: string; why?: string } | null;

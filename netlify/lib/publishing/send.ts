@@ -22,7 +22,7 @@ export interface StartDeps { rpc: Rpc | null; secret: string | null; fetchFn: ty
 export async function startSend(req: Request, d: StartDeps): Promise<Response> {
   const token = bearer(req);
   if (!token) return json(401, { error: 'unauthorized' });
-  const b = (await req.json().catch(() => null)) as { post_id?: unknown; channel?: unknown; confirm_id?: unknown; approved?: unknown } | null;
+  const b = (await req.json().catch(() => null)) as { post_id?: unknown; channel?: unknown; confirm_id?: unknown; approved?: unknown; automatic?: unknown } | null;
   const channel = META_CHANNELS.find((c) => c === b?.channel);
   if (typeof b?.post_id !== 'string' || !UUID.test(b.post_id) || !channel) return json(400, { error: 'INVALID_INPUT' });
   const user = await verifyAdmin(token, d.fetchFn);
@@ -37,7 +37,7 @@ export async function startSend(req: Request, d: StartDeps): Promise<Response> {
 
   let post: Post;
   try {
-    const r = await claimPost(d.rpc, channel, b.post_id, user.userId, { id: b.confirm_id, approved: b.approved === true });
+    const r = await claimPost(d.rpc, channel, b.post_id, user.userId, { id: b.confirm_id, approved: b.approved === true, automatic: b.automatic === true });
     if ('blocked' in r) return json(409, { error: 'ALREADY_SENT', by: r.blocked });
     post = r;
   } catch (e) {
@@ -45,6 +45,7 @@ export async function startSend(req: Request, d: StartDeps): Promise<Response> {
     const why = /^not (?:ready|fit): (.+)/.exec(m)?.[1];
     if (why) return json(409, { error: 'NOT_READY', why });
     if (m === 'not reviewed') return json(409, { error: 'NOT_REVIEWED' });
+    if (m === 'review is off') return json(409, { error: 'REVIEW_OFF' });
     if (m === 'publishing is off') return json(409, { error: 'SWITCH_OFF' });
     if (/^post is |^content changed/.test(m)) return json(409, { error: 'CHANGED' });
     return json(502, { error: 'CLAIM_FAILED' });
@@ -67,13 +68,13 @@ async function launch(d: { rpc: Rpc; secret: string; fetchFn: typeof fetch; now:
 
 /** 검수를 통과하면, 확정할 때 관리자가 승인한 매체에 이어서 올린다. 매체마다 따로 선점하므로 한 곳이 안 되어도 나머지는 간다. 다시 시도하지 않는다 */
 export async function sendApproved(reviewId: string, site: string, d: { rpc: Rpc; secret: string; fetchFn: typeof fetch; now: () => number }): Promise<string> {
-  const t = await d.rpc.call<{ channels: string[] } | null>('svc_publish_approved', { p_review_id: reviewId }, { timeoutMs: 8000 });
+  const t = await d.rpc.call<{ post_id: string; confirm_id: string; user_id: string; channels: string[] } | null>('svc_publish_approved', { p_review_id: reviewId }, { timeoutMs: 8000 });
   if (!t) return 'not_approved';
   const out: string[] = [];
   for (const channel of META_CHANNELS.filter((c) => t.channels.includes(c))) {
     if (!snsConfigured(channel)) { out.push(`${channel} NOT_CONFIGURED`); continue; }
     try {
-      const r = await d.rpc.call<Post | { blocked: string }>('svc_publish_claim_approved', { p_review_id: reviewId, p_channel: channel }, { timeoutMs: 8000 });
+      const r = await claimPost(d.rpc, channel, t.post_id, t.user_id, { id: t.confirm_id, approved: true, automatic: true });
       out.push(`${channel} ${'blocked' in r ? r.blocked : await launch(d, site, channel, r) ? 'started' : 'START_FAILED'}`);
     } catch (e) {
       out.push(`${channel} ${e instanceof Error ? e.message.slice(0, 80) : 'CLAIM_FAILED'}`);
