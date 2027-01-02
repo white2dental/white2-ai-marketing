@@ -67,13 +67,13 @@ async function launch(d: { rpc: Rpc; secret: string; fetchFn: typeof fetch; now:
 
 /** 검수를 통과하면, 확정할 때 관리자가 승인한 매체에 이어서 올린다. 매체마다 따로 선점하므로 한 곳이 안 되어도 나머지는 간다. 다시 시도하지 않는다 */
 export async function sendApproved(reviewId: string, site: string, d: { rpc: Rpc; secret: string; fetchFn: typeof fetch; now: () => number }): Promise<string> {
-  const t = await d.rpc.call<{ post_id: string; confirm_id: string; user_id: string; channels: string[] } | null>('svc_publish_approved', { p_review_id: reviewId }, { timeoutMs: 8000 });
+  const t = await d.rpc.call<{ channels: string[] } | null>('svc_publish_approved', { p_review_id: reviewId }, { timeoutMs: 8000 });
   if (!t) return 'not_approved';
   const out: string[] = [];
   for (const channel of META_CHANNELS.filter((c) => t.channels.includes(c))) {
     if (!snsConfigured(channel)) { out.push(`${channel} NOT_CONFIGURED`); continue; }
     try {
-      const r = await claimPost(d.rpc, channel, t.post_id, t.user_id, { id: t.confirm_id, approved: true });
+      const r = await d.rpc.call<Post | { blocked: string }>('svc_publish_claim_approved', { p_review_id: reviewId, p_channel: channel }, { timeoutMs: 8000 });
       out.push(`${channel} ${'blocked' in r ? r.blocked : await launch(d, site, channel, r) ? 'started' : 'START_FAILED'}`);
     } catch (e) {
       out.push(`${channel} ${e instanceof Error ? e.message.slice(0, 80) : 'CLAIM_FAILED'}`);

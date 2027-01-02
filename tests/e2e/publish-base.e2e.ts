@@ -229,7 +229,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
       if (b.upload_phase === 'finish') { pub.push('facebook'); return Response.json({ success: true }); }
       if (path.endsWith('media_publish')) { pub.push('instagram'); throw new Error('timeout'); }
       if (path === '/900') return Response.json({ id: '900', from: { id: FB }, permalink_url: '/reel/900/', status: { video_status: 'ready', uploading_phase: { status: 'complete' }, publishing_phase: pub.includes('facebook') ? { status: 'complete', publish_status: 'published' } : { status: 'not_started' } } });
-      if (path === `/${IG}/media` && i.method === 'POST') { expect(b).toMatchObject({ media_type: 'REELS', caption: '새해 릴스 2' }); return Response.json({ id: '77' }); }
+      if (path === `/${IG}/media` && i.method === 'POST') { expect(b).toMatchObject({ media_type: 'REELS', caption: expect.stringMatching(/^새해 릴스 [나2]$/) }); return Response.json({ id: '77' }); }
       if (path === '/77') { if (pub.includes('instagram') && !live) throw new Error('timeout'); return Response.json({ id: '77', status_code: live ? 'PUBLISHED' : 'FINISHED' }); }
       throw new Error(`unexpected ${path}`);
     }) as typeof fetch;
@@ -250,8 +250,10 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
       update public.system_settings set value = '{"usd_krw_rate":1500,"daily_krw":3000,"per_task_krw":500,"per_call_max_krw":220}' where key = 'budget.limits';
       update public.system_settings set value = '{"total":10000,"by_platform":{"google":10000}}' where key = 'budget.monthly_krw';`);
     // 가짜 Gemini(첫 답은 고칠 점 있음) + 실제 검수·이어서 올리기 코드
-    let reviews = 0;
+    let reviews = 0, onGemini = () => {}, onLaunch = () => {};
+    const review = (on: boolean) => sql(`update public.system_settings set value = value || '{"quality_review":${on}}' where key = 'automation.switches';`);
     const gemini = (async () => {
+      onGemini();
       const bad = ++reviews === 1;
       const checks = ['picture', 'text', 'sound', 'match', 'patient', 'medical_ad'].map((key) => ({ key, result: key === 'text' && bad ? 'problem' : key === 'sound' ? 'none' : 'ok', at: null, note: key === 'text' && bad ? '자막이 잘립니다' : '' }));
       return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ scenes: [{ at: 0, to: 4, seen: '초록 바탕' }], heard: '', checks }) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 2500, totalTokenCount: 2900, promptTokensDetails: [{ modality: 'VIDEO', tokenCount: 1800 }] } });
@@ -259,6 +261,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     const after: Promise<string>[] = [];
     await cx.route('**/api/media-review', async (r: any) => {
       const sends = (async (u: string, i: RequestInit) => {
+        onLaunch();
         runs.push(runSend(new Request(u, i), { send: { rpc: pgRpc, url: async (x) => `https://s.test/${x}` }, secret, now: Date.now(), fetchFn: reels, pause: async () => {} }));
         return new Response(null, { status: 202 });
       }) as typeof fetch;
@@ -299,6 +302,28 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     await confirmGo();
     await p.getByText(/실제 파일 검수를 통과하지 않아 올릴 수 없습니다/).waitFor();
     expect([reviews, runs.length]).toEqual([1, 0]);
+    // 검수가 도는 사이 또는 선점한 뒤에 "품질 검수"를 끄면, 통과해도 공개 요청은 나가지 않는다
+    const edit = async (body: string) => {
+      await reel.getByRole('button', { name: '확정 풀고 고치기' }).click();
+      await reel.getByRole('button', { name: '글 고치기' }).click();
+      await reel.getByLabel(/^게시글/).fill(body);
+      await reel.getByRole('button', { name: '글 저장' }).click();
+      await goBoth();
+      await confirmGo();
+      await reel.getByText(/AI가 찾은 문제 없음/).waitFor({ timeout: 15_000 });
+    };
+    onGemini = () => { onGemini = () => {}; review(false); };
+    await edit('새해 릴스 가');
+    expect([(await Promise.all(after)).at(-1), runs.length, pub.length]).toEqual(['done pass → instagram review is off, facebook review is off', 0, 0]);
+    review(true);
+    await p.reload();
+    onLaunch = () => { onLaunch = () => {}; review(false); };
+    await edit('새해 릴스 나');
+    expect((await Promise.all(after)).at(-1)).toBe('done pass → instagram started, facebook review is off');
+    expect([await Promise.all(runs), pub.length]).toEqual([['instagram not_sent NOT_RECORDED'], 0]);
+    runs.length = 0;
+    review(true);
+    await p.reload();
     // 고쳐서 다시 확정하면 검수 뒤 이어서 올라간다. 사람이 더 누르는 것은 없다
     await reel.getByRole('button', { name: '확정 풀고 고치기' }).click();
     await reel.getByRole('button', { name: '글 고치기' }).click();

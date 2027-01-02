@@ -170,22 +170,22 @@ it('화면: 올릴 수 있는 매체와 사람이 확인할 기록을 가린다'
   expect([inProgress(p('sending'), now), inProgress(p('sending', '00:30'), now)]).toEqual([true, false]);
 });
 
-it('검수 통과 뒤: 승인한 매체만 확정 번호로 선점하고, 한 곳이 막혀도 나머지는 시작한다. 다시 시도하지 않는다', async () => {
+it('검수 통과 뒤: 승인한 매체만 자동 전송용 선점으로 시작하고, 한 곳이 막혀도 나머지는 시작한다. 다시 시도하지 않는다', async () => {
   const go = async (channels: string[] | null, run = 202) => {
     const calls: unknown[] = [];
     let launched = 0;
     const rpc = { call: async (fn: string, a: Record<string, unknown>) => {
-      if (fn === 'svc_publish_approved') return channels && { post_id: ID, confirm_id: 'C', user_id: 'U', channels };
-      calls.push(fn === 'svc_publish_claim' ? [a.p_channel, a.p_user, a.p_confirm_id, a.p_approved] : [fn, a.p_status]);
+      if (fn === 'svc_publish_approved') return channels && { channels };
+      calls.push([fn, a.p_channel ?? a.p_status]);
       if (a.p_channel === 'instagram') throw new Error('not fit: 글이 깁니다');
-      return fn === 'svc_publish_claim' ? post() : null;
+      return fn === 'svc_publish_claim_approved' ? post() : null;
     } } as unknown as Rpc;
     const fetchFn = (async () => { launched++; return new Response(null, { status: run }); }) as unknown as typeof fetch;
     return { out: await sendApproved('R', 'https://site.test/x', { rpc, secret: SECRET, fetchFn, now: () => 1000 }), calls, launched };
   };
   expect(await go(null)).toEqual({ out: 'not_approved', calls: [], launched: 0 });
-  expect(await go(['facebook', 'instagram', 'tiktok'])).toEqual({ out: 'instagram not fit: 글이 깁니다, facebook started', calls: [['instagram', 'U', 'C', true], ['facebook', 'U', 'C', true]], launched: 1 });
-  expect(await go(['facebook'], 500)).toEqual({ out: 'facebook START_FAILED', calls: [['facebook', 'U', 'C', true], ['svc_publish_finish', 'not_sent']], launched: 1 });
+  expect(await go(['facebook', 'instagram', 'tiktok'])).toEqual({ out: 'instagram not fit: 글이 깁니다, facebook started', calls: [['svc_publish_claim_approved', 'instagram'], ['svc_publish_claim_approved', 'facebook']], launched: 1 });
+  expect(await go(['facebook'], 500)).toEqual({ out: 'facebook START_FAILED', calls: [['svc_publish_claim_approved', 'facebook'], ['svc_publish_finish', 'not_sent']], launched: 1 });
   vi.stubEnv('FACEBOOK_PAGE_ACCESS_TOKEN', '');
   expect(await go(['facebook'])).toEqual({ out: 'facebook NOT_CONFIGURED', calls: [], launched: 0 });
 });

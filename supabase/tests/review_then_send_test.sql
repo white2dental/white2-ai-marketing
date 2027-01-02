@@ -1,7 +1,7 @@
 -- 확정 → 파일 검수 통과 → 올리기(20270102060000). media_review_test 이후 실행. ...001 owner, ...004 editor
 \set ON_ERROR_STOP 1
 create temp table keep_s as select value from public.system_settings where key = 'automation.switches';
-update public.system_settings set value = value || '{"publishing":true}' where key = 'automation.switches';
+update public.system_settings set value = value || '{"publishing":true,"quality_review":true}' where key = 'automation.switches';
 create function pg_temp.review(p_post uuid, p_status text, p_verdict text) returns uuid language sql as $$
   insert into public.media_reviews (post_id, snapshot_sha256, approved_at, files, agent_id, status, verdict, checks, evidence, error_code, requested_by)
   select p.id, p.snapshot_sha256, p.confirmed_at, '[]', a.id, p_status, p_verdict, case when p_status = 'done' then '[]'::jsonb end, case when p_status = 'done' then '{}'::jsonb end, case when p_status = 'failed' then 'X' end, p.created_by
@@ -13,9 +13,10 @@ begin
 exception when others then if sqlerrm not like p_like then raise; end if;
 end $$;
 do $$
-declare o constant uuid := '00000000-0000-0000-0000-000000000001'; p uuid; f text; m uuid; r uuid; r2 uuid; v jsonb; c uuid;
+declare o constant uuid := '00000000-0000-0000-0000-000000000001'; p uuid; f text; m uuid; r uuid; r2 uuid; v jsonb; c uuid; d uuid;
 begin
   if has_function_privilege('anon', 'public.svc_publish_approved(uuid)', 'execute') or has_function_privilege('authenticated', 'public.svc_publish_approved(uuid)', 'execute') or not has_function_privilege('service_role', 'public.svc_publish_approved(uuid)', 'execute') then raise exception 'FAIL grant'; end if;
+  if has_function_privilege('authenticated', 'public.svc_publish_claim_approved(uuid, text)', 'execute') or has_function_privilege('anon', 'public.svc_publish_claim_approved(uuid, text)', 'execute') then raise exception 'FAIL claim grant'; end if;
   perform set_config('request.jwt.claim.sub', o::text, true);
   p := public.publish_save(null, 'image', '검수 뒤 올리기', '처음 글');
   f := p || '/' || gen_random_uuid() || '.jpg';
@@ -61,15 +62,36 @@ begin
   perform pg_temp.denied(p, 'publishing is off');
   update public.system_settings set value = value || '{"publishing":true}' where key = 'automation.switches';
   update public.publish_posts set confirmed_by = '00000000-0000-0000-0000-000000000004' where id = p; -- 지금은 admin 이 아닌 사람
-  v := public.svc_publish_approved(r2);
   begin
-    perform public.svc_publish_claim(p, 'facebook', (v ->> 'user_id')::uuid, (v ->> 'confirm_id')::uuid, true);
+    perform public.svc_publish_claim_approved(r2, 'facebook');
     raise exception 'FAIL demoted';
   exception when insufficient_privilege then null; end;
   update public.publish_posts set confirmed_by = o where id = p;
-  v := public.svc_publish_approved(r2);
-  if public.svc_publish_claim(p, 'facebook', (v ->> 'user_id')::uuid, (v ->> 'confirm_id')::uuid, true) ->> 'delivery_id' is null then raise exception 'FAIL claim'; end if;
-  if public.svc_publish_claim(p, 'facebook', o, (v ->> 'confirm_id')::uuid, true) <> '{"blocked":"preparing"}' then raise exception 'FAIL twice'; end if;
+  -- 자동 전송은 검수가 도는 사이 "품질 검수"를 꺼도 시작하지 않는다
+  update public.system_settings set value = value || '{"quality_review":false}' where key = 'automation.switches';
+  begin
+    perform public.svc_publish_claim_approved(r2, 'facebook');
+    raise exception 'FAIL review off';
+  exception when others then if sqlerrm <> 'review is off' then raise; end if; end;
+  if exists (select 1 from public.publish_deliveries where post_id = p) then raise exception 'FAIL claimed'; end if;
+  update public.system_settings set value = value || '{"quality_review":true}' where key = 'automation.switches';
+  -- 선점한 뒤 어느 스위치를 꺼도 공개 직전에 멈추고, 보내지 않은 것으로 남는다
+  foreach f in array array['quality_review', 'publishing'] loop
+    d := (public.svc_publish_claim_approved(r2, 'facebook') ->> 'delivery_id')::uuid;
+    if public.svc_publish_claim_approved(r2, 'facebook') <> '{"blocked":"preparing"}' then raise exception 'FAIL twice'; end if;
+    update public.system_settings set value = value || jsonb_build_object(f, false) where key = 'automation.switches';
+    begin
+      perform public.svc_publish_sending(d, null);
+      raise exception 'FAIL sent after % off', f;
+    exception when others then if sqlerrm not like '% is off' then raise; end if; end;
+    if (select status from public.publish_deliveries where id = d) <> 'preparing' then raise exception 'FAIL status'; end if;
+    perform public.svc_publish_finish(d, 'not_sent', null, null, 'NOT_RECORDED');
+    update public.system_settings set value = value || jsonb_build_object(f, true) where key = 'automation.switches';
+  end loop;
+  -- 사람이 이미 통과한 내용을 화면에서 올리는 것은 "발행"만 켜져 있으면 된다
+  update public.system_settings set value = value || '{"quality_review":false}' where key = 'automation.switches';
+  d := (public.svc_publish_claim(p, 'facebook', o, (select confirm_id from public.publish_posts where id = p), true) ->> 'delivery_id')::uuid;
+  perform public.svc_publish_sending(d, null);
 end $$;
 update public.system_settings set value = (select value from keep_s) where key = 'automation.switches';
 \echo PASSED review_then_send_test
