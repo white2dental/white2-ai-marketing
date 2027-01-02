@@ -45,7 +45,7 @@ export function publicNote(d: PostDelivery): string {
 }
 
 /** 매체 한 곳의 지금 상태 */
-export function channelState(p: PublishPost, c: PostChannel): { tone: Tone; label: string; why: string[]; link: string | null } {
+export function channelState(p: PublishPost, c: PostChannel, reviewed = true): { tone: Tone; label: string; why: string[]; link: string | null } {
   const last = latest(p, c);
   const sent = last && SENT[last.status];
   if (sent) return { ...sent, why: [last.error && sendCode(last.error), publicNote(last)].filter((x) => !!x) as string[], link: last.permalink };
@@ -53,13 +53,17 @@ export function channelState(p: PublishPost, c: PostChannel): { tone: Tone; labe
   if (why.length) return { tone: 'warning', label: '조건 안 맞음', why, link: null };
   if (p.issues.common.length) return { tone: 'offline', label: '준비 중', why: [], link: null };
   if (!SENDABLE[p.kind].includes(c)) return { tone: 'offline', label: '조건 맞음 · 업로드 미연동', why: [], link: null };
-  return { tone: 'offline', label: p.status === 'confirmed' ? '올릴 수 있음' : '확정하면 올릴 수 있음', why: last?.error ? [`지난번에는 올라가지 않았습니다: ${sendCode(last.error)}`] : [], link: null };
+  return { tone: 'offline', label: p.status === 'confirmed' ? (reviewed ? '올릴 수 있음' : '검수를 통과하면 올릴 수 있음') : '확정하면 올릴 수 있음', why: last?.error ? [`지난번에는 올라가지 않았습니다: ${sendCode(last.error)}`] : [], link: null };
 }
 
 const FILE_ERROR: Record<string, string> = {
   TYPE: '이름과 실제 형식이 다른 파일입니다', BROKEN: '깨졌거나 잘린 파일입니다', QUICKTIME: '아이폰 MOV 형식입니다. MP4로 바꿔 주세요', NO_VIDEO: '영상이 들어 있지 않습니다', DURATION: '영상 길이를 읽을 수 없습니다', SIZE: '화면 크기를 읽을 수 없습니다',
 };
 export const fileError = (code: string | null) => FILE_ERROR[code ?? ''] ?? '쓸 수 없는 파일입니다';
+
+/** 검수를 통과했는데 승인한 매체의 전송 기록이 검수 뒤로 아직 없으면(예전 기록은 세지 않는다) 서버가 이어서 올리는 중일 수 있다. 30초만 기다린다 */
+export const followUp = (p: PublishPost, r: { verdict: string | null; current: boolean; at: string } | null, now = Date.now()) =>
+  p.status === 'confirmed' && r?.verdict === 'pass' && r.current && now - Date.parse(r.at) < 30_000 && !!p.approved_channels?.some((c) => !(Date.parse(latest(p, c)?.started_at ?? '') >= Date.parse(r.at)));
 
 /** i 번째를 한 칸 앞으로 */
 export const moveUp = (ids: string[], i: number) => (i < 1 ? ids : [...ids.slice(0, i - 1), ids[i], ids[i - 1], ...ids.slice(i + 1)]);

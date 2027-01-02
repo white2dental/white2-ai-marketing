@@ -2,9 +2,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sendClaimed, type Post } from '../netlify/lib/publishing/deliver';
 import { metaAdapter, type MetaChannel } from '../netlify/lib/publishing/meta';
-import { runSend, SEND_SIGNATURE_HEADER, startSend } from '../netlify/lib/publishing/send';
+import { runSend, SEND_SIGNATURE_HEADER, sendApproved, startSend } from '../netlify/lib/publishing/send';
 import type { Rpc } from '../netlify/lib/worker/engine';
-import { canSend, inProgress, unclear } from '../src/modules/publishing/postView';
+import { canSend, followUp, inProgress, unclear } from '../src/modules/publishing/postView';
 import type { PublishPost } from '../src/services/publishService';
 
 const IG = '17841400249890063', FB = '1421533938069657', TOKEN = 'virtual-meta-token', SECRET = 's'.repeat(40);
@@ -135,7 +135,7 @@ it('시작: 관리자·운영 배포·연결된 매체만, 올릴 수 없는 이
   for (const [o, status, error] of [
     [{ role: 'editor' }, 403, 'forbidden'], [{ ctx: 'deploy-preview' }, 409, 'NOT_PRODUCTION'], [{ ctx: null }, 409, 'NOT_PRODUCTION'], [{ body: { post_id: ID, channel: 'youtube' } }, 400, 'INVALID_INPUT'], [{ body: { post_id: ID, channel: 'facebook' } }, 409, 'CHANGED'], [{ body: { post_id: 'x', channel: 'facebook' } }, 400, 'INVALID_INPUT'],
   ] as const) expect(await start(o)).toMatchObject({ status, body: { error }, calls: [], sent: null });
-  for (const [claim, error] of [[new Error('publishing is off'), 'SWITCH_OFF'], [new Error('not fit: 글이 500자를 넘습니다'), 'NOT_READY'], [new Error('post is draft'), 'CHANGED'], [new Error('content changed after confirm'), 'CHANGED'], [new Error('content changed: channel not approved'), 'CHANGED'], [{ blocked: 'published' }, 'ALREADY_SENT']] as const) {
+  for (const [claim, error] of [[new Error('publishing is off'), 'SWITCH_OFF'], [new Error('not reviewed'), 'NOT_REVIEWED'], [new Error('review is off'), 'REVIEW_OFF'], [new Error('not fit: 글이 500자를 넘습니다'), 'NOT_READY'], [new Error('post is draft'), 'CHANGED'], [new Error('content changed after confirm'), 'CHANGED'], [new Error('content changed: channel not approved'), 'CHANGED'], [{ blocked: 'published' }, 'ALREADY_SENT']] as const) {
     expect(await start({ claim })).toMatchObject({ status: 409, body: { error }, sent: null });
   }
   vi.stubEnv('FACEBOOK_PAGE_ACCESS_TOKEN', '');
@@ -168,4 +168,31 @@ it('화면: 올릴 수 있는 매체와 사람이 확인할 기록을 가린다'
   expect([canSend(p(null), 'youtube', now), canSend(p(null, '', { kind: 'video', issues: { common: [], channels: { threads: [] } } }), 'threads', now), canSend(p(null, '', { status: 'draft' }), 'facebook', now)]).toEqual([false, false, false]);
   expect([unclear(p('uncertain'), now).length, unclear(p('sending', '00:30'), now).length, unclear(p('sending'), now).length]).toEqual([1, 1, 0]);
   expect([inProgress(p('sending'), now), inProgress(p('sending', '00:30'), now)]).toEqual([true, false]);
+});
+
+it('검수 통과 뒤: 승인한 매체만 자동 전송용 선점으로 시작하고, 한 곳이 막혀도 나머지는 시작한다. 다시 시도하지 않는다', async () => {
+  const go = async (channels: string[] | null, run = 202) => {
+    const calls: unknown[] = [];
+    let launched = 0;
+    const rpc = { call: async (fn: string, a: Record<string, unknown>) => {
+      if (fn === 'svc_publish_approved') return channels && { post_id: ID, confirm_id: 'C', user_id: 'U', channels };
+      calls.push([fn, a.p_channel ?? a.p_status]);
+      if (a.p_channel) expect(a).toMatchObject({ p_post_id: ID, p_user: 'U', p_confirm_id: 'C' });
+      if (a.p_channel === 'instagram') throw new Error('not fit: 글이 깁니다');
+      return fn === 'svc_publish_claim_automatic' ? post() : null;
+    } } as unknown as Rpc;
+    const fetchFn = (async () => { launched++; return new Response(null, { status: run }); }) as unknown as typeof fetch;
+    return { out: await sendApproved('R', 'https://site.test/x', { rpc, secret: SECRET, fetchFn, now: () => 1000 }), calls, launched };
+  };
+  expect(await go(null)).toEqual({ out: 'not_approved', calls: [], launched: 0 });
+  expect(await go(['facebook', 'instagram', 'tiktok'])).toEqual({ out: 'instagram not fit: 글이 깁니다, facebook started', calls: [['svc_publish_claim_automatic', 'instagram'], ['svc_publish_claim_automatic', 'facebook']], launched: 1 });
+  expect(await go(['facebook'], 500)).toEqual({ out: 'facebook START_FAILED', calls: [['svc_publish_claim_automatic', 'facebook'], ['svc_publish_finish', 'not_sent']], launched: 1 });
+  vi.stubEnv('FACEBOOK_PAGE_ACCESS_TOKEN', '');
+  expect(await go(['facebook'])).toEqual({ out: 'facebook NOT_CONFIGURED', calls: [], launched: 0 });
+});
+
+it('통과 직후에는 승인한 매체의 새 기록이 보일 때까지 다시 읽는다. 예전에 안 올라간 기록은 새 기록이 아니다', () => {
+  const now = Date.parse('2027-01-01T01:00:20Z'), r = { verdict: 'pass', current: true, at: '2027-01-01T01:00:00Z' };
+  const p = (started: string | null) => ({ status: 'confirmed', approved_channels: ['facebook'], deliveries: started ? [{ channel: 'facebook', status: 'not_sent', started_at: started }] : [] }) as unknown as PublishPost;
+  expect([followUp(p(null), r, now), followUp(p('2027-01-01T00:50:00Z'), r, now), followUp(p('2027-01-01T01:00:01Z'), r, now), followUp(p(null), r, now + 60_000), followUp(p(null), { ...r, verdict: 'fix' }, now)]).toEqual([true, true, false, false, false]);
 });

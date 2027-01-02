@@ -158,12 +158,13 @@ export async function startReview(req: Request, d: StartReviewDeps): Promise<Res
   return json(502, { error: 'START_FAILED' });
 }
 
-export async function handleReviewRun(req: Request, d: { deps: ReviewDeps | null; secret: string | null; now: number }): Promise<string> {
+export async function handleReviewRun(req: Request, d: { deps: ReviewDeps | null; secret: string | null; now: number; /** 통과한 검수의 다음 단계(승인된 매체에 올리기) */ onPass?: (id: string) => Promise<string> }): Promise<string> {
   if (!d.deps || !validSecret(d.secret)) return 'NOT_CONFIGURED';
   const body = (await req.text()).slice(0, 1024);
   const given = Buffer.from(req.headers.get(REVIEW_SIGNATURE_HEADER) ?? ''), expected = Buffer.from(sign(d.secret, body));
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return 'BAD_SIGNATURE';
   const p = JSON.parse(body) as { id: string; ts: number };
   if (Math.abs(d.now - p.ts) > TRIGGER_MAX_AGE_MS) return 'STALE';
-  return runReview(p.id, d.deps);
+  const r = await runReview(p.id, d.deps);
+  return r === 'done pass' && d.onPass ? `${r} → ${await d.onPass(p.id)}` : r;
 }

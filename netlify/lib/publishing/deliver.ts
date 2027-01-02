@@ -40,8 +40,8 @@ export type Outcome = { status: 'published' | 'not_sent' | 'rejected' | 'uncerta
 export type SendDeps = { rpc: Rpc; url: (path: string) => Promise<string> };
 const codeOf = (e: unknown, fallback: string) => ((e instanceof Rejected || e instanceof Unsure) && /^[A-Z0-9_]{1,60}$/.test(e.code) ? e.code : fallback);
 
-export const claimPost = (rpc: Rpc, channel: Channel, postId: string, userId: string, confirm?: { id: string; approved: boolean }) =>
-  rpc.call<Post | { blocked: string }>('svc_publish_claim', { p_post_id: postId, p_channel: channel, p_user: userId, ...(confirm ? { p_confirm_id: confirm.id, p_approved: confirm.approved } : {}) }, { timeoutMs: 8000 });
+export const claimPost = (rpc: Rpc, channel: Channel, postId: string, userId: string, confirm?: { id: string; approved: boolean; /** 검수에 이어 자동으로 올리는 전송. 공개 직전까지 "품질 검수"도 켜져 있어야 한다 */ automatic?: boolean }) =>
+  rpc.call<Post | { blocked: string }>(confirm?.automatic ? 'svc_publish_claim_automatic' : 'svc_publish_claim', { p_post_id: postId, p_channel: channel, p_user: userId, ...(confirm ? { p_confirm_id: confirm.id, ...(confirm.automatic ? {} : { p_approved: confirm.approved }) } : {}) }, { timeoutMs: 8000 });
 
 export async function deliver<T>(d: SendDeps, adapter: Adapter<T>, postId: string, userId: string): Promise<Outcome> {
   const post = await claimPost(d.rpc, adapter.channel, postId, userId);

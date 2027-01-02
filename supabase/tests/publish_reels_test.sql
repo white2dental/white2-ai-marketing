@@ -1,6 +1,10 @@
 -- 릴스·공개 확인(20261231190000). publish_base_test 이후 실행. ...001 owner, ...004 editor
 \set ON_ERROR_STOP 1
 create temp table keep_r as select value from public.system_settings where key = 'automation.switches';
+-- 지금 확정한 내용이 파일 검수를 통과한 것으로 만든다(20270102060000 부터 전송의 조건)
+create function pg_temp.pass(p_post uuid) returns void language sql as $$
+  insert into public.media_reviews (post_id, snapshot_sha256, approved_at, files, agent_id, status, verdict, checks, evidence, requested_by)
+  select p.id, p.snapshot_sha256, p.confirmed_at, '[]', a.id, 'done', 'pass', '[]', '{}', p.created_by from public.publish_posts p, public.ai_agents a where p.id = p_post and a.code = 'gemini-main' $$;
 create function pg_temp.fails(q text, p_like text) returns void language plpgsql as $$
 declare ok boolean := false; begin
   begin execute q; ok := true; exception when others then if sqlerrm not like p_like then raise exception 'FAIL % → %', q, sqlerrm; end if; end;
@@ -64,6 +68,7 @@ begin
   perform pg_temp.fails(format('select public.svc_publish_claim(%L, %L, %L, %L, true)', p, 'tiktok', o, c2), 'content changed: channel not approved');
   if exists (select 1 from public.publish_deliveries where post_id = p) then raise exception 'FAIL claimed'; end if;
   c1 := c2;
+  perform pg_temp.pass(p);
   d := (public.svc_publish_claim(p, 'instagram', o, c1, true) ->> 'delivery_id')::uuid;
   if not exists (select 1 from public.audit_logs where action = 'publish.claim' and entity_id = d::text and details ->> 'approved_at_confirm' = 'true' and details ->> 'confirm_id' = c1::text) then raise exception 'FAIL claim audit'; end if;
   perform pg_temp.fails(format('select public.svc_publish_check_target(%L, %L)', d, o), 'nothing to check');
@@ -100,7 +105,7 @@ begin
   if v ->> 'public_state' <> 'not_public' or v ->> 'permalink' is null then raise exception 'FAIL list %', v; end if;
 
   -- 다시 읽을 번호가 없는 전송(Facebook 이미지)은 사람이 확인해 정리한다
-  insert into public.publish_deliveries (post_id, channel, status, snapshot_sha256, requested_by) values (p, 'facebook', 'uncertain', repeat('c', 64), o) returning id into d;
+  insert into public.publish_deliveries (post_id, channel, status, snapshot_sha256, requested_by) select p, 'facebook', 'uncertain', x.snapshot_sha256, o from public.publish_posts x where x.id = p returning id into d;
   perform public.publish_resolve(d, false);
 end $$;
 update public.system_settings set value = (select value from keep_r) where key = 'automation.switches';
