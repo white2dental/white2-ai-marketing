@@ -56,15 +56,17 @@ export const closePost = (id: string, to: 'draft' | 'cancelled') => rpc<void>('p
 /** 결과를 모르는 전송을 매체에서 직접 보고 정리한다 */
 export const resolveDelivery = (id: string, published: boolean) => rpc<void>('publish_resolve', { p_delivery_id: id, p_published: published });
 
-/** 업로드 스위치(운영 설정 "발행") */
-export async function publishingOn(): Promise<boolean> {
+export interface PublishSwitches { publishing: boolean; review: boolean }
+/** 운영 설정의 "발행"과 "품질 검수". 검수를 통과해야 올릴 수 있어 둘 다 필요하다 */
+export async function publishSwitches(): Promise<PublishSwitches> {
   const { data, error } = await requireSupabase().from('system_settings').select('value').eq('key', 'automation.switches').limit(1);
   if (error) throw toDataError(error);
-  return (data?.[0]?.value as { publishing?: unknown } | undefined)?.publishing === true;
+  const v = data?.[0]?.value as { publishing?: unknown; quality_review?: unknown } | undefined;
+  return { publishing: v?.publishing === true, review: v?.quality_review === true };
 }
 
 const SEND_ERROR: Record<string, string> = {
-  SWITCH_OFF: '업로드 스위치가 꺼져 있습니다.', NOT_CONFIGURED: '이 매체의 계정 토큰이나 서버 설정이 없습니다.', NOT_PRODUCTION: '운영 사이트에서만 올릴 수 있습니다.',
+  NOT_REVIEWED: '지금 내용이 실제 파일 검수를 통과하지 않아 올릴 수 없습니다.', SWITCH_OFF: '업로드 스위치가 꺼져 있습니다.', NOT_CONFIGURED: '이 매체의 계정 토큰이나 서버 설정이 없습니다.', NOT_PRODUCTION: '운영 사이트에서만 올릴 수 있습니다.',
   CHANGED: '그사이 내용이나 상태가 바뀌었습니다. 새로고침한 뒤 다시 해 주세요.', START_FAILED: '올리기를 시작하지 못했습니다. 올라간 것은 없습니다.', ALREADY_SENT: '이미 올렸거나 올리는 중입니다.',
 };
 /**

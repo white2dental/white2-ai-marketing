@@ -7,9 +7,10 @@ import { Panel } from '../../components/ui/Panel';
 import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
-import { addFiles, arrangeMedia, CHANNELS, checkMedia, closePost, confirmPost, createPost, kindOf, listPosts, mediaBlob, publishingOn, recheckDelivery, resolveDelivery, savePost, SENDABLE, sendPost, type PostChannel, type PostMedia, type PublishPost } from '../../services/publishService';
+import { startMediaReview, type MediaReview as Review } from '../../services/mediaReviewService';
+import { addFiles, arrangeMedia, CHANNELS, checkMedia, closePost, confirmPost, createPost, kindOf, listPosts, mediaBlob, publishSwitches, recheckDelivery, resolveDelivery, savePost, SENDABLE, sendPost, type PostChannel, type PostMedia, type PublishPost, type PublishSwitches } from '../../services/publishService';
 import { useAsyncData } from '../collaboration/useAsyncData';
-import { canDeny, canSend, CHANNEL_NAME, channelState, fileError, inProgress, mixedRatio, moveUp, unclear } from './postView';
+import { canDeny, canSend, CHANNEL_NAME, channelState, fileError, followUp, inProgress, mixedRatio, moveUp, unclear } from './postView';
 
 type Act = (fn: () => Promise<void>) => Promise<boolean>;
 
@@ -25,7 +26,7 @@ export function PublishPage() {
   const { profile } = useAuth();
   const canEdit = hasMinRole(profile, ROLE_RANK.editor);
   const { data, error, loading, reload } = useAsyncData(useCallback(() => listPosts(), []));
-  const { data: on } = useAsyncData(useCallback(() => publishingOn(), []));
+  const { data: on } = useAsyncData(useCallback(() => publishSwitches(), []));
   const waiting = data?.some((p) => inProgress(p)) ?? false;
   useEffect(() => {
     if (!waiting || loading) return;
@@ -55,7 +56,7 @@ export function PublishPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">업로드 준비</h1>
-          <p className="muted">완성된 이미지나 영상을 담으면 매체별로 올릴 수 있는지 확인하고, 확정한 이미지는 인스타그램·페이스북·스레드에, 영상은 인스타그램·페이스북 릴스로 올릴 수 있습니다. 유튜브·틱톡과 스레드 영상: 미연동</p>
+          <p className="muted">완성된 이미지나 영상을 담아 확정하면 다른 AI가 실제 파일을 검수하고, 통과한 이미지는 인스타그램·페이스북·스레드에, 영상은 인스타그램·페이스북 릴스로 올릴 수 있습니다. 유튜브·틱톡과 스레드 영상: 미연동</p>
         </div>
         <Link className="btn" to="/publishing/connections">계정 연결 확인</Link>
       </div>
@@ -63,7 +64,7 @@ export function PublishPage() {
       {failed && <div className="alert alert-error" role="alert">{failed}</div>}
       {data && canEdit && <NewPost busy={busy} act={act} />}
       {data?.length === 0 && <p className="muted">아직 담은 콘텐츠가 없습니다. 단톡방에서 초안을 확정하면 여기에 자동으로 들어옵니다.</p>}
-      {data?.map((p) => <PostPanel key={p.id} post={p} busy={busy} act={act} on={on} canEdit={canEdit} canApprove={hasMinRole(profile, ROLE_RANK.admin)} />)}
+      {data?.map((p) => <PostPanel key={p.id} post={p} busy={busy} act={act} reload={reload} on={on} canEdit={canEdit} canApprove={hasMinRole(profile, ROLE_RANK.admin)} />)}
     </div>
   );
 }
@@ -104,8 +105,17 @@ function TextFields({ title, body, busy, setTitle, setBody }: { title: string; b
   );
 }
 
-function PostPanel({ post: p, busy, act, on, canEdit, canApprove }: { post: PublishPost; busy: boolean; act: Act; on: boolean | null; canEdit: boolean; canApprove: boolean }) {
+function PostPanel({ post: p, busy, act, reload, on, canEdit, canApprove }: { post: PublishPost; busy: boolean; act: Act; reload: () => void; on: PublishSwitches | null; canEdit: boolean; canApprove: boolean }) {
   const [edit, setEdit] = useState<{ title: string; body: string } | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
+  const passed = review?.verdict === 'pass' && review.current;
+  // 통과하면 서버가 승인한 매체에 이어서 올린다. 그 기록이 보일 때까지 목록을 다시 읽는다
+  const following = followUp(p, review);
+  useEffect(() => {
+    if (!following || busy) return;
+    const t = setTimeout(reload, 3000);
+    return () => clearTimeout(t);
+  }, [following, busy, reload]);
   const draft = p.status === 'draft' && canEdit;
   const ids = p.media.map((m) => m.id);
   const pending = p.media.filter((m) => m.check === 'pending');
@@ -144,7 +154,7 @@ function PostPanel({ post: p, busy, act, on, canEdit, canApprove }: { post: Publ
 
       <ul className="post-channels" aria-label="매체별 상태">
         {CHANNELS.map((c) => {
-          const s = channelState(p, c);
+          const s = channelState(p, c, passed);
           const live = p.deliveries.find((d) => d.channel === c && d.status === 'published');
           return (
             <li key={c}><b>{CHANNEL_NAME[c]}</b> <Badge tone={s.tone}>{s.label}</Badge>
@@ -155,7 +165,7 @@ function PostPanel({ post: p, busy, act, on, canEdit, canApprove }: { post: Publ
         })}
       </ul>
 
-      <MediaReview postId={p.id} kind={p.kind} version={p.updated_at} confirmed={p.status === 'confirmed'} canEdit={canEdit} />
+      <MediaReview postId={p.id} kind={p.kind} version={p.updated_at} confirmed={p.status === 'confirmed'} canEdit={canEdit} onReview={setReview} />
 
       {draft && !edit && (
         <>
@@ -174,31 +184,35 @@ function PostPanel({ post: p, busy, act, on, canEdit, canApprove }: { post: Publ
           )}
         </>
       )}
-      {p.status === 'confirmed' && canApprove && <SendPanel post={p} busy={busy} act={act} on={on} />}
+      {p.status === 'confirmed' && canApprove && <SendPanel post={p} busy={busy} act={act} on={on} review={review} passed={passed} />}
       {p.status === 'confirmed' && canApprove && !sent && <div className="row-gap"><button className="btn" disabled={busy} onClick={() => void act(() => closePost(p.id, 'draft'))}>확정 풀고 고치기</button></div>}
     </Panel>
   );
 }
 
-/** 확정. 매체를 함께 고르면 그 승인으로 바로 올린다 */
-function ConfirmRow({ post: p, busy, act, on }: { post: PublishPost; busy: boolean; act: Act; on: boolean | null }) {
+/** 확정. 매체를 함께 고르면 이어서 검수하고, 통과하면 그 승인으로 서버가 올린다(브라우저를 닫아도 된다) */
+function ConfirmRow({ post: p, busy, act, on }: { post: PublishPost; busy: boolean; act: Act; on: PublishSwitches | null }) {
   const [safe, setSafe] = useState(false);
   const [goal, setGoal] = useState<PostChannel[]>([]);
-  const fit = on ? SENDABLE[p.kind].filter((c) => !p.issues.channels[c].length) : [];
+  const fit = on?.publishing && on.review ? SENDABLE[p.kind].filter((c) => !p.issues.channels[c].length) : [];
   const goNow = fit.filter((c) => goal.includes(c));
   return (
     <div className="row-gap post-confirm">
       <label><input type="checkbox" checked={safe} disabled={busy} onChange={(e) => setSafe(e.target.checked)} /> 환자 사진이나 환자 정보가 없습니다</label>
       {fit.map((c) => (
-        <label key={c}><input type="checkbox" checked={goal.includes(c)} disabled={busy} onChange={(e) => setGoal(e.target.checked ? [...goal, c] : goal.filter((x) => x !== c))} /> {CHANNEL_NAME[c]}에 바로 올리기</label>
+        <label key={c}><input type="checkbox" checked={goal.includes(c)} disabled={busy} onChange={(e) => setGoal(e.target.checked ? [...goal, c] : goal.filter((x) => x !== c))} /> {CHANNEL_NAME[c]}에 올리기</label>
       ))}
-      <button className="btn btn-primary" disabled={busy || !safe} onClick={() => void act(async () => { const confirmed = await confirmPost(p.id, safe, goNow, p.updated_at); await sendAll(p.id, goNow, confirmed, () => true); })}>{goNow.length ? '확정하고 바로 공개로 올리기' : '이대로 확정'}</button>
+      <button className="btn btn-primary" disabled={busy || !safe} onClick={() => void act(async () => { const confirmed = await confirmPost(p.id, safe, goNow, p.updated_at);
+        // 같은 내용을 전에 검수했으면 다시 부르지 않고 그 결과로 올린다(통과가 아니면 서버가 거부)
+        if (goNow.length && !await startMediaReview(p.id)) await sendAll(p.id, goNow, confirmed, () => true);
+      })}>{goNow.length ? '확정하고 검수 통과하면 공개로 올리기' : '이대로 확정'}</button>
+      {goNow.length > 0 && <span className="small muted">글과 파일이 구글 Gemini로 전송되고 비용이 듭니다. 고칠 점이 나오면 올리지 않습니다.</span>}
     </div>
   );
 }
 
 /** 매체를 골라 올린다. 누르면 실제로 공개되므로 한 번 더 묻는다 */
-function SendPanel({ post: p, busy, act, on }: { post: PublishPost; busy: boolean; act: Act; on: boolean | null }) {
+function SendPanel({ post: p, busy, act, on, review, passed }: { post: PublishPost; busy: boolean; act: Act; on: PublishSwitches | null; review: Review | null; passed: boolean }) {
   const [off, setOff] = useState<PostChannel[]>([]);
   const able = SENDABLE[p.kind].filter((c) => canSend(p, c));
   const picked = able.filter((c) => !off.includes(c));
@@ -224,7 +238,8 @@ function SendPanel({ post: p, busy, act, on }: { post: PublishPost; busy: boolea
           </div>
         </div>
       ))}
-      {able.length > 0 && (on === false ? <p className="small muted">업로드 스위치가 꺼져 있어 아직 올릴 수 없습니다. <Link to="/settings">설정</Link>의 “발행”을 켜면 올리기 버튼이 나옵니다.</p> : on && (
+      {able.length > 0 && (!passed ? <p className="small muted">{review?.status === 'done' && review.current ? '검수에서 확인할 점이 나와 올릴 수 없습니다. 확정을 풀고 고친 뒤 다시 확정해 주세요.'
+        : p.approved_channels?.length ? `검수를 통과하면 ${p.approved_channels.map((c) => CHANNEL_NAME[c]).join(', ')}에 바로 공개로 올라갑니다.` : '실제 파일 검수를 통과하면 올릴 수 있습니다.'}{on && !on.review && <> 지금은 <Link to="/settings">설정</Link>의 “품질 검수”가 꺼져 있습니다.</>}</p> : on?.publishing === false ? <p className="small muted">업로드 스위치가 꺼져 있어 아직 올릴 수 없습니다. <Link to="/settings">설정</Link>의 “발행”을 켜면 올리기 버튼이 나옵니다.</p> : followUp(p, review) ? <p className="small muted">검수를 통과해 승인한 매체에 올리기를 시작하고 있습니다.</p> : on && (
         <div className="row-gap post-confirm">
           {able.map((c) => (
             <label key={c}><input type="checkbox" checked={!off.includes(c)} disabled={busy} onChange={(e) => setOff(e.target.checked ? off.filter((x) => x !== c) : [...off, c])} /> {CHANNEL_NAME[c]}</label>

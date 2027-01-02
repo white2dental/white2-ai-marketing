@@ -9,8 +9,10 @@ import { createServer } from 'vite';
 import { expect, it } from 'vitest';
 import { deliver } from '../../netlify/lib/publishing/deliver';
 import { readMedia } from '../../netlify/lib/publishing/mediaInfo';
+import { handleReviewRun, startReview } from '../../netlify/lib/publishing/mediaReview';
 import { checkMedia } from '../../netlify/lib/publishing/mediaStore';
-import { checkSent, runSend, startSend } from '../../netlify/lib/publishing/send';
+import { checkSent, runSend, sendApproved, startSend } from '../../netlify/lib/publishing/send';
+import { GoogleProvider } from '../../netlify/lib/worker/providers';
 import { e2eEnabled, pgRpc, sql } from './pgRpc';
 
 const SB = 'http://127.0.0.1:9', U = '00000000-0000-0000-0000-0000000000d1', NOW = '2026-12-31T00:00:00Z';
@@ -20,6 +22,9 @@ const lit = (v: unknown): string => (v == null ? 'null' : Array.isArray(v) ? `'{
 const as = (s: string) => sql(`select set_config('request.jwt.claim.sub', '${U}', false); set role authenticated; ${s}`).split('\n').slice(1).join('\n');
 const pw: any = e2eEnabled ? createRequire(import.meta.url)('playwright') : null;
 const files = new Map<string, Buffer>();
+/** 지금 확정한 내용이 파일 검수를 통과한 것으로 만든다. 실제 검수 흐름은 5)에서 시험한다 */
+const pass = (id: string) => sql(`insert into public.media_reviews (post_id, snapshot_sha256, approved_at, files, agent_id, status, verdict, checks, evidence, requested_by, created_at)
+  select p.id, p.snapshot_sha256, p.confirmed_at, '[]', a.id, 'done', 'pass', '[]', '{"scenes":[],"heard":"","tokens":{}}', p.created_by, now() - interval '5 minutes' from public.publish_posts p, public.ai_agents a where p.id = '${id}' and a.code = 'gemini-main';`);
 const page = (headline: string) => ({ template: 'headline', texts: { headline, body: '본문' } });
 const layout = { schema: 'w2.layout.v1', format: { ratio: '4:5', width: 1080, height: 1350 }, brand: { primary: '#6B4E1E', accent: '#8F6A24', ink: '#3A3732', paper: '#FBF6EA', name: '치과' }, pages: [page('첫 장'), page('둘째 장')] };
 const png = (color: string, size: string) => execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', `color=${color}:s=${size}`, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-']);
@@ -91,7 +96,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     expect(one('status || body')).toBe('confirmed감사합니다\n\n새해 복 많이 받으세요\n\n#송년');
     expect(sql(`select string_agg(position || check_status || width || 'x' || height, ',' order by position) from public.publish_media;`)).toBe('1verified1080x1350,2verified1080x1350');
     expect([files.size, sql(`select count(*) from storage.objects where bucket_id = 'publish-media';`)]).toEqual([2, '2']);
-    expect(await p.getByText('올릴 수 있음').count()).toBe(3);
+    expect(await p.getByText('검수를 통과하면 올릴 수 있음').count()).toBe(3);
     expect(await button('선택한 매체에 올리기').count()).toBe(0); // 업로드 스위치가 꺼져 있다
     // 이미지는 너비 1440 이하 JPG 로 저장되고 실제 글자 카드가 그려져 있다
     const [c1, c2] = [...files.values()];
@@ -135,6 +140,8 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     const go = () => deliver({ rpc: pgRpc, url: async (s) => s }, fake, id, U);
     await expect(go()).rejects.toThrow(/publishing is off/);
     sql(`update public.system_settings set value = value || '{"publishing":true}' where key = 'automation.switches';`);
+    await expect(go()).rejects.toThrow(/not reviewed/);
+    pass(id);
     const both = await Promise.all([go(), go(), go()]);
     expect(both.map((x) => x.status).sort()).toEqual(['blocked', 'blocked', 'published']);
     expect(await go()).toEqual({ status: 'blocked', by: 'published' });
@@ -174,6 +181,13 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     p.on('dialog', (d: any) => void d.accept());
     await p.setViewportSize({ width: 1280, height: 900 });
     await p.reload();
+    // 직접 담은 것은 아직 검수하지 않아 올리기 버튼이 없고, 직접 요청해도 거부된다
+    await mine.getByText('실제 파일 검수를 통과하면 올릴 수 있습니다.').waitFor();
+    expect(await mine.getByRole('button', { name: '선택한 매체에 올리기' }).count()).toBe(0);
+    const mineId = sql(`select id from public.publish_posts where title = '직접 담기';`), confirmId = sql(`select confirm_id from public.publish_posts where id = '${mineId}';`);
+    expect(await p.evaluate(async (b: string) => (await (await fetch('/api/publish-send', { method: 'POST', body: b })).json()).error, JSON.stringify({ post_id: mineId, channel: 'facebook', confirm_id: confirmId }))).toBe('NOT_REVIEWED');
+    pass(mineId);
+    await p.reload();
     await mine.getByRole('button', { name: '선택한 매체에 올리기' }).waitFor();
     if (process.env.W2_SHOT) await mine.screenshot({ path: `${process.env.W2_SHOT}-s1.png` });
     await mine.getByRole('button', { name: '선택한 매체에 올리기' }).click();
@@ -199,7 +213,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     await p.setViewportSize({ width: 390, height: 844 });
     expect(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 
-    // 5) 영상: 확정하면서 매체를 고르면 바로 릴스로 올라간다. 인스타그램은 답이 없어 불확실 → 공식 계정에서 다시 읽어 정리. 공개 요청은 매체마다 1회
+    // 5) 영상: 확정하면서 매체를 고르면 실제 파일을 검수하고, 통과하면 서버가 릴스로 올린다. 고칠 점이 나오면 올리지 않는다. 인스타그램은 답이 없어 불확실 → 공식 계정에서 다시 읽어 정리. 공개 요청은 매체마다 1회
     const mp4 = join(mkdtempSync(join(tmpdir(), 'w2reel-')), 'r.mp4');
     execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=green:s=1080x1920:d=4:r=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', mp4]);
     const pub: string[] = [];
@@ -215,7 +229,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
       if (b.upload_phase === 'finish') { pub.push('facebook'); return Response.json({ success: true }); }
       if (path.endsWith('media_publish')) { pub.push('instagram'); throw new Error('timeout'); }
       if (path === '/900') return Response.json({ id: '900', from: { id: FB }, permalink_url: '/reel/900/', status: { video_status: 'ready', uploading_phase: { status: 'complete' }, publishing_phase: pub.includes('facebook') ? { status: 'complete', publish_status: 'published' } : { status: 'not_started' } } });
-      if (path === `/${IG}/media` && i.method === 'POST') { expect(b).toMatchObject({ media_type: 'REELS', caption: '새해 릴스' }); return Response.json({ id: '77' }); }
+      if (path === `/${IG}/media` && i.method === 'POST') { expect(b).toMatchObject({ media_type: 'REELS', caption: '새해 릴스 2' }); return Response.json({ id: '77' }); }
       if (path === '/77') { if (pub.includes('instagram') && !live) throw new Error('timeout'); return Response.json({ id: '77', status_code: live ? 'PUBLISHED' : 'FINISHED' }); }
       throw new Error(`unexpected ${path}`);
     }) as typeof fetch;
@@ -231,6 +245,32 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
       const res = await startSend(new Request('https://site.test/api/publish-send', { method: 'POST', headers: { authorization: 'Bearer u' }, body: r.request().postData() }), { rpc: plainRpc, secret, fetchFn, now: Date.now, deployContext: 'production' });
       return r.fulfill({ status: res.status, json: await res.json() });
     });
+    sql(`update public.system_settings set value = value || '{"quality_review":true}' where key = 'automation.switches';
+      update public.system_settings set value = value || '{"emergency_stop":false}' where key = 'automation.worker';
+      update public.system_settings set value = '{"usd_krw_rate":1500,"daily_krw":3000,"per_task_krw":500,"per_call_max_krw":220}' where key = 'budget.limits';
+      update public.system_settings set value = '{"total":10000,"by_platform":{"google":10000}}' where key = 'budget.monthly_krw';`);
+    // 가짜 Gemini(첫 답은 고칠 점 있음) + 실제 검수·이어서 올리기 코드
+    let reviews = 0;
+    const gemini = (async () => {
+      const bad = ++reviews === 1;
+      const checks = ['picture', 'text', 'sound', 'match', 'patient', 'medical_ad'].map((key) => ({ key, result: key === 'text' && bad ? 'problem' : key === 'sound' ? 'none' : 'ok', at: null, note: key === 'text' && bad ? '자막이 잘립니다' : '' }));
+      return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ scenes: [{ at: 0, to: 4, seen: '초록 바탕' }], heard: '', checks }) }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 2500, totalTokenCount: 2900, promptTokensDetails: [{ modality: 'VIDEO', tokenCount: 1800 }] } });
+    }) as never;
+    const after: Promise<string>[] = [];
+    await cx.route('**/api/media-review', async (r: any) => {
+      const sends = (async (u: string, i: RequestInit) => {
+        runs.push(runSend(new Request(u, i), { send: { rpc: pgRpc, url: async (x) => `https://s.test/${x}` }, secret, now: Date.now(), fetchFn: reels, pause: async () => {} }));
+        return new Response(null, { status: 202 });
+      }) as typeof fetch;
+      const store = { supabaseUrl: SB, serviceKey: 'test', fetchFn: (async (u: string) => new Response(new Uint8Array(files.get(u.split('/publish-media/')[1])!), { headers: { etag: '"x"' } })) as never };
+      const fetchFn = (async (u: string, i: RequestInit) => {
+        if (u.includes('get_my_admin_profile')) return admin(u);
+        after.push(handleReviewRun(new Request(u, i), { deps: { rpc: pgRpc, store, provider: () => new GoogleProvider('test', gemini) }, secret, now: Date.now(), onPass: (x) => sendApproved(x, u, { rpc: plainRpc, secret, fetchFn: sends, now: Date.now }) }));
+        return new Response(null, { status: 202 });
+      }) as typeof fetch;
+      const res = await startReview(new Request('https://site.test/api/media-review', { method: 'POST', headers: { authorization: 'Bearer u' }, body: r.request().postData() }), { rpc: pgRpc, secret, fetchFn, now: Date.now, deployContext: 'production', keySet: true });
+      return r.fulfill({ status: res.status, json: await res.json() });
+    });
     await p.setViewportSize({ width: 1280, height: 900 });
     await p.reload();
     await p.locator('input[type=file]').first().setInputFiles({ name: 'r.mp4', mimeType: 'video/mp4', buffer: readFileSync(mp4) });
@@ -239,13 +279,36 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     await button('업로드 준비에 담기').click();
     const reel = p.locator('section', { has: p.getByRole('heading', { name: '릴스 시험' }) });
     await reel.getByLabel('환자 사진이나 환자 정보가 없습니다').check();
-    expect(await reel.getByLabel('스레드에 바로 올리기').count()).toBe(0);
-    await reel.getByLabel('인스타그램에 바로 올리기').check();
-    await reel.getByLabel('페이스북에 바로 올리기').check();
+    expect(await reel.getByLabel('스레드에 올리기').count()).toBe(0);
+    const goBoth = async () => {
+      await reel.getByLabel('환자 사진이나 환자 정보가 없습니다').check();
+      await reel.getByLabel('인스타그램에 올리기').check();
+      await reel.getByLabel('페이스북에 올리기').check();
+    };
+    await goBoth();
     if (process.env.W2_SHOT) await reel.screenshot({ path: `${process.env.W2_SHOT}-r1.png` });
-    await reel.getByRole('button', { name: '확정하고 바로 공개로 올리기' }).click();
+    const confirmGo = () => reel.getByRole('button', { name: '확정하고 검수 통과하면 공개로 올리기' }).click();
+    await confirmGo();
+    await reel.getByText('자막이 잘립니다').waitFor({ timeout: 15_000 });
+    await reel.getByText(/검수에서 확인할 점이 나와 올릴 수 없습니다/).waitFor();
+    if (process.env.W2_SHOT) await reel.screenshot({ path: `${process.env.W2_SHOT}-r1b.png` });
+    expect([await Promise.all(after), runs.length, pub.length]).toEqual([['done fix'], 0, 0]);
+    // 그대로 다시 확정해도 새로 부르지 않고 올리지도 않는다
+    await reel.getByRole('button', { name: '확정 풀고 고치기' }).click();
+    await goBoth();
+    await confirmGo();
+    await p.getByText(/실제 파일 검수를 통과하지 않아 올릴 수 없습니다/).waitFor();
+    expect([reviews, runs.length]).toEqual([1, 0]);
+    // 고쳐서 다시 확정하면 검수 뒤 이어서 올라간다. 사람이 더 누르는 것은 없다
+    await reel.getByRole('button', { name: '확정 풀고 고치기' }).click();
+    await reel.getByRole('button', { name: '글 고치기' }).click();
+    await reel.getByLabel(/^게시글/).fill('새해 릴스 2');
+    await reel.getByRole('button', { name: '글 저장' }).click();
+    await goBoth();
+    await confirmGo();
     await reel.getByText(/인스타그램에 올라갔는지 확실하지 않습니다/).waitFor({ timeout: 15_000 });
     await reel.getByText('공식 계정에서 공개 확인됨').waitFor({ timeout: 15_000 });
+    expect((await Promise.all(after)).at(-1)).toBe('done pass → instagram started, facebook started');
     expect((await Promise.all(runs)).sort()).toEqual(['facebook published', 'instagram uncertain NO_ANSWER']);
     expect(sql(`select array_to_string(approved_channels, ',') from public.publish_posts where title = '릴스 시험';`)).toBe('instagram,facebook');
     if (process.env.W2_SHOT) await reel.screenshot({ path: `${process.env.W2_SHOT}-r2.png` });
@@ -263,6 +326,7 @@ it.skipIf(!e2eEnabled)('단톡방 확정 → 업로드 준비 확정, 직접 담
     const mid = as(`select public.publish_add_media('${old}', '${obj}');`).trim();
     sql(`select public.svc_publish_media_checked('${mid}', '${U}', '"${obj}"', ${c1.length}, '{"sha256":"${'a'.repeat(64)}","width":1080,"height":1350}');`);
     as(`select public.publish_confirm('${old}', true, '{facebook}');`);
+    pass(old);
     await p.reload();
     const race = p.locator('section', { has: p.getByRole('heading', { name: '경합 시험' }) });
     await race.getByRole('button', { name: '선택한 매체에 올리기' }).waitFor();

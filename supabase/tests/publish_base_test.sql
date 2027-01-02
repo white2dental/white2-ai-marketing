@@ -14,6 +14,10 @@ create function pg_temp.checked(p_media uuid, p_info jsonb default '{}') returns
   select public.svc_publish_media_checked(p_media, '00000000-0000-0000-0000-000000000001', storage_etag, file_size,
     jsonb_build_object('sha256', repeat('a', 64), 'width', 1080, 'height', 1350) || p_info) from public.publish_media where id = p_media $$;
 -- 기대한 오류가 나는지
+-- 지금 확정한 내용이 파일 검수를 통과한 것으로 만든다(20270102060000 부터 전송의 조건)
+create function pg_temp.pass(p_post uuid) returns void language sql as $$
+  insert into public.media_reviews (post_id, snapshot_sha256, approved_at, files, agent_id, status, verdict, checks, evidence, requested_by)
+  select p.id, p.snapshot_sha256, p.confirmed_at, '[]', a.id, 'done', 'pass', '[]', '{}', p.created_by from public.publish_posts p, public.ai_agents a where p.id = p_post and a.code = 'gemini-main' $$;
 create function pg_temp.fails(q text, p_like text) returns void language plpgsql as $$
 declare ok boolean := false; begin
   begin execute q; ok := true; exception when others then if sqlerrm not like p_like then raise exception 'FAIL % → %', q, sqlerrm; end if; end;
@@ -71,6 +75,7 @@ begin
   perform pg_temp.sw(true);
   perform pg_temp.fails(format('select public.svc_publish_claim(%L, %L, %L)', p, 'instagram', o), 'post is draft');
   perform public.publish_confirm(p, true);
+  perform pg_temp.pass(p);
   perform pg_temp.fails(format('select public.publish_save(%L, null, %L, %L)', p, '바꿈', ''), 'post is confirmed');
   perform pg_temp.fails(format('select pg_temp.file(%L)', p), 'post is confirmed');
   if private.publish_object_insertable(p || '/' || gen_random_uuid() || '.jpg') then raise exception 'FAIL insertable after confirm'; end if;

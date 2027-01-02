@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Badge } from '../../components/ui/Badge';
 import { fmtDateTime } from '../../lib/format';
-import { getMediaReview, startMediaReview } from '../../services/mediaReviewService';
+import { getMediaReview, startMediaReview, type MediaReview as Review } from '../../services/mediaReviewService';
 import { useAsyncData } from '../collaboration/useAsyncData';
 import { CHECK_NAME, reviewError, reviewState, where } from './reviewView';
 
 /** 다른 AI 가 실제 파일을 보고 들은 검수 결과. version 이 바뀌면(글·파일 수정) 다시 읽는다 */
-export function MediaReview({ postId, kind, version, confirmed, canEdit }: { postId: string; kind: 'image' | 'video'; version: string; confirmed: boolean; canEdit: boolean }) {
+export function MediaReview({ postId, kind, version, confirmed, canEdit, onReview }: { postId: string; kind: 'image' | 'video'; version: string; confirmed: boolean; canEdit: boolean; onReview: (r: Review | null) => void }) {
   // version 은 다시 읽는 계기로만 쓴다
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const { data: r, error, loading, reload } = useAsyncData(useCallback(() => getMediaReview(postId), [postId, version]));
@@ -18,6 +18,7 @@ export function MediaReview({ postId, kind, version, confirmed, canEdit }: { pos
     const t = setTimeout(reload, 5000);
     return () => clearTimeout(t);
   }, [waiting, loading, reload]);
+  useEffect(() => onReview(r), [r, onReview]);
   if (error?.kind === 'schema_missing') return null; // DB 적용 전
   const start = async () => {
     setBusy(true);
