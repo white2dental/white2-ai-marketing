@@ -241,6 +241,7 @@
 |---|---|---|
 | `SUPABASE_SERVICE_ROLE_KEY` (Netlify, 비밀) | 모의 실행부터 | 없음 |
 | `AGENT_TOKEN_GPT_MAIN`, `AGENT_TOKEN_CLAUDE_MAIN` (화면 발급, Netlify 비밀) | 모의 실행부터 | 없음 |
+| `AGENT_TOKEN_GEMINI_MAIN` (화면 발급, Netlify 비밀) | Gemini 에게 글·검수를 맡길 때만(선택, docs/AI_ROOM.md) | 없음 |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` (**신규 전용 키**) | 실제 호출 | 사용량 과금(API 별도 청구) |
 | 모델 ID·단가, 예산 한도, 환율 | 실제 호출 | — |
 | 정기 실행 함수 | 자동 실행 | Netlify 함수 실행량 |

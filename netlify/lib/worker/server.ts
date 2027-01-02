@@ -77,6 +77,7 @@ export async function verifyAdmin(
 export const AGENT_TOKEN_ENV: Record<string, string> = {
   'gpt-main': 'AGENT_TOKEN_GPT_MAIN',
   'claude-main': 'AGENT_TOKEN_CLAUDE_MAIN',
+  'gemini-main': 'AGENT_TOKEN_GEMINI_MAIN',
 };
 
 export function workerAgents(): AgentCredential[] {

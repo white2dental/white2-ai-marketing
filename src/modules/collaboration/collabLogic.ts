@@ -29,6 +29,7 @@ export const CHANNEL_LABELS: Record<string, string> = {
   supabase_mcp: 'Supabase 연동(MCP) — 수동 세션',
   agent_api: 'Supabase 연동(에이전트 함수)',
   admin_ui: '관리자 화면',
+  ai_room: 'AI 단톡방',
   server_worker: '서버 워커',
   worker_mock: '워커 — 모의(비용 없음)',
   worker_live: '워커 — 실제 AI 호출',
@@ -131,10 +132,11 @@ export function actorLabel(m: Pick<CollabMessage, 'from_actor' | 'from_agent_nam
 }
 
 /** 에이전트 코드 → 표시 성격 (색상 구분용; GPT / Claude / 기타) */
-export function agentKind(code: string | null | undefined): 'gpt' | 'claude' | 'other' {
+export function agentKind(code: string | null | undefined): 'gpt' | 'claude' | 'gemini' | 'other' {
   if (!code) return 'other';
   if (code.startsWith('gpt')) return 'gpt';
   if (code.startsWith('claude')) return 'claude';
+  if (code.startsWith('gemini')) return 'gemini';
   return 'other';
 }
 

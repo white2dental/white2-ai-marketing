@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { WORKER_TASK_TYPES, estimateInputTokens, mockReview, runTick, type Rpc } from '../netlify/lib/worker/engine';
+import { WORKER_TASK_TYPES, buildReviewPrompt, estimateInputTokens, mayReview, mockReview, runTick, type Rpc } from '../netlify/lib/worker/engine';
 import type { Provider, ProviderResult } from '../netlify/lib/worker/providers';
 
 type Handler = (args: Record<string, unknown>) => unknown;
@@ -558,4 +558,12 @@ describe('helpers', () => {
     expect(mockReview(d('fail_once', 1)).passed).toBe(false);
     expect(mockReview(d('fail_once', 2)).passed).toBe(true);
   });
+});
+
+it('검수: 지시 1개 자동 제작은 GPT·Claude 만 검수하고, 잘린 결과는 검수자에게 알린다', () => {
+  const d = (input: object, output: object = {}) => ({ task: { id: 't', title: '작업', input, output }, messages: [] }) as unknown as Parameters<typeof mayReview>[1];
+  expect(['gpt-main', 'claude-main', 'gemini-main'].map((a) => mayReview(a, d({ campaign_id: 'c' })))).toEqual([true, true, false]);
+  expect(mayReview('gemini-main', d({ room_id: 'r' }))).toBe(true);
+  expect(buildReviewPrompt(d({ instruction: 'x' }, { text: 'y', incomplete: true }))).toContain('최대 길이에서 잘렸습니다');
+  expect(buildReviewPrompt(d({ instruction: 'x' }, { text: 'y', incomplete: false }))).not.toContain('잘렸습니다');
 });

@@ -209,9 +209,17 @@ export function buildExecutePrompt(d: TaskDetail): string {
 export function buildReviewPrompt(d: TaskDetail): string {
   const instruction = typeof d.task.input?.instruction === 'string' ? d.task.input.instruction : d.task.title;
   const resultText = typeof d.task.output?.text === 'string' ? d.task.output.text : JSON.stringify(d.task.output ?? {});
-  return `# 검수 대상 작업: ${d.task.title}\n\n## 원래 지시\n${instruction}\n\n## 결과 요약\n${d.task.result_summary ?? ''}\n\n## 결과 본문\n${resultText}`
+  const cut = d.task.output?.incomplete === true ? '\n\n## 주의\n결과가 최대 길이에서 잘렸습니다. 완성된 결과물이 아니면 불합격으로 판정하십시오.' : '';
+  return `# 검수 대상 작업: ${d.task.title}\n\n## 원래 지시\n${instruction}${cut}\n\n## 결과 요약\n${d.task.result_summary ?? ''}\n\n## 결과 본문\n${resultText}`
     .slice(0, MAX_PROMPT_CHARS);
 }
+
+/**
+ * 이 AI 가 검수해도 되는 작업인가. 지시 1개 자동 제작(campaign_id)은 GPT·Claude 가 서로 검수해야 다음 단계로 넘어가므로
+ * (DB private.campaign_reviewed) 다른 AI 가 검수하면 비용만 쓰고 멈춘다
+ */
+export const mayReview = (agent: string, d: TaskDetail) =>
+  !d.task.input?.campaign_id || agent === 'gpt-main' || agent === 'claude-main';
 
 /** 예약용 입력 토큰 상한 추정: 한국어 포함 텍스트를 보수적으로 문자 수 × 2 + 여유분 */
 export function estimateInputTokens(...parts: string[]): number {
@@ -625,7 +633,7 @@ export async function runTick(deps: EngineDeps, opts: TickOptions): Promise<Tick
           if (!got.ok || !got.result) continue;
           const d = got.result;
           if (mode === 'mock' ? !d.task.is_test : d.task.is_test) continue;
-          if (d.task.status !== 'review') continue;
+          if (d.task.status !== 'review' || !mayReview(agent.code, d)) continue;
           if (unsupported(d.task.task_type)) {
             events.push(typeSkip(agent.code, d.task.id, d.task.task_type, '검수'));
             continue;

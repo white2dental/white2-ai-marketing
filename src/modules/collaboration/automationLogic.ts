@@ -39,6 +39,8 @@ export function liveBlockers(s: AutomationStatus, conn: ServerConnections | null
   ].filter(Boolean);
   if (missing.length) out.push(`예산 미설정: ${missing.join(', ')}`);
   for (const a of s.agents) {
+    // Gemini 참여는 선택이다. 꺼져 있어도 GPT·Claude 의 실제 호출은 막히지 않는다
+    if (a.code === 'gemini-main' && !a.is_enabled) continue;
     if (!a.is_enabled) out.push(`${a.name}: 협업 참여 꺼짐`);
     if (!a.model) out.push(`${a.name}: 모델 미설정`);
     else if (!a.model_enabled) out.push(`${a.name}: 모델 비활성`);

@@ -43,6 +43,7 @@ const TASK: Record<Step['kind'], string> = {
     '- make 는 원장이 이 대화에서 게시물을 만들라고 했을 때만 true 입니다. 인사, 의견 묻기, 주제만 정하기, 제작하지 말라는 말, 원장의 답이 먼저 필요한 경우는 false 입니다. false 여도 title, channel, pages 는 이 결론대로 만들 때의 값을 적으십시오.\n' +
     '- title 과 pages 는 원장이 이번에 말한 주제만 따릅니다. 앞서 다른 주제로 만든 것은 섞지 마십시오. 한 장짜리면 pages 는 1 입니다.\n' +
     '- 만들 수 있는 것은 사진 없는 문자 카드뉴스(1~8장)와 게시글뿐입니다. 원장이 영상처럼 다른 것을 원하면 아직 만들 수 없다고 결론에 밝히고 false 로 하십시오.\n' +
+    '- 자료 분석, 전략, 블로그 같은 긴 글, 글 수정은 원장이 결론을 본 뒤 따로 맡깁니다. 만들 수 없다고 하지 말고 방향만 정리하고 false 로 하십시오.\n' +
     '- channel 은 instagram_feed, instagram_story, facebook_page, threads 중 하나입니다.',
 };
 const CALL_TIMEOUT_MS = 90_000;

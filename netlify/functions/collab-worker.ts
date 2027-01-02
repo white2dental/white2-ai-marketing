@@ -28,7 +28,7 @@ export default async (req: Request): Promise<Response> => {
   if (!rpc) return json(503, { ok: false, error: 'NOT_CONFIGURED', message: '연결 미설정: SUPABASE_SERVICE_ROLE_KEY 가 없습니다.' });
   const agents = workerAgents();
   if (agents.length === 0) {
-    return json(503, { ok: false, error: 'NOT_CONFIGURED', message: '연결 미설정: 워커용 에이전트 토큰(AGENT_TOKEN_GPT_MAIN / AGENT_TOKEN_CLAUDE_MAIN)이 없습니다.' });
+    return json(503, { ok: false, error: 'NOT_CONFIGURED', message: '연결 미설정: 워커용 에이전트 토큰(AGENT_TOKEN_GPT_MAIN / AGENT_TOKEN_CLAUDE_MAIN / AGENT_TOKEN_GEMINI_MAIN)이 없습니다.' });
   }
 
   try {

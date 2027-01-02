@@ -70,7 +70,9 @@ export function TaskDetailPage() {
 function Detail({ d, onChanged, stale }: { d: CollabTaskDetail; onChanged: () => void; stale: boolean }) {
   const t = d.task;
   const lease = leaseState(t);
-  const instruction = typeof t.input === 'object' && t.input && !Array.isArray(t.input) ? (t.input as Record<string, unknown>).instruction : null;
+  const input = typeof t.input === 'object' && t.input && !Array.isArray(t.input) ? (t.input as Record<string, unknown>) : {};
+  const instruction = input.instruction;
+  const outputText = typeof t.output === 'object' && t.output && !Array.isArray(t.output) ? (t.output as Record<string, unknown>).text : null;
 
   return (
     <div className={stale ? 'is-stale' : ''}>
@@ -81,6 +83,7 @@ function Detail({ d, onChanged, stale }: { d: CollabTaskDetail; onChanged: () =>
           <code>{t.task_type}</code> · 우선순위 {PRIORITY_LABELS[t.priority] ?? t.priority} · 요청 {t.requested_by_agent ?? '관리자'} · 등록{' '}
           {fmtDateTime(t.created_at)}
         </span>
+        {typeof input.room_id === 'string' && <Link className="small" to={`/collaboration/room?id=${input.room_id}`}>이 작업을 만든 회의 보기</Link>}
       </div>
 
       <div className="stat-grid">
@@ -118,15 +121,19 @@ function Detail({ d, onChanged, stale }: { d: CollabTaskDetail; onChanged: () =>
         </Panel>
         <Panel title="결과물" subtitle={t.completed_at ? `완료 ${fmtDateTime(t.completed_at)}` : undefined}>
           {t.result_summary && <p>{t.result_summary}</p>}
+          {typeof outputText === 'string' && <div className="pre-wrap">{outputText}</div>}
           {t.output && typeof t.output === 'object' && Object.keys(t.output).length > 0 ? (
-            <pre className="json-view">{JSON.stringify(t.output, null, 2)}</pre>
+            <details open={typeof outputText !== 'string'}>
+              <summary>원본 데이터</summary>
+              <pre className="json-view">{JSON.stringify(t.output, null, 2)}</pre>
+            </details>
           ) : (
             <p className="muted">아직 등록된 결과가 없습니다.</p>
           )}
         </Panel>
       </div>
 
-      <Panel title="GPT·Claude 메시지 타임라인" subtitle="지시·질문·답변·결과·검수 의견·시스템 기록 (질문에 대한 답변은 들여쓰기로 표시)">
+      <Panel title="AI 메시지 타임라인" subtitle="지시·질문·답변·결과·검수 의견·시스템 기록 (질문에 대한 답변은 들여쓰기로 표시)">
         {d.messages.length === 0 ? <EmptyState title="메시지 없음">아직 주고받은 메시지가 없습니다.</EmptyState> : <Timeline messages={d.messages} />}
         <MessageForm d={d} onChanged={onChanged} />
       </Panel>
@@ -311,7 +318,7 @@ function AdminActions({ d, onChanged }: { d: CollabTaskDetail; onChanged: () => 
   const { busy, msg, run } = useAction(onChanged);
   const [comment, setComment] = useState('');
   const [rating, setRating] = useState<number | ''>('');
-  const agentCodes = ['gpt-main', 'claude-main'];
+  const agentCodes = ['gpt-main', 'claude-main', 'gemini-main'];
 
   const decide = (decision: ApprovalDecision) => {
     if (decision !== 'approved' && !comment.trim()) {
@@ -487,6 +494,7 @@ function MessageForm({ d, onChanged }: { d: CollabTaskDetail; onChanged: () => v
           <option value="">받는 AI 지정 안 함</option>
           <option value="gpt-main">gpt-main</option>
           <option value="claude-main">claude-main</option>
+          <option value="gemini-main">gemini-main</option>
         </select>
         {type === 'answer' && (
           <select aria-label="답변할 질문" value={replyTo} onChange={(e) => setReplyTo(e.target.value)}>

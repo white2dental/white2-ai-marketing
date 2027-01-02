@@ -7,11 +7,12 @@ import { fmtDateTime } from '../../lib/format';
 import { ROLE_RANK } from '../../lib/labels';
 import { DataError } from '../../services/errors';
 import { preparePostFromRoom } from '../../services/publishService';
-import { confirmDraft, isConfirm, isOkay, listRoomMessages, listRoomProductions, listRooms, produceFromRoom, reviseDraft, RoomModeChanged, roomErrorText, runRoom, sendToRoom, stopRoom, type Room, type RoomMessage, type RoomSpeaker } from '../../services/roomService';
+import { confirmDraft, isConfirm, isOkay, listRoomMessages, listRoomProductions, listRooms, listRoomWorks, produceFromRoom, reviseDraft, RoomModeChanged, roomErrorText, runRoom, sendToRoom, startRoomWorks, stopRoom, type Room, type RoomMessage, type RoomSpeaker, type RoomWork } from '../../services/roomService';
 import { listCampaigns } from '../../services/studioService';
 import { RoomModeNote } from './RoomModeNote';
 import { canConfirm, canRevise, type Production } from './roomDraftState';
 import { RoomProductionCard } from './RoomProductionCard';
+import { RoomWorkCard, RoomWorkStart } from './RoomWork';
 import { useRoomMode } from './useRoomMode';
 
 const WHO: Record<RoomSpeaker, { name: string; role: string }> = {
@@ -40,6 +41,8 @@ const STATUS: Record<Room['status'], string> = { queued: '회의 여는 중', ru
 const POLL_MS = 1500;
 /** 제작은 몇 분 걸리므로 조금 천천히 확인한다 */
 const PRODUCING_POLL_MS = 5_000;
+const WORK_POLL_MS = 10_000;
+const WORKING = ['queued', 'assigned', 'in_progress', 'review'];
 /** 제작 상태. 이 조회가 실패해도 대화는 보여준다 */
 async function loadProductions(roomId: string): Promise<Production[] | null> {
   try {
@@ -66,7 +69,7 @@ export function RoomPage() {
   const { mode, recheck } = useRoomMode();
   const modeKnown = mode === 'live' || mode === 'mock';
   const [rooms, setRooms] = useState<Room[] | null>(null);
-  const [loaded, setLoaded] = useState<{ id: string; list: RoomMessage[]; made: Production[] | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ id: string; list: RoomMessage[]; made: Production[] | null; works: RoomWork[] | null } | null>(null);
   const [checkedAt, setCheckedAt] = useState(0);
   const [tick, setTick] = useState(0);
   const [draft, setDraft] = useState('');
@@ -83,6 +86,7 @@ export function RoomPage() {
   const live = room?.status === 'queued' || room?.status === 'running';
   const messages = loaded && loaded.id === roomId ? loaded.list : [];
   const made = loaded && loaded.id === roomId ? loaded.made : null;
+  const works = loaded && loaded.id === roomId ? loaded.works : null;
 
   // 이번 회의에서 나온 초안. 고칠 수 있으면 입력칸의 말은 수정 요청이 된다
   const draftOf = room?.status === 'idle' ? made?.find((p) => p.round === room.round) ?? null : null;
@@ -96,16 +100,17 @@ export function RoomPage() {
     const load = async () => {
       let again = 0;
       try {
-        const [rs, ms, made] = await Promise.all([listRooms(), roomId ? listRoomMessages(roomId) : [], roomId ? loadProductions(roomId) : null]);
+        const [rs, ms, made, works] = await Promise.all([listRooms(), roomId ? listRoomMessages(roomId) : [], roomId ? loadProductions(roomId) : null, roomId ? listRoomWorks(roomId).catch(() => null) : null]);
         if (!alive) return;
         setRooms(rs);
-        setLoaded(roomId ? { id: roomId, list: ms, made } : null);
+        setLoaded(roomId ? { id: roomId, list: ms, made, works } : null);
         setCheckedAt(Date.now());
         setLoadError(null);
         const r = rs.find((x) => x.id === roomId);
         const justEnded = r?.status === 'idle' && r.is_live && made && !made.some((p) => p.round === r.round) && Date.now() - Date.parse(r.updated_at) < 15_000;
         if (r?.status === 'queued' || r?.status === 'running' || justEnded) again = POLL_MS;
         else if (made?.some((p) => p.campaign && ['producing', 'checking'].includes(p.campaign.status))) again = PRODUCING_POLL_MS;
+        else if (works?.some((w) => WORKING.includes(w.task_status ?? ''))) again = WORK_POLL_MS;
       } catch (e) {
         if (!alive) return;
         setLoadError(roomErrorText(e));
@@ -234,6 +239,11 @@ export function RoomPage() {
                       onShown={toEnd} onConfirm={(p) => void act(() => finish(room.id, p))}
                       onPrepare={(p) => void act(async () => { await preparePostFromRoom({ id: room.id, round: p.round }, p.campaign!); navigate('/publishing'); })}
                       onStart={() => void act(() => produceFromRoom(room.id, m.round))} />
+                  )}
+                  {works?.filter((w) => m.kind === 'conclusion' && w.round === m.round).map((w) => <RoomWorkCard key={w.type} work={w} />)}
+                  {works && canTalk && room?.status === 'idle' && m.kind === 'conclusion' && !m.is_mock && m.round === room.round && (
+                    <RoomWorkStart key={`${room.id}-${works.length}`} busy={busy} taken={works.filter((w) => w.round === m.round).map((w) => w.type)}
+                      onStart={(x) => void act(() => startRoomWorks(room.id, m.round, x))} />
                   )}
                   <div className="muted small bubble-time">{fmtDateTime(m.created_at)}</div>
                 </div>

@@ -36,6 +36,7 @@ export const TYPED_SETTING_KEYS = [
   'automation.worker',
   'automation.agent_api',
   'automation.ai_room',
+  'automation.ai_room_work',
   'automation.room_production',
   'budget.limits',
 ] as const;
@@ -50,6 +51,13 @@ export const STAGE_LABELS: Record<string, string> = {
   video: '영상',
   voice: '음성',
 };
+
+/** 단톡방 결론으로 맡기는 글 (DB private.room_work_types 와 같은 목록). 카드뉴스·게시글은 콘텐츠 제작이 맡는다 */
+export const ROOM_WORK_TYPE_LABELS: Record<string, string> = {
+  analysis: '자료 분석', strategy: '전략 기획', long_form: '긴 글', revise: '글 수정',
+};
+export const ROOM_WORK_AGENTS: Record<string, string> = { 'gpt-main': 'GPT', 'gemini-main': 'Gemini', 'claude-main': 'Claude' };
+export const ROOM_WORK_ASSIGNMENTS: Record<string, string> = { fixed: '아래 담당 그대로', performance: '검수 성적이 확실히 나은 AI로 바꾸기' };
 
 export const QUALITY_WEIGHT_LABELS: Record<string, string> = {
   medical_accuracy: '의료 정확성',
@@ -225,6 +233,13 @@ export function validateSettingValue(key: string, value: Json): string | null {
       if (!inRange(value.monthly_krw, 0, 1e7) || !inRange(value.per_meeting_krw, 0, 1e7)) return '한도는 0~10,000,000원 입니다.';
       if (value.enabled && (!value.monthly_krw || !value.per_meeting_krw)) return '실제 회의를 켜려면 월 한도와 회의 1번 한도를 먼저 정하십시오.';
       return inRange(value.max_output_tokens, 500, 8000) ? null : '발언 1번 최대 길이는 500~8000토큰 입니다.';
+    case 'automation.ai_room_work': {
+      if (typeof value.enabled !== 'boolean') return '제작 실행은 켜기/끄기 값이어야 합니다.';
+      if (typeof value.assignment !== 'string' || !(value.assignment in ROOM_WORK_ASSIGNMENTS)) return '담당 정하는 방식을 고르십시오.';
+      if (![1, 2, 3].includes(value.max_attempts as number)) return '작성 횟수는 1~3회 입니다.';
+      const agents = isObject(value.agents) ? value.agents : {};
+      return Object.keys(ROOM_WORK_TYPE_LABELS).every((k) => typeof agents[k] === 'string' && (agents[k] as string) in ROOM_WORK_AGENTS) ? null : '업무마다 담당 AI를 고르십시오.';
+    }
     case 'automation.room_production':
       return typeof value.enabled === 'boolean' ? null : '자동 제작은 켜기/끄기 값이어야 합니다.';
     case 'budget.limits': {

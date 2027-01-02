@@ -1,4 +1,5 @@
 import { requireSupabase } from '../lib/supabase';
+import type { TaskStatus } from '../types/collab';
 import { DataError, toDataError } from './errors';
 import type { LayoutDoc } from '../lib/studio/types';
 import { getStudio, kickProduction } from './studioService';
@@ -139,4 +140,80 @@ export async function runRoom(roomId: string): Promise<void> {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ room_id: roomId }),
   });
   if (res.status !== 202) throw new Error(`회의를 시작하지 못했습니다 (HTTP ${res.status}). 잠시 후 이어하기를 누르십시오.`);
+}
+
+// ---- 결론 → 글 제작(분석·전략·긴 글·글 수정). 카드뉴스·게시글은 produceFromRoom (20261231170000_ai_room_work.sql) ----
+
+export type WorkAgent = 'gpt-main' | 'gemini-main' | 'claude-main';
+export interface WorkOptions {
+  enabled: boolean;
+  /** 자동 협업 워커가 실제 모드로 켜져 있는지. 꺼져 있으면 등록만 되고 시작되지 않는다 */
+  worker_ready: boolean;
+  agents: { code: WorkAgent; name: string; blocker: string | null }[];
+  types: {
+    code: string;
+    label: string;
+    agent: WorkAgent;
+    picked_by: 'default' | 'performance';
+    stats: Partial<Record<WorkAgent, { reviews: number; pass_rate: number | null; avg_score: number | null }>> | null;
+  }[];
+}
+/** agent 가 없으면 서버가 설정·성적에 따라 고른다 */
+export interface WorkRequest { type: string; agent?: WorkAgent }
+export interface RoomWork {
+  round: number;
+  type: string;
+  agent: WorkAgent;
+  picked_by: 'user' | 'default' | 'performance';
+  task_id: string | null;
+  task_status: TaskStatus | null;
+  attempt_count: number | null;
+  max_attempts: number | null;
+  problem: string | null;
+  text: string | null;
+  incomplete: boolean;
+  review: { agent: string | null; score: number | null; passed: boolean | null; comment: string | null } | null;
+}
+
+/** 맡길 수 없는 이유 (서버 코드 → 문장) */
+export const WORK_REASON: Record<string, string> = {
+  AGENT_DISABLED: '공동 작업실에서 협업 참여가 꺼져 있습니다',
+  MODEL_NOT_CONFIGURED: '모델이나 가격이 설정되지 않았습니다',
+  BUDGET_NOT_CONFIGURED: '월 예산이 정해지지 않았습니다',
+  TOKEN_NOT_ISSUED: '워커 토큰이 발급되지 않았습니다',
+  NO_REVIEWER: '결과를 검수할 다른 AI가 없습니다',
+  UNKNOWN_AGENT: '맡길 수 없는 AI입니다',
+  WORK_DISABLED: '운영 설정에서 글 제작이 꺼져 있습니다',
+  NOT_LATEST: '그사이 새 회의가 시작됐습니다. 마지막 결론에서 다시 맡겨 주세요',
+  MEETING_INCOMPLETE: '실제 회의가 끝까지 진행되지 않았습니다',
+  BILLING_UNCERTAIN: '회의 중 비용을 확인하지 못한 호출이 있습니다. 자동 실행 관리에서 확인한 뒤 다시 맡겨 주세요',
+  SENSITIVE: '지시나 결론에 전화번호 같은 개인정보나 비밀키 형태가 있습니다',
+  ALREADY: '이미 맡긴 업무입니다',
+};
+
+/** 선택지. DB 가 아직 적용되지 않았으면 null */
+export async function getWorkOptions(): Promise<WorkOptions | null> {
+  const { data, error } = await requireSupabase().rpc('room_work_options');
+  if (!error) return data as WorkOptions;
+  const e = toDataError(error);
+  if (e.kind === 'schema_missing') return null;
+  throw e;
+}
+
+/** 방에서 맡긴 글과 결과·검수. DB 가 아직 적용되지 않았으면 null */
+export async function listRoomWorks(roomId: string): Promise<RoomWork[] | null> {
+  const { data, error } = await requireSupabase().rpc('room_work_list', { p_room_id: roomId });
+  if (!error) return data as RoomWork[];
+  const e = toDataError(error);
+  if (e.kind === 'schema_missing') return null;
+  throw e;
+}
+
+/** 끝난 회의의 결론으로 글을 맡긴다. 하나라도 안 되면 전부 등록되지 않는다 */
+export async function startRoomWorks(roomId: string, round: number, works: WorkRequest[]): Promise<void> {
+  const { error } = await requireSupabase().rpc('room_work_start', { p_room_id: roomId, p_round: round, p_works: works });
+  const code = /room work blocked: (\w+)/.exec(error?.message ?? '')?.[1];
+  if (code) throw new DataError('invalid', `맡기지 못했습니다: ${WORK_REASON[code] ?? code}.`);
+  if (error) throw toDataError(error);
+  await kickProduction();
 }

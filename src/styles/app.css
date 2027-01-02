@@ -268,6 +268,7 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
 .msg { border: 1px solid var(--grid); border-left: 3px solid #b0b0b0; border-radius: var(--radius); padding: 8px 10px; background: var(--surface); }
 .msg-gpt { border-left-color: #00b894; }
 .msg-claude { border-left-color: #f47230; }
+.msg-gemini { border-left-color: #4a7df0; }
 .msg-user { border-left-color: var(--brand); background: #f7f9fc; }
 .msg-system { border-left-color: #d0d0d0; background: #fafbfc; }
 .msg-type-system .msg-body { color: var(--text-2); font-size: 12px; }
@@ -438,6 +439,20 @@ label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color:
   .room-side { border-left: 0; border-top: 1px solid #edf0ee; }
   .room-list { max-height: 240px; }
 }
+
+/* 단톡방 결론 → 글 맡기기 */
+.work-open { margin-top: 8px; }
+.work-pick, .work-card { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; overflow-wrap: anywhere; }
+.work-pick p, .work-card p { margin: 0; }
+.work-pick ul { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.work-pick li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.work-pick [role="checkbox"] { padding: 7px 14px; font: inherit; font-size: 14px; color: #17201d; background: #f1f4f2; border: 1.5px solid transparent; border-radius: 999px; cursor: pointer; }
+.work-pick [role="checkbox"][aria-checked="true"] { border-color: #0c6b56; background: #e6f2ee; color: #0c6b56; font-weight: 600; }
+.work-pick [role="checkbox"]:disabled { opacity: .5; cursor: not-allowed; }
+.work-pick [role="checkbox"]:focus-visible { outline: 2px solid #0c6b56; outline-offset: 2px; }
+.work-pick select { padding: 6px 8px; font: inherit; font-size: 16px; border: 1px solid #dfe4e1; border-radius: 10px; background: #fff; }
+.work-card summary { cursor: pointer; font-weight: 600; }
+.work-card details > div { margin-top: 8px; line-height: 1.6; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 

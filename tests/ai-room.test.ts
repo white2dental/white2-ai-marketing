@@ -14,11 +14,12 @@ import type { Rpc } from '../netlify/lib/worker/engine';
 import { signTrigger } from '../netlify/lib/worker/scheduler';
 import { GoogleProvider, parseGoogle, type Provider, type ProviderResult } from '../netlify/lib/worker/providers';
 
-const db = vi.hoisted(() => ({ rooms: [] as object[], messages: [] as object[], made: [] as object[], camps: [] as object[], live: false, error: null as object | null, modeError: null as object | null, rpc: vi.fn() }));
+const db = vi.hoisted(() => ({ rooms: [] as object[], messages: [] as object[], made: [] as object[], camps: [] as object[], live: false, error: null as object | null, modeError: null as object | null, works: null as object[] | null, rpc: vi.fn() }));
 vi.mock('../src/lib/supabase', () => ({
   requireSupabase: () => ({
     auth: { getSession: async () => ({ data: { session: { access_token: 't' } } }) },
-    rpc: db.rpc,
+    // 맡긴 글 조회는 방을 읽을 때마다 부르므로 따로 답한다. null = DB 미적용
+    rpc: (fn: string, args: object) => (fn === 'room_work_list' ? Promise.resolve(db.works ? { data: db.works, error: null } : { data: null, error: { code: 'PGRST202', message: 'x' } }) : db.rpc(fn, ...(args ? [args] : []))),
     from: (t: string) => {
       const r = Promise.resolve({ data: t === 'ai_rooms' ? db.rooms : t === 'ai_room_productions' ? db.made : t === 'studio_campaigns' ? [{ post: { caption: '게시글 본문', hashtags: ['새해'] } }] : t === 'system_settings' ? [{ value: { enabled: db.live } }] : db.messages, error: (t === 'system_settings' && db.modeError) || db.error });
       const q = Object.assign(r, { select: () => q, eq: () => q, order: () => q, limit: () => q });
@@ -47,7 +48,7 @@ beforeEach(() => {
   vi.stubEnv('SUPABASE_URL', 'https://fake.supabase.test');
   vi.stubEnv('SUPABASE_ANON_KEY', 'anon');
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  Object.assign(db, { rooms: [], messages: [], made: [], camps: [], live: false, error: null, modeError: null });
+  Object.assign(db, { rooms: [], messages: [], made: [], camps: [], live: false, error: null, modeError: null, works: null });
   db.rpc.mockReset();
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -484,4 +485,57 @@ it('화면: 초안이 단톡방에 보이고, 답하면 그 부분을 고치고,
   expect(text(v.t)).toContain('감사합니다</tspan>');
   expect(button(v.t, '이대로 확정')).toBeUndefined();
   v.t.unmount();
+});
+it('화면: 결론 아래에서 글을 골라 OK 할 때만 맡기고, 맡긴 글의 검수와 결과가 보인다', async () => {
+  const fetchFn = vi.fn(async () => new Response(null, { status: 202 }));
+  vi.stubGlobal('fetch', fetchFn);
+  const type = (code: string, label: string, agent: string) => ({ code, label, agent, picked_by: 'default', stats: null });
+  const options = {
+    enabled: true, worker_ready: true,
+    agents: [{ code: 'gpt-main', name: 'G', blocker: null }, { code: 'gemini-main', name: 'M', blocker: 'AGENT_DISABLED' }, { code: 'claude-main', name: 'C', blocker: null }],
+    types: [type('analysis', '자료 분석', 'gemini-main'), type('strategy', '전략 기획', 'gemini-main'), type('long_form', '긴 글', 'claude-main'), type('revise', '글 수정', 'claude-main')],
+  };
+  const done = { round: 1, type: 'long_form', agent: 'claude-main', picked_by: 'default', task_id: 'T1', task_status: 'awaiting_approval', attempt_count: 2, max_attempts: 3, problem: null, text: '완성 글', incomplete: false, review: { agent: 'gpt-main', score: 91, passed: true, comment: '좋음' } };
+  let start: object = { data: 1, error: null };
+  db.works = [];
+  db.rpc.mockImplementation(async (fn: string) => (fn === 'room_work_options' ? { data: options, error: null } : fn === 'room_work_start' ? start : { data: null, error: null }));
+  const see = (role: string, mock = false) => {
+    Object.assign(db, { rooms: [room({ status: 'idle', is_live: !mock, turn: 4 })], messages: [said(4, 'gpt', 'conclusion', mock)] });
+    return open(role as 'editor');
+  };
+  const press = (t: Awaited<ReturnType<typeof see>>, name: string) => act(async () => button(t, name)!.props.onClick());
+  const started = () => db.rpc.mock.calls.filter((c) => c[0] === 'room_work_start');
+
+  const t = await see('editor');
+  await press(t, '분석·전략·긴 글 맡기기');
+  expect(button(t, 'OK, 글 쓰기')!.props.disabled).toBe(true);
+  await press(t, '전략 기획');
+  expect(text(t)).toContain('협업 참여가 꺼져 있습니다');
+  expect(button(t, 'OK, 글 쓰기')!.props.disabled).toBe(true);
+  await act(async () => t.root.findAllByType('select')[0].props.onChange({ target: { value: 'gpt-main' } }));
+  await press(t, '긴 글');
+  expect(started()).toEqual([]);
+  await press(t, 'OK, 글 쓰기');
+  expect(started()).toEqual([['room_work_start', { p_room_id: ID, p_round: 1, p_works: [{ type: 'strategy', agent: 'gpt-main' }, { type: 'long_form' }] }]]);
+  expect(fetchFn).toHaveBeenCalledExactlyOnceWith('/api/studio-kick', expect.objectContaining({ method: 'POST' }));
+  start = { data: null, error: { code: '55000', message: 'room work blocked: BILLING_UNCERTAIN' } };
+  await press(t, 'OK, 글 쓰기');
+  expect(text(t)).toContain('비용을 확인하지 못한 호출');
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  t.unmount();
+
+  db.works = [done];
+  const k = await see('editor');
+  for (const s of ['완성 글', '91점', '좋음', '확인하고 승인', '/collaboration/T1']) expect(text(k)).toContain(s);
+  await press(k, '분석·전략·긴 글 맡기기');
+  expect(button(k, '글 수정')).toBeTruthy();
+  expect(button(k, '긴 글')).toBeUndefined(); // 이미 맡긴 업무
+  k.unmount();
+  // 보기 전용·모의 회의·DB 미적용이면 맡길 수 없다
+  for (const [role, mock, list] of [['viewer', false, []], ['editor', true, []], ['editor', false, null]] as const) {
+    db.works = list && [...list];
+    const x = await see(role, mock);
+    expect(button(x, '분석·전략·긴 글 맡기기')).toBeUndefined();
+    x.unmount();
+  }
 });
