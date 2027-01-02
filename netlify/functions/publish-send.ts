@@ -1,5 +1,5 @@
 /**
- * POST /api/publish-send — 확정한 이미지를 매체 1곳에 올리기 시작한다(admin 이상, 운영 배포에서만). 본문 { post_id, channel }
+ * POST /api/publish-send — 확정한 이미지·영상을 매체 1곳에 올리기 시작한다(admin 이상, 운영 배포에서만). 본문 { post_id, channel, confirm_id, approved }
  * automation.switches.publishing 이 꺼져 있으면 DB 가 거부한다. 처리부: netlify/lib/publishing/send.ts
  */
 import { startSend } from '../lib/publishing/send.ts';
