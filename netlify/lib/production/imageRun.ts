@@ -98,7 +98,7 @@ export async function runImage(id: string, d: RunDeps): Promise<string> {
   if (!RUNWAY_LIVE_ENABLED) return 'blocked RUNWAY_LIVE_BLOCKED';
   const t = await d.rpc.call<{ content_id: string; request_key: string; prompt: string; ratio: string } | null>('svc_imgrun_take', { p_id: id }, { timeoutMs: 10_000 });
   if (t) {
-    const r = await new ImageExecutor({ rpc: d.rpc, provider: d.provider }).start(t.content_id, { requestKey: t.request_key, promptText: t.prompt, ratio: t.ratio });
+    const r = await new ImageExecutor({ rpc: d.rpc, provider: d.provider, dispatchFn: 'svc_imgrun_dispatch' }).start(t.content_id, { requestKey: t.request_key, promptText: t.prompt, ratio: t.ratio });
     if (!r.ok) {
       // 보냈는지 모르면 원장을 먼저 본다: 번호가 등록돼 있으면 이어서 확인하고, 없으면 끝낸다(다시 요청하지 않음)
       const s = r.sent || r.status === 'rpc_error' || r.status === 'settle_unknown' ? await d.rpc.call<State | null>('svc_imgrun_job', { p_id: id }, { timeoutMs: 10_000 }) : null;

@@ -64,6 +64,25 @@ begin
 end;
 $$;
 
+-- 시작할 때의 허가가 지금도 그대로인지. 의뢰·요청자·스위치 행을 잠가, 이 거래가 끝날 때까지 바뀌지 않게 한다. null 이면 그대로다
+create function private.imgrun_stop(r public.image_runs) returns text
+language plpgsql security definer set search_path = '' as $$
+declare b public.studio_briefs; v_on jsonb;
+begin
+  select * into b from public.studio_briefs where content_id = r.content_id for update;
+  perform 1 from public.admin_users where user_id = r.requested_by for share;
+  select value -> 'content_generation' into v_on from public.system_settings where key = 'automation.switches' for share;
+  if v_on is distinct from 'true'::jsonb then return 'SWITCH_OFF'; end if;
+  if r.no_patient is not true then return 'PATIENT_CHECK_REQUIRED'; end if;
+  if b.content_id is null or b.updated_at is distinct from r.brief_version or b.stage in ('approved', 'rejected', 'cancelled', 'withdrawn') then return 'BRIEF_CHANGED'; end if;
+  begin
+    perform private.publish_require_user(r.requested_by, 'admin');
+  exception when insufficient_privilege then return 'USER_NOT_ALLOWED';
+  end;
+  return null;
+end;
+$$;
+
 -- 제출 권한은 한 번만 준다. null 이면 이미 시작된 실행이므로 이어서 확인만 한다
 create function public.svc_imgrun_take(p_id uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
@@ -72,14 +91,30 @@ begin
   perform 1 from public.studio_briefs where content_id = (select content_id from public.image_runs where id = p_id) for update;
   update public.image_runs set status = 'running', updated_at = now() where id = p_id and status = 'queued' returning * into r;
   if not found then return null; end if;
-  v_stop := case
-    when (select value -> 'content_generation' from public.system_settings where key = 'automation.switches') is distinct from 'true'::jsonb then 'SWITCH_OFF'
-    when not exists (select 1 from public.studio_briefs b where b.content_id = r.content_id and b.updated_at = r.brief_version and b.stage not in ('approved', 'rejected', 'cancelled', 'withdrawn')) then 'BRIEF_CHANGED' end;
+  v_stop := private.imgrun_stop(r);
   if v_stop is not null then
     update public.image_runs set status = 'failed', note = v_stop where id = p_id;
     return null;
   end if;
   return jsonb_build_object('content_id', r.content_id, 'request_key', 'imgrun:' || r.id, 'prompt', r.prompt, 'ratio', r.ratio);
+end;
+$$;
+
+-- 제출 직전의 마지막 허가. take 뒤에 의뢰·권한·스위치가 바뀌었으면 예약을 풀고 거절한다. 그대로면 같은 거래에서 기존 svc_image_dispatch 로 넘긴다
+create function public.svc_imgrun_dispatch(p_id uuid, p_key text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare r public.image_runs; v_stop text;
+begin
+  perform private.imgcost_rc();
+  select i.* into r from public.image_runs i join public.image_cost_reservations c on c.request_key = 'imgrun:' || i.id and c.content_id = i.content_id
+   where c.id = p_id and c.request_key = p_key;
+  if not found then raise exception 'not found' using errcode = 'P0002'; end if;
+  v_stop := private.imgrun_stop(r);
+  -- 잠금을 기다리는 동안 실행이 끝났을 수 있다
+  perform 1 from public.image_runs where id = r.id and status = 'running' for update;
+  if not found then v_stop := coalesce(v_stop, 'RUN_NOT_RUNNING'); end if;
+  if v_stop is null then return public.svc_image_dispatch(p_id, p_key); end if;
+  return public.svc_image_settle(p_id, p_key, 'released', null, v_stop) || jsonb_build_object('ok', false, 'error', v_stop);
 end;
 $$;
 
@@ -143,7 +178,7 @@ begin
 end;
 $$;
 
-revoke all on function public.svc_imgrun_begin(uuid, uuid, text, text, boolean, timestamptz), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
+revoke all on function private.imgrun_stop(public.image_runs), public.svc_imgrun_dispatch(uuid, text), public.svc_imgrun_begin(uuid, uuid, text, text, boolean, timestamptz), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
   public.svc_imgrun_note(uuid, text, boolean), public.svc_imgrun_done(uuid, jsonb, jsonb) from public, anon, authenticated, service_role;
-grant execute on function public.svc_imgrun_begin(uuid, uuid, text, text, boolean, timestamptz), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
+grant execute on function public.svc_imgrun_dispatch(uuid, text), public.svc_imgrun_begin(uuid, uuid, text, text, boolean, timestamptz), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
   public.svc_imgrun_note(uuid, text, boolean), public.svc_imgrun_done(uuid, jsonb, jsonb) to service_role;

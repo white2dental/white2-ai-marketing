@@ -28,7 +28,7 @@ export function validateStart(contentId: unknown, input: ImageInput): string | n
 }
 
 export class ImageExecutor {
-  constructor(private readonly o: { rpc: Rpc; provider: ImageProvider }) {}
+  constructor(private readonly o: { rpc: Rpc; provider: ImageProvider; /** svc_image_dispatch 와 같은 인자·응답에 호출자의 허가 재확인을 더한 RPC */ dispatchFn?: string }) {}
 
   // 동기 throw·reject → null
   private async call(fn: string, args: O): Promise<O | null> {
@@ -72,7 +72,7 @@ export class ImageExecutor {
     const p = await fetchPriceProof(this.o.rpc, { reservationId: id, requestKey: key, contentId, ratio, states: ['reserved'] });
     if (!p.ok || p.maxCents !== cents(rs.max_krw)) return this.settle(id, key, 'released', 'PRICE_PROOF_FAILED');
 
-    const d = await this.call('svc_image_dispatch', { p_id: id, p_key: key });
+    const d = await this.call(this.o.dispatchFn ?? 'svc_image_dispatch', { p_id: id, p_key: key });
     if (!d) return no('rpc_error', 'DISPATCH_UNKNOWN');
     // dispatch(20261217000100): 행 잠금, reserved 만 전환 → ok=이번 호출 소유
     if (d.ok !== true || d.error !== null) return no(d.error === 'NOT_RESERVED' ? 'duplicate' : 'denied', typeof d.error === 'string' ? d.error : 'NOT_DISPATCHED');

@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { runImage, type RunDeps } from '../../netlify/lib/production/imageRun';
 import { memoryLedger, RunwayAdapter } from '../../netlify/lib/production/runway';
 import { fetchResult, type Transport } from '../../netlify/lib/production/runwayResult';
-import { e2eEnabled, pgRpc, sql } from './pgRpc';
+import { e2eEnabled, pgRpc, sql, sqlAsync } from './pgRpc';
 
 vi.mock('../../netlify/lib/production/runway-gate', () => ({ RUNWAY_LIVE_ENABLED: true }));
 vi.mock('../../netlify/lib/production/runway-gate.ts', () => ({ RUNWAY_LIVE_ENABLED: true }));
@@ -199,6 +199,43 @@ it.skipIf(!e2eEnabled)('시작 거부: 권한·스위치·의뢰·환자를 가�
   expect(await runImage(low.id, deps())).toBe('failed PER_CALL_LIMIT');
   sql(`update public.system_settings set value = value || '{"per_call_max_krw":500}' where key = 'image.cost_guard';`);
   expect(w.posts).toBe(0);
+});
+
+const SWITCH = (on: boolean) => `update public.system_settings set value = value || '{"content_generation":${on}}' where key = 'automation.switches';`;
+it.skipIf(!e2eEnabled)('예산 예약이나 단가 확인 중에 허가가 바뀌면 보내지 않고 예약을 푼다', async () => {
+  const cases: [string, (c: string) => string, string][] = [
+    ['BRIEF_CHANGED', (c) => `update public.studio_briefs set purpose = purpose || '.' where content_id = '${c}';`, ''],
+    ['BRIEF_CHANGED', (c) => `update public.studio_briefs set stage = 'cancelled' where content_id = '${c}';`, ''],
+    ['SWITCH_OFF', () => SWITCH(false), SWITCH(true)],
+    ['USER_NOT_ALLOWED', () => `update public.admin_users set is_active = false where user_id = '${U}';`, `update public.admin_users set is_active = true where user_id = '${U}';`],
+    ['USER_NOT_ALLOWED', () => `update public.admin_users set role = 'editor' where user_id = '${U}';`, `update public.admin_users set role = 'owner' where user_id = '${U}';`],
+  ];
+  // 마지막 owner 보호 규칙에 걸리지 않게 owner 를 한 명 더 둔다
+  sql(`insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000000e3', 'o2@test.local'); insert into public.admin_users (user_id, email, role, is_active) values ('00000000-0000-0000-0000-0000000000e3', 'o2@test.local', 'owner', true) on conflict (user_id) do update set role = 'owner', is_active = true;`);
+  for (const after of ['svc_image_reserve', 'svc_image_reservation_price_proof']) for (const [code, change, undo] of cases) {
+    const c = brief(), { w, deps } = world(), { id } = await begin(c);
+    let hit = 0;
+    const rpc = { call: async (fn: string, a: Record<string, unknown>) => { const r = await pgRpc.call(fn, a); if (fn === after && !hit++) sql(change(c)); return r; } } as unknown as typeof pgRpc;
+    const out = await runImage(id, deps({ rpc })).finally(() => undo && sql(undo));
+    expect([after, out, hit, w.posts, cost(id)]).toEqual([after, `failed ${code}`, 1, 0, 'released:0']);
+    expect([await runImage(id, deps()), w.posts]).toEqual([`failed ${code}`, 0]);
+  }
+});
+
+it.skipIf(!e2eEnabled)('저장 중인 의뢰 수정이 있으면 끝날 때까지 기다렸다가 바뀐 내용으로 판단한다', async () => {
+  const c = brief(), { w, deps } = world(), { id } = await begin(c);
+  let edit: Promise<string> | null = null;
+  const rpc = { call: async (fn: string, a: Record<string, unknown>) => {
+    if (fn === 'svc_imgrun_dispatch') {
+      edit = sqlAsync(`begin; update public.studio_briefs set purpose = purpose || '.' where content_id = '${c}'; select pg_sleep(1.5); commit;`);
+      for (let i = 0; i < 50 && sql(`select count(*) from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep';`) === '0'; i++) await new Promise((r) => setTimeout(r, 20));
+      expect(version(c)).toBe(sql(`select brief_version from public.image_runs where id = '${id}';`)); // 아직 저장 전
+    }
+    return pgRpc.call(fn, a);
+  } } as unknown as typeof pgRpc;
+  expect(await runImage(id, deps({ rpc }))).toBe('failed BRIEF_CHANGED');
+  await edit;
+  expect([w.posts, cost(id)]).toEqual([0, 'released:0']);
 });
 
 it.skipIf(!e2eEnabled)('권한: 화면은 읽기만, 서버 함수는 서비스 키만. 비용 확정이나 저장 파일 없이는 꾸러미를 만들 수 없다', async () => {
