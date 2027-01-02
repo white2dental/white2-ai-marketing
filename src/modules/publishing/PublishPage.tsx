@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { MediaReview } from './MediaReview';
 import { hasMinRole, useAuth } from '../../auth/AuthContext';
 import { Badge } from '../../components/ui/Badge';
 import { Panel } from '../../components/ui/Panel';
@@ -153,6 +154,8 @@ function PostPanel({ post: p, busy, act, on, canEdit, canApprove }: { post: Publ
           );
         })}
       </ul>
+
+      <MediaReview postId={p.id} kind={p.kind} version={p.updated_at} confirmed={p.status === 'confirmed'} canEdit={canEdit} />
 
       {draft && !edit && (
         <>
