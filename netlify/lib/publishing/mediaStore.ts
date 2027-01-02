@@ -9,17 +9,24 @@ export type StoreDeps = { fetchFn: typeof fetch; supabaseUrl: string; serviceKey
 const BASE = '/storage/v1/object';
 const headers = (d: StoreDeps): Record<string, string> => ({ apikey: d.serviceKey, ...(d.serviceKey.startsWith('eyJ') ? { authorization: `Bearer ${d.serviceKey}` } : {}) });
 
+/** 비공개 파일을 내려받는다. 크기가 등록된 값과 다르면 쓰지 않고 이유를 돌려준다 */
+export async function loadMedia(d: StoreDeps, path: string, size: number): Promise<{ bytes: Uint8Array; etag: string | null } | string> {
+  const res = await d.fetchFn(`${d.supabaseUrl}${BASE}/authenticated/publish-media/${path}`, { headers: headers(d), signal: AbortSignal.timeout(20_000) });
+  if (!res.ok) return `STORAGE_HTTP_${res.status}`;
+  if (Number(res.headers.get('content-length') ?? size) !== size) return 'OBJECT_CHANGED';
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return bytes.length === size ? { bytes, etag: res.headers.get('etag') } : 'OBJECT_CHANGED';
+}
+
 export async function checkMedia(d: StoreDeps & { rpc: Rpc }, mediaId: string, userId: string): Promise<{ ok: boolean; error: string | null }> {
   const t = await d.rpc.call<{ path: string; etag: string; size: number; mime: string }>('svc_publish_media_target', { p_media_id: mediaId, p_user: userId }, { timeoutMs: 8000 });
   if (!(t.size > 0 && t.size <= MAX_MEDIA_BYTES)) return { ok: false, error: 'TOO_LARGE' };
-  const res = await d.fetchFn(`${d.supabaseUrl}${BASE}/authenticated/publish-media/${t.path}`, { headers: headers(d), signal: AbortSignal.timeout(20_000) });
-  if (!res.ok) return { ok: false, error: `STORAGE_HTTP_${res.status}` };
-  if (Number(res.headers.get('content-length') ?? t.size) !== t.size) return { ok: false, error: 'OBJECT_CHANGED' };
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.length !== t.size) return { ok: false, error: 'OBJECT_CHANGED' };
+  const got = await loadMedia(d, t.path, t.size);
+  if (typeof got === 'string') return { ok: false, error: got };
+  const { bytes, etag } = got;
   const info = readMedia(bytes, t.mime);
   const status = await d.rpc.call<string>('svc_publish_media_checked', {
-    p_media_id: mediaId, p_user: userId, p_etag: res.headers.get('etag'), p_size: bytes.length,
+    p_media_id: mediaId, p_user: userId, p_etag: etag, p_size: bytes.length,
     p_info: 'error' in info ? info : { ...info, sha256: createHash('sha256').update(bytes).digest('hex') },
   }, { timeoutMs: 8000 });
   return { ok: status === 'verified', error: 'error' in info ? info.error : null };
