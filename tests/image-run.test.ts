@@ -52,9 +52,10 @@ it('실제 전송 스위치가 꺼져 있으면 기록도 요청도 만들지 �
     const r = await startImageRun(new Request('https://s.test/api/image-run', { method: 'POST', headers: { authorization: 'Bearer t' }, body: JSON.stringify(body) }), { rpc, secret: SECRET, fetchFn, now: () => 1000, deployContext: ctx, keySet: true });
     return `${r.status} ${((await r.json()) as { error: string }).error}`;
   };
-  const ok = { content_id: ID, prompt: '밝은 치과 로비', ratio: '1536:1920' };
-  expect([await go('owner', ok), await go('owner', { run_id: ID }), await go('editor', ok), await go('owner', ok, 'deploy-preview'), await go('owner', { content_id: ID })])
-    .toEqual(['503 NOT_CONNECTED', '503 NOT_CONNECTED', '403 forbidden', '409 NOT_PRODUCTION', '400 INVALID_INPUT']);
+  const ok = { content_id: ID, prompt: '밝은 치과 로비', ratio: '1536:1920', no_patient: true, brief_version: '2027-01-01T00:00:00Z' };
+  expect([await go('owner', ok), await go('owner', { run_id: ID }), await go('editor', ok), await go('owner', ok, 'deploy-preview'), await go('owner', { content_id: ID }),
+    await go('owner', { ...ok, prompt: '김하늘 님이 임플란트를 마치고 웃는 모습', no_patient: undefined }), await go('owner', { ...ok, no_patient: 'true' })])
+    .toEqual(['503 NOT_CONNECTED', '503 NOT_CONNECTED', '403 forbidden', '409 NOT_PRODUCTION', '400 INVALID_INPUT', '400 PATIENT_CHECK_REQUIRED', '400 PATIENT_CHECK_REQUIRED']);
   const deps = { rpc, provider: { submitImage: net, getTask: net } } as unknown as RunDeps, body = JSON.stringify({ id: ID, ts: 1000 });
   expect(await runImage(ID, deps)).toBe('blocked RUNWAY_LIVE_BLOCKED');
   const hit = (sig: string, now = 1000) => handleImageRun(new Request('https://s.test/x', { method: 'POST', headers: { [IMAGE_RUN_SIGNATURE_HEADER]: sig }, body }), { deps, secret: SECRET, now });

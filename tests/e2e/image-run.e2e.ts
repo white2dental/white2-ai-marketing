@@ -43,7 +43,8 @@ afterAll(() => {
 });
 
 const brief = () => JSON.parse(as(`select public.studio_create_test('{"title":"새해 로비","deliverable":"ad_image","brand":"b","purpose":"p","channel":"instagram_feed","formats":[{"ratio":"4:5","width":1080,"height":1350}]}');`)).content_id as string;
-const begin = (c: string, o: { user?: string; prompt?: string; ratio?: string } = {}) => pgRpc.call<{ id: string; error?: string }>('svc_imgrun_begin', { p_content: c, p_user: o.user ?? U, p_prompt: o.prompt ?? PROMPT, p_ratio: o.ratio ?? '1536:1920' });
+const version = (c: string) => sql(`select updated_at from public.studio_briefs where content_id = '${c}';`) || null;
+const begin = (c: string, o: { user?: string; prompt?: string; ratio?: string; checked?: boolean | null; version?: string } = {}) => pgRpc.call<{ id: string; error?: string }>('svc_imgrun_begin', { p_content: c, p_user: o.user ?? U, p_prompt: o.prompt ?? PROMPT, p_ratio: o.ratio ?? '1536:1920', p_no_patient: o.checked === undefined ? true : o.checked, p_brief_version: o.version ?? version(c) });
 const row = (id: string) => JSON.parse(sql(`select to_jsonb(r) from public.image_runs r where id = '${id}';`));
 const cost = (id: string) => sql(`select status || ':' || coalesce(actual_krw::int, 0) from public.image_cost_reservations where request_key = 'imgrun:${id}';`);
 
@@ -181,6 +182,17 @@ it.skipIf(!e2eEnabled)('시작 거부: 권한·스위치·의뢰·환자를 가�
   expect((await begin(c)).error).toBe('SWITCH_OFF');
   expect(await runImage(id, deps())).toBe('failed SWITCH_OFF');
   sql(`update public.system_settings set value = value || '{"content_generation":true}' where key = 'automation.switches';`);
+  // 단어 검사로 잡을 수 없는 글도, 관리자가 환자 정보 없음을 확인하지 않으면 나가지 않는다
+  const named = '김하늘 님이 임플란트를 마치고 웃는 모습';
+  for (const checked of [false, null]) expect((await begin(c, { prompt: named, checked })).error).toBe('PATIENT_CHECK_REQUIRED');
+  // 확인한 뒤 의뢰가 바뀌면: 시작 전에도, 시작 요청과 실행 사이에도 보내지 않는다
+  const seen = version(c)!, edit = () => sql(`update public.studio_briefs set purpose = purpose || '.' where content_id = '${c}';`);
+  edit();
+  expect((await begin(c, { version: seen })).error).toBe('BRIEF_CHANGED');
+  const stale = await begin(c);
+  edit();
+  expect(await runImage(stale.id, deps())).toBe('failed BRIEF_CHANGED');
+  expect(cost(stale.id)).toBe('');
   // 예산이 막으면 요청하지 않는다
   sql(`update public.system_settings set value = value || '{"per_call_max_krw":50}' where key = 'image.cost_guard';`);
   const low = await begin(c);

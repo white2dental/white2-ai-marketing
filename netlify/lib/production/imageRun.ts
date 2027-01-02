@@ -113,13 +113,15 @@ export async function runImage(id: string, d: RunDeps): Promise<string> {
 
 export interface StartRunDeps { rpc: Rpc | null; secret: string | null; fetchFn: typeof fetch; now: () => number; deployContext: string | null; keySet: boolean }
 
-/** 본문 { content_id, prompt, ratio } 는 새로 시작, { run_id } 는 이어서 확인 */
+/** 본문 { content_id, prompt, ratio, no_patient: true, brief_version } 은 새로 시작, { run_id } 는 이어서 확인 */
 export async function startImageRun(req: Request, d: StartRunDeps): Promise<Response> {
   const token = bearer(req);
   if (!token) return json(401, { error: 'unauthorized' });
-  const b = (await req.json().catch(() => null)) as { content_id?: unknown; prompt?: unknown; ratio?: unknown; run_id?: unknown } | null;
+  const b = (await req.json().catch(() => null)) as { content_id?: unknown; prompt?: unknown; ratio?: unknown; no_patient?: unknown; brief_version?: unknown; run_id?: unknown } | null;
   const resume = typeof b?.run_id === 'string' && UUID.test(b.run_id) ? b.run_id : null;
-  if (!resume && (typeof b?.content_id !== 'string' || !UUID.test(b.content_id) || typeof b.prompt !== 'string' || typeof b.ratio !== 'string')) return json(400, { error: 'INVALID_INPUT' });
+  if (!resume && (typeof b?.content_id !== 'string' || !UUID.test(b.content_id) || typeof b.prompt !== 'string' || typeof b.ratio !== 'string' || typeof b.brief_version !== 'string')) return json(400, { error: 'INVALID_INPUT' });
+  // 글이 외부로 나가기 전에 관리자가 환자 정보 없음을 명시해야 한다. DB 가 같은 조건을 다시 본다
+  if (!resume && b?.no_patient !== true) return json(400, { error: 'PATIENT_CHECK_REQUIRED' });
   const user = await verifyAdmin(token, d.fetchFn);
   if (user === 'unreachable') return json(502, { error: 'AUTH_UNREACHABLE' });
   if (!user) return json(401, { error: 'unauthorized' });
@@ -128,7 +130,7 @@ export async function startImageRun(req: Request, d: StartRunDeps): Promise<Resp
   if (!RUNWAY_LIVE_ENABLED || !d.rpc || !validSecret(d.secret) || !d.keySet) return json(503, { error: 'NOT_CONNECTED' });
   let id = resume;
   if (!id) {
-    const r = await d.rpc.call<{ id?: string; error?: string }>('svc_imgrun_begin', { p_content: b!.content_id, p_user: user.userId, p_prompt: b!.prompt, p_ratio: b!.ratio }, { timeoutMs: 8000 }).catch(() => null);
+    const r = await d.rpc.call<{ id?: string; error?: string }>('svc_imgrun_begin', { p_content: b!.content_id, p_user: user.userId, p_prompt: b!.prompt, p_ratio: b!.ratio, p_no_patient: true, p_brief_version: b!.brief_version }, { timeoutMs: 8000 }).catch(() => null);
     if (!r?.id) return json(r?.error ? 409 : 502, { error: r?.error ?? 'BEGIN_FAILED' });
     id = r.id;
   }

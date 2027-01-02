@@ -6,7 +6,10 @@ create table public.image_runs (
   content_id uuid not null references public.contents (id),
   prompt text not null check (char_length(prompt) between 1 and 1000),
   ratio text not null check (ratio in ('1536:1920', '1088:1920')),
+  -- 시작한 관리자가 이 글에 환자 정보가 없음을 확인했다. 확인할 때 본 의뢰의 수정 시각을 남겨, 그 뒤 의뢰가 바뀌면 보내지 않는다
   requested_by uuid not null references public.admin_users (user_id),
+  no_patient boolean not null check (no_patient),
+  brief_version timestamptz not null,
   status text not null default 'queued' check (status in ('queued', 'running', 'done', 'failed')),
   note text,                                        -- 멈춘 이유 또는 마지막 확인 결과(코드)
   -- 결과 자리는 처음에 정해 두어, 다시 이어 받아도 같은 자리에 저장된다
@@ -32,29 +35,31 @@ insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_typ
 values ('generated-media', 'generated-media', false, 15728640, array['image/png']) on conflict (id) do nothing;
 create policy generated_objects_select on storage.objects for select to authenticated using (bucket_id = 'generated-media' and (select private.is_admin()));
 
--- 시작 요청(관리자). 유료 호출이라 제작 스위치가 켜져 있어야 한다. 글로만 그리며 참조 사진은 받지 않는다
-create function public.svc_imgrun_begin(p_content uuid, p_user uuid, p_prompt text, p_ratio text) returns jsonb
+-- 시작 요청(관리자). 글이 외부로 나가므로 환자 정보가 없다는 관리자의 명시적 확인과, 화면에서 본 의뢰 그대로인지가 먼저다. 유료 호출이라 제작 스위치가 켜져 있어야 한다. 글로만 그리며 참조 사진은 받지 않는다
+create function public.svc_imgrun_begin(p_content uuid, p_user uuid, p_prompt text, p_ratio text, p_no_patient boolean, p_brief_version timestamptz) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare v_id uuid; v_prompt text := btrim(coalesce(p_prompt, '')); v_stage text; v_title text;
+declare v_id uuid; v_prompt text := btrim(coalesce(p_prompt, '')); v_stage text; v_title text; v_version timestamptz;
 begin
   perform private.publish_require_user(p_user, 'admin');
   if (select value -> 'content_generation' from public.system_settings where key = 'automation.switches') is distinct from 'true'::jsonb then
     return jsonb_build_object('error', 'SWITCH_OFF');
   end if;
   if char_length(v_prompt) not between 1 and 1000 or p_ratio is null or p_ratio not in ('1536:1920', '1088:1920') then return jsonb_build_object('error', 'INVALID_INPUT'); end if;
-  select b.stage, c.title into v_stage, v_title from public.studio_briefs b join public.contents c on c.id = b.content_id where b.content_id = p_content for update of b;
+  if p_no_patient is not true then return jsonb_build_object('error', 'PATIENT_CHECK_REQUIRED'); end if;
+  select b.stage, c.title, b.updated_at into v_stage, v_title, v_version from public.studio_briefs b join public.contents c on c.id = b.content_id where b.content_id = p_content for update of b;
   if v_stage is null then return jsonb_build_object('error', 'BRIEF_NOT_FOUND'); end if;
   if v_stage in ('approved', 'rejected', 'cancelled', 'withdrawn') then return jsonb_build_object('error', 'BRIEF_CLOSED'); end if;
-  -- 외부로 나가는 글과 꾸러미 제목. 환자를 가리키는 말이 있으면 사람이 다시 쓴다(놓칠 수 있으므로 환자 정보 확인을 대신하지 않는다)
+  if v_version is distinct from p_brief_version then return jsonb_build_object('error', 'BRIEF_CHANGED'); end if;
+  -- 확인을 실수로 눌렀을 때의 보조 검사. 이름처럼 형식이 없는 정보는 잡지 못하므로 위의 확인을 대신하지 않는다
   if private.devloop_sensitive(v_prompt || ' ' || v_title) is not null
      or v_prompt ~* '환자|치료 ?전|치료 ?후|전후 ?사진|차트|엑스레이|파노라마|x-?ray|patient|before ?(and|&|/) ?after' then
     return jsonb_build_object('error', 'PATIENT_RISK');
   end if;
-  insert into public.image_runs (content_id, prompt, ratio, requested_by) values (p_content, v_prompt, p_ratio, p_user)
+  insert into public.image_runs (content_id, prompt, ratio, requested_by, no_patient, brief_version) values (p_content, v_prompt, p_ratio, p_user, true, v_version)
   on conflict (content_id) where status in ('queued', 'running') do nothing returning id into v_id;
   if v_id is null then return jsonb_build_object('error', 'IN_PROGRESS'); end if;
   insert into public.audit_logs (actor_type, actor_user_id, action, entity_table, entity_id, details)
-  values ('user', p_user, 'image_run.begin', 'image_runs', v_id::text, jsonb_build_object('content_id', p_content, 'ratio', p_ratio, 'prompt_sha256', encode(sha256(convert_to(v_prompt, 'UTF8')), 'hex')));
+  values ('user', p_user, 'image_run.begin', 'image_runs', v_id::text, jsonb_build_object('content_id', p_content, 'ratio', p_ratio, 'no_patient', true, 'brief_version', v_version, 'prompt_sha256', encode(sha256(convert_to(v_prompt, 'UTF8')), 'hex')));
   return jsonb_build_object('id', v_id);
 end;
 $$;
@@ -62,12 +67,16 @@ $$;
 -- 제출 권한은 한 번만 준다. null 이면 이미 시작된 실행이므로 이어서 확인만 한다
 create function public.svc_imgrun_take(p_id uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare r public.image_runs;
+declare r public.image_runs; v_stop text;
 begin
+  perform 1 from public.studio_briefs where content_id = (select content_id from public.image_runs where id = p_id) for update;
   update public.image_runs set status = 'running', updated_at = now() where id = p_id and status = 'queued' returning * into r;
   if not found then return null; end if;
-  if (select value -> 'content_generation' from public.system_settings where key = 'automation.switches') is distinct from 'true'::jsonb then
-    update public.image_runs set status = 'failed', note = 'SWITCH_OFF' where id = p_id;
+  v_stop := case
+    when (select value -> 'content_generation' from public.system_settings where key = 'automation.switches') is distinct from 'true'::jsonb then 'SWITCH_OFF'
+    when not exists (select 1 from public.studio_briefs b where b.content_id = r.content_id and b.updated_at = r.brief_version and b.stage not in ('approved', 'rejected', 'cancelled', 'withdrawn')) then 'BRIEF_CHANGED' end;
+  if v_stop is not null then
+    update public.image_runs set status = 'failed', note = v_stop where id = p_id;
     return null;
   end if;
   return jsonb_build_object('content_id', r.content_id, 'request_key', 'imgrun:' || r.id, 'prompt', r.prompt, 'ratio', r.ratio);
@@ -134,7 +143,7 @@ begin
 end;
 $$;
 
-revoke all on function public.svc_imgrun_begin(uuid, uuid, text, text), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
+revoke all on function public.svc_imgrun_begin(uuid, uuid, text, text, boolean, timestamptz), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
   public.svc_imgrun_note(uuid, text, boolean), public.svc_imgrun_done(uuid, jsonb, jsonb) from public, anon, authenticated, service_role;
-grant execute on function public.svc_imgrun_begin(uuid, uuid, text, text), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
+grant execute on function public.svc_imgrun_begin(uuid, uuid, text, text, boolean, timestamptz), public.svc_imgrun_take(uuid), public.svc_imgrun_job(uuid),
   public.svc_imgrun_note(uuid, text, boolean), public.svc_imgrun_done(uuid, jsonb, jsonb) to service_role;
